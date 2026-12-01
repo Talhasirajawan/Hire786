@@ -224,6 +224,26 @@ class PipelineTest(unittest.TestCase):
             pipeline.SOURCES = old_sources
             CFG["sources"]["ats_greenhouse"]["enabled"] = False
 
+    def test_failed_source_waits_its_rest_period_before_retrying(self):
+        """A source that failed (rate limit, outage) is not retried on every run: its rest period applies too."""
+        CFG["sources"]["jobicy"]["enabled"] = True
+        rest = CFG["sources"]["jobicy"].get("min_interval_hours")
+        CFG["sources"]["jobicy"]["min_interval_hours"] = 12
+        old_sources = pipeline.SOURCES
+        try:
+            db = DB(":memory:")
+            pipeline.SOURCES = {"jobicy": fake_source(boom=True)}
+            first = pipeline.Run(self.cfg, db, http=None)
+            first.run()
+            self.assertIn("API down", first.stats["jobicy"]["error"])
+            second = pipeline.Run(self.cfg, db, http=None)
+            second.run()
+            self.assertEqual(second.stats["jobicy"]["error"], "skipped (recent)")
+        finally:
+            pipeline.SOURCES = old_sources
+            CFG["sources"]["jobicy"]["min_interval_hours"] = rest
+            CFG["sources"]["jobicy"]["enabled"] = False
+
     def test_older_jobs_dropped_except_company_feeds(self):
         today = datetime.now(timezone.utc)
         old = today - timedelta(days=20)

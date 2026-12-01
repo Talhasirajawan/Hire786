@@ -8,6 +8,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .core import redact
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -188,7 +190,8 @@ class DB:
 
     def add_run(self, started, finished, sources, dry_run, fetched, new, errors, size="auto"):
         self.con.execute("INSERT INTO runs(started, finished, sources, dry_run, fetched, new, errors, size) "
-                         "VALUES(?,?,?,?,?,?,?,?)", (started, finished, sources, int(dry_run), fetched, new, errors, size))
+                         "VALUES(?,?,?,?,?,?,?,?)", (started, finished, sources, int(dry_run), fetched, new,
+                                                     redact(errors), size))
 
     def runs(self, n=20):
         return self.con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (n,)).fetchall()
@@ -212,6 +215,10 @@ class DB:
         try:
             out = sqlite3.connect(tmp)
             self.con.backup(out)
+            for run_id, errors in out.execute("SELECT id, errors FROM runs WHERE COALESCE(errors, '') <> ''").fetchall():
+                if redact(errors) != errors:  # the snapshot is public: no API key, not even part of one
+                    out.execute("UPDATE runs SET errors=? WHERE id=?", (redact(errors), run_id))
+            out.commit()
             out.execute("PRAGMA journal_mode=DELETE")  # one self-contained file, no -wal next to it
             out.close()
             with open(tmp, "rb") as src, gzip.open(path, "wb", compresslevel=9) as dst:

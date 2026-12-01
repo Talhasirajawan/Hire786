@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import outputs
-from .core import Job, content_key, effective_posted, norm_url, now_iso, parse_posted
+from .core import Job, content_key, effective_posted, norm_url, now_iso, parse_posted, redact
 from .scoring import (all_keywords, enrich, geo_ok, non_sqa_test_title_matches,
                       qa_test_title_matches, relevance_keywords)
 from .sources import SOURCES
@@ -101,7 +101,10 @@ class Run:
 
     def _skip_recent(self, name, hours):
         """Auto runs leave a source alone during its rest period; a chosen size or --force fetches anyway."""
-        last = None if self.force or self.size != "auto" or not hours else self.db.meta_get(f"last_fetch:{name}")
+        if self.force or self.size != "auto" or not hours:
+            return False
+        # a failed attempt counts too: a source that is down or rate-limited is not retried every run
+        last = max(self.db.meta_get(f"last_fetch:{name}") or "", self.db.meta_get(f"last_attempt:{name}") or "")
         last_dt = parse_posted(last)
         return bool(last_dt) and datetime.now(timezone.utc) - last_dt < timedelta(hours=hours)
 
@@ -167,7 +170,7 @@ class Run:
             raise
         except Exception as e:
             log.exception("source %s failed", name)
-            st["error"] = f"{type(e).__name__}: {e}"[:120]
+            st["error"] = redact(f"{type(e).__name__}: {e}")[:120]  # keys out first: a cut key escapes masking
         return st
 
     # ---- full run --------------------------------------------------------
@@ -198,6 +201,8 @@ class Run:
                         self.db.close_missing(tag, self.ts)
                 log.info("%s: %d fetched, %d new", name, st["fetched"], st["new"])
                 self._health(name, st)
+                if st["error"]:
+                    self.db.meta_set(f"last_attempt:{name}", self.ts)  # its rest period applies to retries
                 self.db.commit()
         except Cancelled:
             log.warning("run stopped by user")

@@ -2,6 +2,7 @@
 import hashlib
 import html
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -172,6 +173,30 @@ def html_line(s):
         return ""
     s = re.sub(r"<(style|script)[^>]*>.*?</\1>", "", s, flags=re.DOTALL)
     return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s))).strip()
+
+
+# API keys that may sit inside request URLs: the Jooble key is part of its URL path, Adzuna's are query parameters,
+# Telegram's bot token is in its path. A failed request's error message repeats that URL.
+SECRET_ENV_KEYS = ("ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY", "NOTION_TOKEN", "TELEGRAM_BOT_TOKEN",
+                   "SMTP_PASS")
+_SECRET_PATTERNS = [
+    (re.compile(r"(/api/)[0-9A-Fa-f][0-9A-Fa-f-]{7,}"), r"\1***"),        # Jooble key in the URL path (also cut short)
+    (re.compile(r"((?:app_id|app_key)=)[^&\s)'\"]+"), r"\1***"),          # Adzuna keys in the query string
+    (re.compile(r"(/bot)\d+:[\w-]+"), r"\1***"),                           # Telegram bot token
+]
+
+
+def redact(text):
+    """Text with API keys replaced by ***. Use it on anything shown or stored (run errors, run history): it is run
+    BEFORE shortening, because a key cut in half no longer matches GitHub's log masking or an exact replace."""
+    text = str(text)
+    for name in SECRET_ENV_KEYS:
+        value = (os.getenv(name) or "").strip()
+        if len(value) >= 6:
+            text = text.replace(value, "***")
+    for rx, repl in _SECRET_PATTERNS:
+        text = rx.sub(repl, text)
+    return text
 
 
 def first(d, *keys, default=""):

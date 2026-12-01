@@ -119,5 +119,38 @@ class SnapshotAndSync(unittest.TestCase):
         self.assertIn("sync: skipped", self.run_sync("", source=os.path.join(tempfile.mkdtemp(), "missing.db.gz")))
 
 
+
+class Redaction(unittest.TestCase):
+    FAKE = "0a1b2c3d-1111-2222-3333-444455556666"   # a made-up Jooble-style key
+
+    def test_keys_removed_from_error_text_even_when_cut_short(self):
+        from jobhunter.core import redact
+        err = (f"RetryError: HTTPSConnectionPool(host='de.jooble.org', port=443): Max retries exceeded with url: "
+               f"/api/{self.FAKE} (Caused by ResponseError('too many 429 error responses'))")
+        self.assertNotIn("0a1b2c3d", redact(err))
+        self.assertNotIn("0a1b2c3d", redact(err[:120]))                       # the shortened form that leaked
+        self.assertIn("/api/***", redact(err[:120]))
+        self.assertEqual(redact("GET /search?app_id=abc123&app_key=SECRETVALUE&what=qa"),
+                         "GET /search?app_id=***&app_key=***&what=qa")
+        self.assertEqual(redact("https://api.telegram.org/bot123456:AbC-dEf_gh/sendMessage"),
+                         "https://api.telegram.org/bot***/sendMessage")
+        os.environ["JOOBLE_API_KEY"] = "plain-secret-value"
+        try:
+            self.assertEqual(redact("failed: plain-secret-value"), "failed: ***")
+        finally:
+            del os.environ["JOOBLE_API_KEY"]
+
+    def test_snapshot_scrubs_run_history_already_stored(self):
+        d = tempfile.mkdtemp()
+        db = DB(os.path.join(d, "cloud.db"))
+        db.con.execute("INSERT INTO runs(started, errors) VALUES(?, ?)",       # a row saved before the fix
+                       ("2026-12-01T05:42:00+00:00", f"jooble: RetryError: ... with url: /api/{self.FAKE[:19]}"))
+        db.commit()
+        snap = os.path.join(d, "jobs.db.gz")
+        db.snapshot(snap)
+        db.con.close()
+        self.assertNotIn(b"0a1b2c3d", gzip.decompress(open(snap, "rb").read()))
+
+
 if __name__ == "__main__":
     unittest.main()
