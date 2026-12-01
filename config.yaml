@@ -154,7 +154,8 @@ sources:
     enabled: true
     location: Deutschland
     keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester]
-    pages: 3                       # how deep to look (20 jobs per page): XING can't filter by date
+    pages: 5                       # how deep to look (20 jobs per page): XING ranks by relevance, not date,
+                                   # so new jobs can sit on any page; 5 pages every 3 h is still a light load
     delay: 2.0
     min_interval_hours: 3
   remotive:                        # remote jobs open to Germany/EU/worldwide

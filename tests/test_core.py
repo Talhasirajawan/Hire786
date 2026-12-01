@@ -710,6 +710,30 @@ class ScraperWindow(unittest.TestCase):
             list(SOURCES["stepstone"].fetch({"sources": {"stepstone": {"keywords": ["QA"], "delay": 0}}}, http, ctx))
             self.assertEqual(http.calls[0].get("ag"), bucket, hours)
 
+    def test_auto_runs_search_only_what_is_new_since_the_last_fetch(self):
+        """Auto window = time since last fetch + one day re-read. Sites with a time filter search the fresh part
+        (plus a 2 h margin), so an hourly run asks LinkedIn for ~8 h and StepStone for 24 h, not 30 h / 7 days."""
+        ctx, _ = self.ctx(30)                                          # last fetch 6 h ago + 24 h overlap
+        ctx.overlap = timedelta(days=1)
+        http = self.FakeHttp(lambda n: self.li_cards(3, n))
+        cfg = {"sources": {"linkedin": {"keywords": ["QA"], "pages": 3, "delay": 0, "fetch_details": False}}}
+        list(SOURCES["linkedin"].fetch(cfg, http, ctx))
+        self.assertLess(abs(int(http.calls[0]["f_TPR"][1:]) - 8 * 3600), 60)
+        http = self.FakeHttp(lambda n: "")
+        list(SOURCES["stepstone"].fetch({"sources": {"stepstone": {"keywords": ["QA"], "delay": 0}}}, http, ctx))
+        self.assertEqual(http.calls[0].get("ag"), "age_1")
+
+    def test_englishjobs_stops_at_the_first_page_older_than_the_window(self):
+        old = date.today() - timedelta(days=10)
+        li = f'<li class="flex text-sm"> Acme</li><li class="flex text-sm"> Berlin</li>' \
+             f'<li class="flex text-sm"> {old.strftime("%B")} {old.day}</li>'
+        page = "".join(EJ_CARD.format(id=f"{i:016x}", e="1", title=f"QA {i}", items=li, snippet="x") for i in range(20))
+        http = self.FakeHttp(lambda n: page)
+        ctx, hits = self.ctx(30)
+        list(SOURCES["englishjobs"].fetch({"sources": {"englishjobs": {"keywords": ["QA"], "pages": 5, "delay": 0}}},
+                                          http, ctx))
+        self.assertEqual((len(http.calls), hits), (1, []))             # newest first: page 2 would be older still
+
     def test_scraper_ceiling_hits_cap(self):
         http = self.FakeHttp(lambda n: self.li_cards(10, n))        # new jobs on every page
         ctx, hits = self.ctx(48)

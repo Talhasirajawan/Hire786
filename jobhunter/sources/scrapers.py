@@ -67,6 +67,8 @@ class _Scraper(Source):
     headers = GERMAN_PAGE
     delay = 2.0         # default seconds between result pages (config: delay)
     force_utf8 = True   # decode pages as UTF-8 whatever the response header says
+    newest_first = False  # results sorted newest first: stop once a whole page is older than the window
+    SEARCH_MARGIN = timedelta(hours=2)  # extra time searched before the last fetch (late listings, clock skew)
 
     def keywords(self, c, ctx):
         """These sites match loosely, so config.yaml gives them a short list of broad words."""
@@ -87,13 +89,19 @@ class _Scraper(Source):
     def fetch(self, cfg, http, ctx):
         c = self.opts(cfg)
         since = _window(ctx)[0]
+        # Sites with a time filter search only what is new since the last fetch (plus a margin), not the full Auto
+        # re-read of one day: fewer results per search, so the few pages allowed per run cover all of it.
+        # Jobs are still kept or dropped by the full window (the pipeline checks ctx.since).
+        search_since = since + getattr(ctx, "overlap", timedelta(0)) - self.SEARCH_MARGIN if since else None
+        if search_since and since and search_since < since:
+            search_since = since
         seen, state = set(), {"details_left": c.get("max_details_per_run", 50)}
         in_a_row = failed = 0
         try:
             for kw in self.keywords(c, ctx):
                 mine = set()  # this word's results: a page with nothing new means the site is repeating itself
                 for page in range(c.get("pages", 10)):
-                    url, params = self.search(c, kw, page, since)
+                    url, params = self.search(c, kw, page, search_since)
                     if not url:
                         break
                     text = _page(http, self.name, url, params, self.headers, kw, page + 1, self.force_utf8)
@@ -114,6 +122,9 @@ class _Scraper(Source):
                                 yield job
                     if len(cards) < self.page_size or not fresh:
                         break
+                    if self.newest_first and since and all(
+                            (j.posted or "9999")[:10] < since.date().isoformat() for j, _ in cards):
+                        break  # newest first and this whole page is older than the window: nothing newer follows
                     time.sleep(c.get("delay", self.delay))
                 else:
                     _cap(ctx, f"'{kw}'")

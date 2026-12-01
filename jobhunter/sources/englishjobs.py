@@ -34,7 +34,7 @@ class EnglishJobs(_Scraper):
     geo_filter = True
     page_size = 20
     delay = 2.0
-    # sorted by date, but the site has no date filter: the pipeline drops older jobs
+    newest_first = True  # sorted by date, no date filter: paging stops at the first page older than the window
 
     def search(self, c, kw, page, since=None):
         slug = re.sub(r"\s+", "_", kw.strip())

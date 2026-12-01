@@ -83,13 +83,18 @@ class Run:
 
     def ctx(self, name=None):
         """Helpers handed to a source. With a source name it also carries that source's window:
-        ctx.since (datetime), ctx.window_days (whole days, >= 1) and ctx.cap_hit(search) for page-ceiling stops."""
+        ctx.since (datetime), ctx.window_days (whole days, >= 1) and ctx.cap_hit(search) for page-ceiling stops.
+        ctx.overlap = how much of the window is the Auto re-read (OVERLAP) rather than time since the last fetch:
+        sites with a precise time filter can search only the fresh part and so stay under their page ceiling."""
         c = SimpleNamespace(
             known=lambda url: self.db.known(norm_url(url)), keywords=all_keywords(self.cfg),
             relevant_title=qa_test_title_matches,
-            since=None, window_days=None, cap_hit=lambda search: None)
+            since=None, window_days=None, overlap=timedelta(0), cap_hit=lambda search: None)
         if name and name != "ats" and not name.startswith("ats_"):  # company feeds always need their full list
+            last = parse_posted(self.db.meta_get(f"last_fetch:{name}"))
             c.since = window_since(self.size, self.db.meta_get(f"last_fetch:{name}"), self.now)
+            if self.size == "auto" and last and c.since == last - OVERLAP:
+                c.overlap = OVERLAP
             c.window_days = max(1, math.ceil((self.now - c.since).total_seconds() / 86400))
             st, pages = self.stats.setdefault(name, _blank()), (self.cfg.get("sources", {}).get(name) or {}).get("pages", 20)
 

@@ -224,6 +224,14 @@ class PipelineTest(unittest.TestCase):
             pipeline.SOURCES = old_sources
             CFG["sources"]["ats_greenhouse"]["enabled"] = False
 
+    def test_ctx_overlap_only_for_auto_runs_after_a_fetch(self):
+        """Only an Auto window after an earlier fetch contains the one-day re-read that sources may skip."""
+        db = DB(":memory:")
+        db.meta_set("last_fetch:linkedin", (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat())
+        self.assertEqual(pipeline.Run(self.cfg, db, http=None).ctx("linkedin").overlap, pipeline.OVERLAP)
+        self.assertEqual(pipeline.Run(self.cfg, db, http=None, size="3d").ctx("linkedin").overlap, timedelta(0))
+        self.assertEqual(pipeline.Run(self.cfg, db, http=None).ctx("xing").overlap, timedelta(0))  # never fetched
+
     def test_failed_source_waits_its_rest_period_before_retrying(self):
         """A source that failed (rate limit, outage) is not retried on every run: its rest period applies too."""
         CFG["sources"]["jobicy"]["enabled"] = True
