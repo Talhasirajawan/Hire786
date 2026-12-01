@@ -10,6 +10,12 @@ on:
   schedule:
     - cron: "23 * * * *"     # every hour at :23 (UTC), off the full hour when GitHub's queue is busiest
   workflow_dispatch:          # "Run workflow" button for a manual run
+    inputs:
+      size:
+        description: "Time window: auto = since each source's last fetch; 3d/7d/15d look further back once (ignores rest periods)"
+        type: choice
+        options: [auto, 6h, 1d, 3d, 7d, 15d]
+        default: auto
 
 permissions:
   contents: write             # push the database to the data branch
@@ -49,7 +55,8 @@ jobs:
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
           JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
-        run: python main.py run --no-notion --no-digest
+          RUN_SIZE: ${{ inputs.size || 'auto' }}   # scheduled runs have no inputs: auto. main.py validates it.
+        run: python main.py run --no-notion --no-digest --size "$RUN_SIZE"
 
       - name: Save the database to the data branch
         # keep what was fetched even if the run failed part-way, but never save after a failed restore

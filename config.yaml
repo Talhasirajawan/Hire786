@@ -43,6 +43,15 @@ roles:
     - Qualitätssicherung Software
     - Software Quality Assurance
     - Softwaretest
+    - Software Quality Engineer
+    - Quality Assurance Engineer
+    - QA Manager
+    - Test Manager
+    - Testmanager
+    - Testkoordinator
+    - Playwright                 # tool names find QA roles with unusual titles; the title filter still decides
+    - Cypress
+    - Selenium
 
 relevance:
   extra_title_words: [QA, Tester, Testing, "Test Analyst", "Software Quality", SDET]
@@ -59,13 +68,16 @@ filters:
                         "Anlagen", "Elektriker", "Monteur", "Servicetechniker",
                         "\\b(Dutch|French|Italian|Spanish|Polish|Turkish|Czech|Portuguese)\\b[^)]*\\b(native|speaking|speaker)",
                         "\\bwith (French|Dutch|Italian|Spanish|Polish|Turkish|Czech|Portuguese)\\b",
-                        "\\bTesters? wanted", "Native Speaker", "\\bANÜ\\b", "Arbeitnehmerüberlassung"]
-  # staffing agencies; edit freely (some IT recruiters post real jobs - remove them if you want those)
+                        "\\bTesters? wanted", "Native Speaker", "\\bANÜ\\b", "Arbeitnehmerüberlassung",
+                        "\\bGMP\\b", "Batch Record"]   # pharma QA (GMP), not software QA
+  # temp-work agencies (Zeitarbeit / Personaldienstleister): dropped. Edit freely.
   exclude_company_regex: ["Zeitarbeit", "Personaldienst", "Personalservice", "Randstad", "Adecco", "Manpower",
-                          "Persona service", "Tempton", "Orizon", "Interim", "Brunel", "FERCHAU", "ALTEN",
-                          "Hays", "GULP", "Akkodis", "DEKRA Arbeit", "HighProfessionals",
-                          "Personalvermittlung", "Arbeitnehmerüberlassung"]
-  negative_words: ["Vertrieb", "Sales"]     # lowers the score instead of dropping
+                          "Persona service", "Tempton", "Interim", "DEKRA Arbeit", "Personalvermittlung",
+                          "Arbeitnehmerüberlassung"]
+  # Lower the score instead of dropping (whole words in title or company). Engineering service providers and
+  # IT consultancies are here, not above: they employ people for client projects and post many real QA jobs.
+  negative_words: ["Vertrieb", "Sales", "FERCHAU", "Brunel", "Akkodis", "ALTEN", "Hays", "Orizon", "GULP",
+                   "HighProfessionals"]
 
 scoring:
   title_match: 30
@@ -138,7 +150,8 @@ sources:
   linkedin:
     enabled: true
     location: Germany
-    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester]
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester, Softwaretester,
+               Testautomatisierung, Testmanager, Testingenieur]
     pages: 3                       # safety ceiling (10 results per page)
     delay: 1.5                     # delay between requests in seconds
     fetch_details: true            # fetch job description for new relevant postings
@@ -146,14 +159,16 @@ sources:
     min_interval_hours: 6          # 3 h still hit HTTP 429
   stepstone:
     enabled: true
-    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester]
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester, Softwaretester,
+               Testautomatisierung, Testmanager, Testingenieur]
     pages: 3                       # safety ceiling (25 jobs per page)
     delay: 2.0                     # polite delay between requests
     min_interval_hours: 3
   xing:
     enabled: true
     location: Deutschland
-    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester]
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester, Softwaretester,
+               Testautomatisierung, Testmanager, Testingenieur]
     pages: 5                       # how deep to look (20 jobs per page): XING ranks by relevance, not date,
                                    # so new jobs can sit on any page; 5 pages every 3 h is still a light load
     delay: 2.0
@@ -174,27 +189,35 @@ sources:
   ats_greenhouse:
     enabled: false                 # off by default (11-17..11-30): 10.6 min per run; 63 companies gave 9 jobs, none QA
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   ats_lever:
     enabled: false                 # off by default (11-17..11-30): 2.2 min per run; 23 companies gave 1 job, not QA
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   ats_ashby:
     enabled: false                 # off by default (11-17..11-30): 1.1 min per run; 11 companies gave no jobs
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   ats_personio:
     enabled: false                 # off by default (11-17..11-30): 7 of 8 jobs were Personio's own test ads; 1 QA Tester (stratosphere-games)
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   ats_smartrecruiters:
     enabled: false                 # off by default (11-17..11-30): 13.1 min per run; 53 jobs, all scored 11 or less, 98% German required
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   ats_recruitee:
     enabled: false                 # off by default (11-17..11-30): 1.2 min per run; 5 companies gave no jobs
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   ats_workable:
     enabled: false                 # off by default (11-17..11-30): 0.9 min per run; 10 companies gave no jobs
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   ats_breezy:
     enabled: false
     companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   englishjobs:                     # English-language jobs in Germany (re-lists StepStone, jobg8 ... postings)
     enabled: true
     keywords: [QA, "Test Engineer", "Software Tester", SDET]

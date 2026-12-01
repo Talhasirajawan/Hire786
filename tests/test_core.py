@@ -123,6 +123,25 @@ class Scoring(unittest.TestCase):
         ]:
             self.assertTrue(scoring.non_sqa_test_title_matches(title), title)
 
+    def test_title_filter_knows_german_compounds_and_software_vnv(self):
+        for title in ["Expert Software- und Testengineering (w/m/d)", "Embedded Software Testentwickler (m/w/d)",
+                      "Testexperte SAP (m/w/d)", "Testspezialist (m/w/d)", "Testleiter Automotive (m/w/d)",
+                      "Software Verification Engineer (m/f/d)", "Softwarevalidierung Medizintechnik (m/w/d)"]:
+            self.assertTrue(scoring.qa_test_title_matches(title), title)
+        self.assertFalse(scoring.qa_test_title_matches("Head of Silicon Validation"))   # hardware V&V stays out
+
+    def test_penalty_words_are_whole_words_and_consultancies_rank_lower(self):
+        from jobhunter.pipeline import exclusion
+        job = lambda title, company: scoring.enrich(Job(source="adzuna", title=title, company=company,
+                                                        description="English is our working language."), CFG)
+        consultancy = job("Test Automation Engineer (m/w/d)", "FERCHAU GmbH Niederlassung Mannheim")
+        direct = job("Test Automation Engineer (m/w/d)", "Acme GmbH")
+        self.assertEqual(direct.score - consultancy.score, -CFG["scoring"]["negative_keyword"])
+        self.assertFalse(exclusion(CFG)(consultancy.title, consultancy.company))       # kept, not dropped
+        self.assertTrue(exclusion(CFG)("Software Tester (m/w/d)", "Randstad Deutschland"))  # temp agency: dropped
+        self.assertEqual(job("Salesforce QA Engineer", "Acme").score, job("Platform QA Engineer", "Acme").score)
+        self.assertEqual(job("QA Engineer", "Kaltenbach GmbH").score, job("QA Engineer", "Acme GmbH").score)
+
     def test_german_detection(self):
         c = lambda text, lang: scoring.german_verdict(text, lang)[0]
         self.assertEqual(c("Sehr gute Deutschkenntnisse (C1) erforderlich", "de"), "required")

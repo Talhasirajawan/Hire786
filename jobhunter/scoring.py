@@ -169,7 +169,9 @@ def title_matches(title, keywords):
 QA_TEST_TITLE = re.compile(
     r'(?:\bqa\b|\bsqa\b|quality|sdet|automation|automatisierung|qualität|playwright|cypress|selenium|'
     r'\btest(?:ing|s|er|ers|en)?\b|softwaretest|testautomatisier|testmanager|testmanagement|teststrateg|'
-    r'testingenieur|testanalyst|testarchitekt|testkoordinator|systemtest|integrationstest|abnahmetest)',
+    r'testingenieur|testanalyst|testarchitekt|testkoordinator|systemtest|integrationstest|abnahmetest|'
+    r'testengineer|testentwickl|testexpert|testspezialist|testleit|'           # German compounds: Testengineering ...
+    r'software[- ]?(?:verification|validation|verifikation|validierung))',     # software only, not hardware V&V
     I,
 )
 
@@ -259,7 +261,9 @@ def explain(job, cfg):
             if timedelta(0) <= age <= timedelta(days=7):
                 add("posted in the last 7 days", w.get("fresh_7d", 5))
     neg = cfg.get("filters", {}).get("negative_words", [])
-    if neg and re.search("|".join(re.escape(n) for n in neg), f"{job.title} {job.company}", I):
+    # whole words only: "Sales" must not hit "Salesforce QA", nor "ALTEN" the word "gestalten"
+    if neg and re.search(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in neg) + r")(?!\w)",
+                         f"{job.title} {job.company}", I):
         add("negative keyword in title/company", w.get("negative_keyword", -25))
     return parts
 
