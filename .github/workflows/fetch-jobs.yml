@@ -1,4 +1,6 @@
-# Fetch jobs every 3 hours on GitHub's servers, so the dashboard has fresh jobs whenever it is opened.
+# Fetch jobs every hour on GitHub's servers, so the dashboard has fresh jobs whenever it is opened.
+# Sources still keep their own rest periods (sources.<name>.min_interval_hours in config.yaml): a run skips
+# the ones fetched too recently, so most hourly runs are short.
 # The database lives on the `data` branch as one file (jobs.db.gz) that each run replaces, so the repo stays small.
 # Locally, `main.py sync` (run by Play.bat) merges it into data/jobs.db; your statuses and notes stay local.
 # API keys: repository secrets ADZUNA_APP_ID, ADZUNA_APP_KEY, JOOBLE_API_KEY (sources without them are skipped).
@@ -6,7 +8,7 @@ name: Fetch jobs
 
 on:
   schedule:
-    - cron: "23 */3 * * *"   # every 3 hours (UTC), off the full hour when GitHub's queue is busiest
+    - cron: "23 * * * *"     # every hour at :23 (UTC), off the full hour when GitHub's queue is busiest
   workflow_dispatch:          # "Run workflow" button for a manual run
 
 permissions:

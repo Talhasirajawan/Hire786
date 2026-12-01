@@ -94,8 +94,8 @@ integration, put token and database id in `.env`, set `notion.enabled: true`.
 - Teamtailor, Join.com, softgarden, d.vinci, rexx, Workday, SAP SuccessFactors are not supported.
 - Remotive/Jobicy have small free APIs: keep `min_interval_hours` and check their terms.
 
-## Cloud fetch every 3 hours (GitHub Actions, free on public repos)
-`.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 3 hours and stores the database as
+## Cloud fetch every hour (GitHub Actions, free on public repos)
+`.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every hour and stores the database as
 `jobs.db.gz` on the repo's `data` branch (one file, replaced each run). `Play.bat` runs `main.py sync` before the
 dashboard: new jobs are merged into your local `data/jobs.db`, and your statuses and notes stay local.
 
