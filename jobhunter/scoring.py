@@ -183,7 +183,7 @@ NON_SQA_TEST_TITLE = re.compile(
     r'hardware-tester|pos hardware|simulationssysteme|prüfstand|antriebstechnik|umweltsimulation|\bemv\b|'
     r'hochfrequenz|account executive|\bscada\b|\bplc\b|\brpa\b|marketing automation|supplier quality|'
     r'regulatory affairs|quality inspector|supply chain quality|quality technician|quality investigator|'
-    r'hardware testing|schwerpunkt hardware|hardware-tests|\blabview\b|penetration|pentest|uipath|intelligent automation|robotic process|\bqa\s*/\s*qc\b)',
+    r'hardware testing|schwerpunkt hardware|hardware-tests|\blabview\b|penetration|pentest|test ?driver|testfahrer|uipath|intelligent automation|robotic process|\bqa\s*/\s*qc\b)',
     I,
 )
 

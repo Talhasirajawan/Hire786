@@ -53,7 +53,9 @@ Firewall rule is required to start the agent; existing Windows Firewall settings
     "Preview impact" on stored jobs before you save, and "Rescore all jobs now".
   - *Exclusions*: agency drop, on-site, merge duplicates, blocked titles / companies (regex), penalty words.
   - *Sources*: every source option and its API keys (written to `.env`).
-  - *Companies*: edit the `companies/*.yaml` lists, add a company with a form, check all feeds.
+  - *Companies*: edit the `companies/*.yaml` lists, add a company with a form, check all feeds. A company with
+    `enabled: false` is parked (kept in the list, not fetched); `country: DE` marks a German company whose
+    office names are small towns the location filter does not know.
   - *Alerts & automation*: digest (file / Telegram / email), Notion, auto-run interval.
   - *Application profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
     the WorkyAI agent; import a LaTeX CV to review before/after changes per file and save each file separately;

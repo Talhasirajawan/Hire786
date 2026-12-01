@@ -1,3 +1,5 @@
+# Company career feeds. Only entries without `enabled: false` are fetched (when the platform's
+# ats_<platform> source is on). `country: DE` = treat locations as German (small towns).
 companies:
 - name: Stripe
   ats: greenhouse
@@ -5,162 +7,211 @@ companies:
 - name: SumUp
   ats: greenhouse
   slug: sumup
+  enabled: false
 - name: Bitpanda
   ats: greenhouse
   slug: bitpanda
+  enabled: false
 - name: Moonfare
   ats: greenhouse
   slug: moonfare
+  enabled: false
 - name: Datadog
   ats: greenhouse
   slug: datadog
+  enabled: false
 - name: Cloudflare
   ats: greenhouse
   slug: cloudflare
 - name: GitLab
   ats: greenhouse
   slug: gitlab
+  enabled: false
 - name: Elastic
   ats: greenhouse
   slug: elastic
+  enabled: false
 - name: MongoDB
   ats: greenhouse
   slug: mongodb
+  enabled: false
 - name: Trivago
   ats: greenhouse
   slug: trivago
+  enabled: false
 - name: Grover
   ats: greenhouse
   slug: grover
+  enabled: false
 - name: Celonis
   ats: greenhouse
   slug: celonis
+  enabled: false
 - name: HelloFresh
   ats: greenhouse
   slug: hellofresh
+  enabled: false
 - name: Contentful
   ats: greenhouse
   slug: contentful
+  enabled: false
 - name: GetYourGuide
   ats: greenhouse
   slug: getyourguide
+  enabled: false
 - name: Solaris
   ats: greenhouse
   slug: solarisbank
 - name: commercetools
   ats: greenhouse
   slug: commercetools
+  enabled: false
 - name: FreeNow
   ats: greenhouse
   slug: freenow
+  enabled: false
 - name: Staffbase
   ats: greenhouse
   slug: staffbase
+  enabled: false
 - name: AnyDesk
   ats: greenhouse
   slug: anydesk
+  enabled: false
 - name: Scout24
   ats: greenhouse
   slug: scout24
+  enabled: false
 - name: Udemy
   ats: greenhouse
   slug: udemy
+  enabled: false
 - name: Wargaming
   ats: greenhouse
   slug: wargamingwelcometothejungle
+  enabled: false
 - name: Groupon
   ats: greenhouse
   slug: groupon
+  enabled: false
 - name: Wooga
   ats: greenhouse
   slug: wooga
+  enabled: false
 - name: Zscaler
   ats: greenhouse
   slug: zscaler
 - name: DPS games
   ats: greenhouse
   slug: dpsgames
+  enabled: false
 - name: Atari
   ats: greenhouse
   slug: atariinc
+  enabled: false
 - name: Landor
   ats: greenhouse
   slug: landor
+  enabled: false
 - name: RAPP
   ats: greenhouse
   slug: rapp
+  enabled: false
 - name: WongDoody
   ats: greenhouse
   slug: wongdoody
+  enabled: false
 - name: Whalar
   ats: greenhouse
   slug: whalarinc
+  enabled: false
 - name: Sumo logic
   ats: greenhouse
   slug: sumologic
+  enabled: false
 - name: Banyan Software
   ats: greenhouse
   slug: banyansoftware
+  enabled: false
 - name: Zuora
   ats: greenhouse
   slug: zuora
+  enabled: false
 - name: Wrike
   ats: greenhouse
   slug: wrike
+  enabled: false
 - name: conga
   ats: greenhouse
   slug: conga
+  enabled: false
 - name: affinidi
   ats: greenhouse
   slug: affinidi
+  enabled: false
 - name: Reddit
   ats: greenhouse
   slug: reddit
+  enabled: false
 - name: Mozilla
   ats: greenhouse
   slug: mozilla
+  enabled: false
 - name: Diligent Corporation
   ats: greenhouse
   slug: diligentcorporation
+  enabled: false
 - name: Globalization Partners
   ats: greenhouse
   slug: globalizationpartners
+  enabled: false
 - name: Single Store
   ats: greenhouse
   slug: singlestore
+  enabled: false
 - name: The Orchard
   ats: greenhouse
   slug: theorchard
+  enabled: false
 - name: Adyen
   ats: greenhouse
   slug: Adyen
+  enabled: false
 - name: Tide
   ats: greenhouse
   slug: tide
+  enabled: false
 - name: Figma
   ats: greenhouse
   slug: figma
+  enabled: false
 - name: Vercel
   ats: greenhouse
   slug: vercel
+  enabled: false
 - name: N26
   ats: greenhouse
   slug: N26
+  enabled: false
 - name: Workato
   ats: greenhouse
   slug: workato
+  enabled: false
 - name: Nice
   ats: greenhouse
   slug: nice
+  enabled: false
 - name: Axon
   ats: greenhouse
   slug: axon
 - name: SoundCloud
   ats: greenhouse
   slug: soundcloud71
+  enabled: false
 - name: jetbrains
   ats: greenhouse
   slug: jetbrains
+  enabled: false
 - name: Triple dot studios
   ats: greenhouse
   slug: tripledotstudios
@@ -170,21 +221,26 @@ companies:
 - name: Dynamis Inc
   ats: greenhouse
   slug: dynamisinc
+  enabled: false
 - name: Databricks
   ats: greenhouse
   slug: databricks
 - name: ChainGuard
   ats: greenhouse
   slug: chainguard
+  enabled: false
 - name: Halcyon
   ats: greenhouse
   slug: halcyon
+  enabled: false
 - name: Anthropic
   ats: greenhouse
   slug: anthropic
+  enabled: false
 - name: DEPT
   ats: greenhouse
   slug: dept
 - name: ROLLER
   ats: greenhouse
   slug: roller
+  enabled: false

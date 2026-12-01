@@ -234,10 +234,14 @@ class ATSPlatformSource(Source):
     def fetch(self, cfg, http, ctx):
         self.fetched_ok = set()
         for entry in load_companies(cfg):
-            if entry.get("ats", "").lower() != self.ats_type:
-                continue
+            if entry.get("ats", "").lower() != self.ats_type or entry.get("enabled") is False:
+                continue  # another platform, or parked in companies/*.yaml with `enabled: false`
             try:
                 jobs = fetch_company(entry, http, ctx)
+                if entry.get("country"):  # e.g. DE: small-town office names are not in the location word lists
+                    for job in jobs:
+                        if entry["country"] not in (job.location or ""):
+                            job.location = f"{job.location}, {entry['country']}" if job.location else entry["country"]
             except Exception as e:
                 log.warning("%s %s failed: %s", self.ats_type, entry.get("slug"), e)
                 continue

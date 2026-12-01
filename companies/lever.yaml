@@ -1,70 +1,93 @@
+# Company career feeds. Only entries without `enabled: false` are fetched (when the platform's
+# ats_<platform> source is on). `country: DE` = treat locations as German (small towns).
 companies:
 - name: Crytek
   ats: lever
   slug: crytek
+  enabled: false
 - name: Xsolla
   ats: lever
   slug: xsolla
 - name: Kolibri Games
   ats: lever
   slug: kolibrigames
+  enabled: false
 - name: appzen
   ats: lever
   slug: appzen
+  enabled: false
 - name: Applike
   ats: lever
   slug: applike
+  enabled: false
 - name: Inkittt
   ats: lever
   slug: inkitt
+  enabled: false
 - name: Loft Orbital
   ats: lever
   slug: loftorbital
+  enabled: false
 - name: Saviynt
   ats: lever
   slug: saviynt
+  enabled: false
 - name: Vendavo
   ats: lever
   slug: vendavo
+  enabled: false
 - name: Ion
   ats: lever
   slug: ion
+  enabled: false
 - name: dun bradstreet
   ats: lever
   slug: dnb
+  enabled: false
 - name: Mendix
   ats: lever
   slug: mendix
+  enabled: false
 - name: Rackspace Technology
   ats: lever
   slug: rackspace
+  enabled: false
 - name: Sonar Source
   ats: lever
   slug: sonarsource
 - name: Actian
   ats: lever
   slug: actian
+  enabled: false
 - name: Bazaar Voice
   ats: lever
   slug: bazaarvoice
+  enabled: false
 - name: extreme network
   ats: lever
   slug: extremenetworks
+  enabled: false
 - name: sofar sounds
   ats: lever
   slug: sofarsounds
+  enabled: false
 - name: whoop
   ats: lever
   slug: whoop
+  enabled: false
 - name: Coda
   ats: lever
   slug: Coda
+  enabled: false
 - name: Fliff
   ats: lever
   slug: Fliff
+  enabled: false
 - name: Coupa
   ats: lever
   slug: coupa
+  enabled: false
 - name: Penumbrainc
   ats: lever
   slug: penumbrainc
+  enabled: false

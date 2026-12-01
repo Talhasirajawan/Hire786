@@ -152,10 +152,10 @@ sources:
     location: Germany
     keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester, Softwaretester,
                Testautomatisierung, Testmanager, Testingenieur]
-    pages: 3                       # safety ceiling (10 results per page)
+    pages: 5                       # safety ceiling (10 results per page); searches only cover hours, not days
     delay: 1.5                     # delay between requests in seconds
     fetch_details: true            # fetch job description for new relevant postings
-    max_details_per_run: 10        # max descriptions to fetch per run
+    max_details_per_run: 20        # max descriptions per run (they decide generic titles)
     min_interval_hours: 6          # 3 h still hit HTTP 429
   stepstone:
     enabled: true
@@ -184,26 +184,26 @@ sources:
   himalayas:
     enabled: false                 # never added a job (2-7 fetched per run, 0 relevant); switch on to retry
     min_interval_hours: 0
-  # Company career feeds (lists in companies/*.yaml). Off by default: together they took about 30 of the
-  # 43 minutes of a full run and found one real QA job. Switch one on for employers you want to watch.
+  # Company career feeds (lists in companies/*.yaml). Only 17 employers with QA hiring evidence are on
+  # (others parked with `enabled: false`): the full list of 178 took ~30 min per run for one real QA job.
   ats_greenhouse:
-    enabled: false                 # off by default (11-17..11-30): 10.6 min per run; 63 companies gave 9 jobs, none QA
+    enabled: true                  # only the companies without `enabled: false` in companies/greenhouse.yaml
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
   ats_lever:
-    enabled: false                 # off by default (11-17..11-30): 2.2 min per run; 23 companies gave 1 job, not QA
+    enabled: true                  # only the companies without `enabled: false` in companies/lever.yaml
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
   ats_ashby:
-    enabled: false                 # off by default (11-17..11-30): 1.1 min per run; 11 companies gave no jobs
+    enabled: true                  # only the companies without `enabled: false` in companies/ashby.yaml
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
   ats_personio:
-    enabled: false                 # off by default (11-17..11-30): 7 of 8 jobs were Personio's own test ads; 1 QA Tester (stratosphere-games)
+    enabled: true                  # only the companies without `enabled: false` in companies/personio.yaml
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
   ats_smartrecruiters:
-    enabled: false                 # off by default (11-17..11-30): 13.1 min per run; 53 jobs, all scored 11 or less, 98% German required
+    enabled: true                  # only the companies without `enabled: false` in companies/smartrecruiters.yaml
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
   ats_recruitee:

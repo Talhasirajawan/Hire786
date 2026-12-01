@@ -1,40 +1,58 @@
+# Company career feeds. Only entries without `enabled: false` are fetched (when the platform's
+# ats_<platform> source is on). `country: DE` = treat locations as German (small towns).
 companies:
 - name: Clark
   ats: personio
   slug: clark
+  enabled: false
 - name: Personio
   ats: personio
   slug: personio
+  enabled: false
 - name: 1KOMMA5Grad
   ats: personio
   slug: 1komma5grad
+  enabled: false
 - name: Bigpoint
   ats: personio
   slug: bigpoint
+  enabled: false
 - name: Rennsport.gg
   ats: personio
   slug: competition-company-gmbh
+  enabled: false
 - name: Booming Games
   ats: personio
   slug: booming-games
+  enabled: false
 - name: stratosphere games
   ats: personio
   slug: stratosphere-games
 - name: Aesir Interactive
   ats: personio
   slug: aesir
+  enabled: false
 - name: Altagram Group
   ats: personio
   slug: altagramgroup
+  enabled: false
 - name: Com2us Corporation
   ats: personio
   slug: gvc2u
+  enabled: false
 - name: Hololight
   ats: personio
   slug: holo-light
+  enabled: false
 - name: yager.de
   ats: personio
   slug: yager
+  enabled: false
 - name: tonies studios
   ats: personio
   slug: tonies
+  enabled: false
+- name: netcare
+  ats: personio
+  slug: netcare
+  country: DE

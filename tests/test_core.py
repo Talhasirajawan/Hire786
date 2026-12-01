@@ -52,6 +52,25 @@ class ATSRegistryTest(unittest.TestCase):
             entries = ats.load_companies(cfg)
             self.assertEqual({e["ats"] for e in entries}, {"greenhouse", "lever"})
 
+    def test_parked_companies_are_skipped_and_country_is_added(self):
+        from jobhunter.sources import ats
+        companies = [{"name": "On", "ats": "personio", "slug": "on", "country": "DE"},
+                     {"name": "Parked", "ats": "personio", "slug": "parked", "enabled": False}]
+        asked = []
+
+        def fetch(entry, http, ctx):
+            asked.append(entry["slug"])
+            return [Job(source="personio:on", title="QA Tester", url="https://x/1", location="Kaufungen"),
+                    Job(source="personio:on", title="QA Tester", url="https://x/2", location="")]
+        src = ats.ATSPlatformSource("personio")
+        with mock.patch("jobhunter.sources.ats.load_companies", return_value=companies), \
+                mock.patch("jobhunter.sources.ats.fetch_company", side_effect=fetch):
+            jobs = list(src.fetch({}, None, None))
+        self.assertEqual(asked, ["on"])                                 # parked company never requested
+        self.assertEqual([j.location for j in jobs], ["Kaufungen, DE", "DE"])
+        self.assertTrue(scoring.geo_ok(jobs[0].location, CFG))          # small town now counts as Germany
+        self.assertEqual(src.fetched_ok, {"personio:on"})
+
 
 class Utils(unittest.TestCase):
     def test_title_normalisation(self):

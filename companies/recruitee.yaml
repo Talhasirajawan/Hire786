@@ -1,16 +1,23 @@
+# Company career feeds. Only entries without `enabled: false` are fetched (when the platform's
+# ats_<platform> source is on). `country: DE` = treat locations as German (small towns).
 companies:
 - name: PlaytestCloud
   ats: recruitee
   slug: playtestcloud
+  enabled: false
 - name: Focus Entertainment
   ats: recruitee
   slug: focusentertainment
+  enabled: false
 - name: Trackman
   ats: recruitee
   slug: trackman
+  enabled: false
 - name: GRID esports
   ats: recruitee
   slug: grid
+  enabled: false
 - name: TransPerfect
   ats: recruitee
   slug: tgs
+  enabled: false

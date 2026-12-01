@@ -1,3 +1,5 @@
+# Company career feeds. Only entries without `enabled: false` are fetched (when the platform's
+# ats_<platform> source is on). `country: DE` = treat locations as German (small towns).
 companies:
 - name: Bosch
   ats: smartrecruiters
@@ -5,9 +7,11 @@ companies:
 - name: Continental
   ats: smartrecruiters
   slug: Continental
+  enabled: false
 - name: Wise
   ats: smartrecruiters
   slug: Wise
+  enabled: false
 - name: Auto1 Group
   ats: smartrecruiters
   slug: auto1
@@ -17,12 +21,16 @@ companies:
 - name: TheMill2
   ats: smartrecruiters
   slug: themill2
+  enabled: false
 - name: New Relic
   ats: smartrecruiters
   slug: newrelic
+  enabled: false
 - name: Endava
   ats: smartrecruiters
   slug: endava
+  enabled: false
 - name: Dataiku
   ats: smartrecruiters
   slug: dataiku
+  enabled: false
