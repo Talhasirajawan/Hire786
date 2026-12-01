@@ -140,6 +140,21 @@ class Redaction(unittest.TestCase):
         finally:
             del os.environ["JOOBLE_API_KEY"]
 
+    def test_adzuna_links_lose_the_app_id_in_parser_and_snapshot(self):
+        from jobhunter.sources import SOURCES
+        link = "https://www.adzuna.de/land/ad/123?se=abc&utm_medium=api&utm_source=myappid42&v=9"
+        job = next(SOURCES["adzuna"].parse({"results": [{"title": "QA Engineer", "redirect_url": link}]}))
+        self.assertEqual(job.url, "https://www.adzuna.de/land/ad/123?se=abc&v=9")
+        d = tempfile.mkdtemp()
+        db = DB(os.path.join(d, "cloud.db"))
+        add(db, link)                                                     # a row saved before the fix
+        db.con.execute("UPDATE jobs SET apply_url=?", (link,))
+        db.commit()
+        snap = os.path.join(d, "jobs.db.gz")
+        db.snapshot(snap)
+        db.con.close()
+        self.assertNotIn(b"myappid42", gzip.decompress(open(snap, "rb").read()))
+
     def test_snapshot_scrubs_run_history_already_stored(self):
         d = tempfile.mkdtemp()
         db = DB(os.path.join(d, "cloud.db"))

@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import redact
+from .core import redact, strip_tracking
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
@@ -218,6 +218,12 @@ class DB:
             for run_id, errors in out.execute("SELECT id, errors FROM runs WHERE COALESCE(errors, '') <> ''").fetchall():
                 if redact(errors) != errors:  # the snapshot is public: no API key, not even part of one
                     out.execute("UPDATE runs SET errors=? WHERE id=?", (redact(errors), run_id))
+            for table in ("jobs", "relevance_rejects"):  # job links carrying tracking (Adzuna: your app ID)
+                for rowid, url, apply_url in out.execute(
+                        f"SELECT rowid, url, apply_url FROM {table} WHERE url LIKE '%utm%' OR apply_url LIKE '%utm%'"
+                        ).fetchall():
+                    out.execute(f"UPDATE {table} SET url=?, apply_url=? WHERE rowid=?",
+                                (strip_tracking(url), strip_tracking(apply_url), rowid))
             out.commit()
             out.execute("PRAGMA journal_mode=DELETE")  # one self-contained file, no -wal next to it
             out.close()

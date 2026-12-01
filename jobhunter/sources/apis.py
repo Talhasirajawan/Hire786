@@ -6,7 +6,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from ..core import Job, Source, first, to_iso, to_iso_datetime
+from ..core import Job, Source, first, strip_tracking, to_iso, to_iso_datetime
 
 log = logging.getLogger("jobhunter")
 OPEN_TO_GERMANY = re.compile(r"\b(germany|deutschland|dach|europe|european|eu|emea)\b", re.I)
@@ -199,7 +199,8 @@ class Adzuna(Source):
             yield Job(source=self.name, title=it.get("title", ""),
                       company=(it.get("company") or {}).get("display_name", ""),
                       location=(it.get("location") or {}).get("display_name", ""),
-                      url=it.get("redirect_url", ""), description=it.get("description", ""),
+                      url=strip_tracking(it.get("redirect_url", "")),  # its utm_source is your app ID
+                      description=it.get("description", ""),
                       posted=to_iso_datetime(it.get("created")))
 
     def _keys(self):

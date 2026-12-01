@@ -134,6 +134,17 @@ def norm_url(url):
     return urlunsplit(("https", p.netloc.lower(), p.path.rstrip("/"), urlencode(q), ""))
 
 
+def strip_tracking(url):
+    """The URL without utm_* / tracking parameters, otherwise unchanged. Adzuna puts your app ID into utm_source of
+    every job link, and job links end up in the public cloud database."""
+    if not url or "?" not in url:
+        return url or ""
+    p = urlsplit(url.strip())
+    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+         if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS]
+    return urlunsplit((p.scheme, p.netloc, p.path, urlencode(q), p.fragment))
+
+
 def _squash(s):
     return re.sub(r"\s+", " ", re.sub(r"[^\w]+", " ", s)).strip()
 
