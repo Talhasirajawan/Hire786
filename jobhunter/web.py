@@ -237,12 +237,7 @@ class Runner:
                 result["rescored"] = rescore_all(db, cfg)
             new = sum(s.get("new", 0) for s in stats.values())
             if not dry:
-                db.meta_set("last_run_ts", run.ts)
-                errs = "; ".join(f"{k}: {v['error']}" for k, v in stats.items()
-                                 if v.get("error") and not v["error"].startswith("skipped"))
-                db.add_run(run.ts, _now(), ",".join(sorted(only)) if only else "all", dry,
-                           sum(s.get("fetched", 0) for s in stats.values()), new, errs[:500], size)
-                db.commit()
+                run.record(only)
             else:
                 # a dry run works on an in-memory copy: keep its top results so the page can show them
                 rows = db.new_since(run.ts, 0, 40)

@@ -263,6 +263,17 @@ class Run:
         return out
 
     # ---- outputs ---------------------------------------------------------
+    def record(self, only=None):
+        """Remember this run: run history (dashboard Runs page) and the "new in last run" filter.
+        Used by the dashboard and by `main.py run`, so cloud runs show up locally after a sync."""
+        errors = "; ".join(f"{k}: {v['error']}" for k, v in self.stats.items()
+                           if v.get("error") and not v["error"].startswith("skipped"))
+        self.db.meta_set("last_run_ts", self.ts)
+        self.db.add_run(self.ts, now_iso(), ",".join(sorted(only)) if only else "all", False,
+                        sum(s.get("fetched", 0) for s in self.stats.values()),
+                        sum(s.get("new", 0) for s in self.stats.values()), errors[:500], self.size)
+        self.db.commit()
+
     def finish(self, notion=True, digest=True):
         out = {}
         if notion and self.cfg.get("notion", {}).get("enabled"):

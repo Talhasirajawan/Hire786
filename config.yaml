@@ -210,7 +210,8 @@ digest:
   email: false
 
 dashboard:
-  auto_run_hours: 1          # >0 = the dashboard runs a fetch every N hours while it is open
+  auto_run_hours: 0          # off: the cloud run fetches every hour (see sync below); >0 = the dashboard also
+                             # fetches every N hours while open (it shares the API keys' daily limits)
   rescore_on_save: true
 
 # Cloud fetch: .github/workflows/fetch-jobs.yml runs every hour on GitHub and keeps the database on the repo's

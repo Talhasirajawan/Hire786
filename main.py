@@ -35,7 +35,7 @@ def cmd_run(a, cfg):
         print("\nDRY RUN - nothing was saved. Top results:\n")
         return print_rows(db.new_since(run.ts, 0, 20))
     print("\n", run.finish(notion=not a.no_notion, digest=not a.no_digest))
-    db.commit()
+    run.record(set(a.only.split(",")) if a.only else None)  # run history + "new in last run", also for cloud runs
 
 
 def cmd_inspect(a, cfg):
