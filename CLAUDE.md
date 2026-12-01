@@ -11,7 +11,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `jobhunter/agent.py` | WorkyAI agent process: `start` (port 8000, waits for `/apply`), `stop` (whole process tree on Windows), `restart` |
 | `jobhunter/core.py` | `Job` dataclass (+ `Job.from_row`), `Source` base class, `Http` client, URL/title/date/HTML helpers |
 | `jobhunter/pipeline.py` | `Run`: runs every enabled source, `_judge()` = all filter rules for one job; backfill; `rescore_all` |
-| `jobhunter/scoring.py` | pure functions: language / German requirement / remote / seniority / skills detection, `explain()` = score parts |
+| `jobhunter/scoring.py` | pure functions: language / German requirement / remote / seniority / skills detection, `explain()` = score parts, `software_qa_verdict()` = software QA job or hardware / factory / lab role |
 | `jobhunter/db.py` | SQLite schema + migrations, upsert/dedupe, queries; `snapshot` / `merge_from` for the cloud sync |
 | `jobhunter/outputs.py` | digest (file / Telegram / email) and Notion push |
 | `jobhunter/sources/__init__.py` | `SOURCES` registry: config key -> source object |

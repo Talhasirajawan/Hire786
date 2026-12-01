@@ -167,7 +167,9 @@ def title_matches(title, keywords):
 
 
 QA_TEST_TITLE = re.compile(
-    r'(?:\bqa\b|\bsqa\b|quality|sdet|automation|automatisierung|qualität|playwright|cypress|selenium|'
+    r'(?:\bqa\b|\bsqa\b|quality|sdet|qualität|playwright|cypress|selenium|'
+    # "automation" alone also means process / business / building automation: only these forms count
+    r'automation[- ]?(?:engineer|tester|test|developer)|automatisierungs(?:ingenieur|test)|'
     r'\btest(?:ing|s|er|ers|en)?\b|softwaretest|testautomatisier|testmanager|testmanagement|teststrateg|'
     r'testingenieur|testanalyst|testarchitekt|testkoordinator|systemtest|integrationstest|abnahmetest|'
     r'testengineer|testentwickl|testexpert|testspezialist|testleit|'           # German compounds: Testengineering ...
@@ -181,7 +183,7 @@ NON_SQA_TEST_TITLE = re.compile(
     r'hardware-tester|pos hardware|simulationssysteme|prüfstand|antriebstechnik|umweltsimulation|\bemv\b|'
     r'hochfrequenz|account executive|\bscada\b|\bplc\b|\brpa\b|marketing automation|supplier quality|'
     r'regulatory affairs|quality inspector|supply chain quality|quality technician|quality investigator|'
-    r'hardware testing|schwerpunkt hardware|hardware-tests|\blabview\b)',
+    r'hardware testing|schwerpunkt hardware|hardware-tests|\blabview\b|penetration|pentest|uipath|intelligent automation|robotic process|\bqa\s*/\s*qc\b)',
     I,
 )
 
@@ -192,6 +194,74 @@ def qa_test_title_matches(title):
 
 def non_sqa_test_title_matches(title):
     return bool(NON_SQA_TEST_TITLE.search(title or ""))
+
+
+# Titles that name software QA outright. Generic ones ("Quality Engineer", "Test Engineer", "Testingenieur",
+# "Automation Engineer", "QA Specialist" ...) also exist in hardware, factories and labs: they need software context.
+STRONG_QA_TITLE = re.compile(
+    r'sdet|software[- ]?test|softwaretest|software[- ]?qa|software[- ]?quality|softwarequalität|'
+    r'qualitätssicherung software|test[- ]?automation|testautomatis|automation[- ]?test|automated test|'
+    r'automatisierungstest|qa[- ]?(?:automation|engineer|analyst|lead|tester)|'
+    r'test[- ]?(?:analyst|manager|architect|lead|coordinator)|testanalyst|testmanager|testarchitekt|testkoordinator|'
+    r'selenium|cypress|playwright|appium|istqb', I)
+# Words that put a job in software (title or description). "IT" only in capitals: "it" is an English word.
+SOFTWARE_CONTEXT = re.compile(
+    r'software|(?-i:\bIT\b)|\bsw\b|sdet|\bweb\b|webapp|web-?anwendung|mobile|\bapps?\b|\bapis?\b|\bcloud|saas|'
+    r'front-?end|back-?end|full-?stack|devops|ci/cd|jenkins|gitlab|github|\bjira\b|selenium|cypress|playwright|'
+    r'appium|postman|python|\bjava\b|javascript|typescript|\bc#|\.net\b|kotlin|\bsql\b|microservice|agile|'
+    r'\bscrum\b|\bsap\b|salesforce|\bcrm\b|\berp\b|e-?commerce|fintech|\bgames?\b|firmware|embedded', I)
+# Words that put a job in hardware, factories, labs or plants.
+HARDWARE_CONTEXT = re.compile(
+    r'elektronik|electronics?\b|hardware|prüfstand|test ?bench|teststand|mechanik|mechanical|mechanisch|'
+    r'mechatron|erprobung|versuchs|werkstoff|messtechnik|\bemv\b|\bemc\b|batter|baugruppe|\bpcb|platine|'
+    r'produktion|production line|fertigung|manufactur|montage|assembly line|lieferant|supplier|wareneingang|'
+    r'lebensmittel|\bfood\b|chemie|chemical|\blabor|laboratory|test (?:&|and) measurement|messgerät|pharma|\bgmp\b|schweiß|welding|metall|kunststoff|'
+    r'\bcnc\b|\bsps\b|\bplc\b|prozessleittechnik|gebäudeautomation|halbleiter|semiconductor|wafer|\basic\b|'
+    r'\bfpga\b|optronic|antenna|hochfrequenz|oszilloskop|oscilloscope|löten|solder|iso 9001|iatf|\bfmea\b|'
+    r'\b8d\b|\bppap\b|\bapqp\b|\bspc\b', I)
+
+
+# German (and some English) quality titles that in Germany almost always mean factory / lab quality work.
+# Kept only with clear software evidence in the description.
+FACTORY_QUALITY_TITLE = re.compile(
+    r'qualitätssicher|qualitätsprüf|qualitätskontroll|qualitätsmanage|qualitätsingenieur|qualitätstechni|'
+    r'qualitätsspezialist|qualitätsfachkraft|qualitätsbeauftragt|\bqs[- ]|\bqm\b|quality control|quality manager', I)
+
+
+def software_qa_verdict(title, description=""):
+    """-> (keep, reason). Is this a software QA / test automation job?
+    1. the title must look like QA / testing and not like hardware testing (QA_TEST_TITLE, NON_SQA_TEST_TITLE)
+    2. a software word in the title keeps it; a hardware / factory word in the title drops it
+    3. titles that name software QA (SDET, QA Engineer, Test Automation, Testmanager ...) are kept
+    4. generic titles (Quality Engineer, Test Engineer, Testingenieur ...) are decided by the description:
+       more hardware / factory words than software words drops them; no description = kept (no evidence)"""
+    title = title or ""
+    if not qa_test_title_matches(title):
+        return False, "No matching QA/testing title keyword"
+    if non_sqa_test_title_matches(title):
+        return False, "Title matches a non-software or hardware testing exclusion"
+    if SOFTWARE_CONTEXT.search(title):
+        return True, ""
+    # Elektrotechnik: title only (software ads often list it as an accepted degree in the description)
+    if HARDWARE_CONTEXT.search(title) or re.search("elektrotechn", title, I):
+        return False, "Hardware, factory or lab role (title)"
+    if STRONG_QA_TITLE.search(title) or (re.search(r"\bqa\b|quality assurance", title, I)
+                                         and re.search(r"\btest", title, I)):   # "QA-Spezialist ... Testing"
+        return True, ""
+    text = strip_html(description or "")
+    software, hardware = len(SOFTWARE_CONTEXT.findall(text)), len(HARDWARE_CONTEXT.findall(text))
+    if FACTORY_QUALITY_TITLE.search(title):
+        if software >= 2 and software > hardware:
+            return True, ""
+        return False, "German quality title without clear software context (factory / lab quality)"
+    if hardware > software:
+        return False, "Generic quality / test title; the description is about hardware, factories or labs"
+    return True, ""
+
+
+def software_qa_title(title):
+    """Title-only check: could this be a software QA job? (decides whether a source fetches its description)"""
+    return software_qa_verdict(title)[0]
 
 
 def find_skills(text, skills):

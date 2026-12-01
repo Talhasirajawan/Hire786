@@ -14,8 +14,7 @@ from types import SimpleNamespace
 
 from . import outputs
 from .core import Job, content_key, effective_posted, norm_url, now_iso, parse_posted, redact
-from .scoring import (all_keywords, enrich, geo_ok, non_sqa_test_title_matches,
-                      qa_test_title_matches, relevance_keywords)
+from .scoring import all_keywords, enrich, geo_ok, relevance_keywords, software_qa_title, software_qa_verdict
 from .sources import SOURCES
 
 log = logging.getLogger("jobhunter")
@@ -88,7 +87,7 @@ class Run:
         sites with a precise time filter can search only the fresh part and so stay under their page ceiling."""
         c = SimpleNamespace(
             known=lambda url: self.db.known(norm_url(url)), keywords=all_keywords(self.cfg),
-            relevant_title=qa_test_title_matches,
+            relevant_title=software_qa_title,  # worth a description request (generic titles: yes, to decide)
             since=None, window_days=None, overlap=timedelta(0), cap_hit=lambda search: None)
         if name and name != "ats" and not name.startswith("ats_"):  # company feeds always need their full list
             last = parse_posted(self.db.meta_get(f"last_fetch:{name}"))
@@ -152,10 +151,9 @@ class Run:
             return filter_out("Source marked this as an agency posting")
         if not ukey or not job.title:
             return filter_out("Missing job URL or title")
-        if not qa_test_title_matches(job.title):
-            return reject("No matching QA/testing title keyword")
-        if non_sqa_test_title_matches(job.title):
-            return reject("Title matches a non-software or hardware testing exclusion")
+        is_qa, why = software_qa_verdict(job.title, job.description)  # software QA, not hardware / factory
+        if not is_qa:
+            return reject(why)
         if f.get("require_english") and job.english_ok is False:
             return reject("Filtered because English is required")
         if not f.get("allow_onsite", True) and job.remote == "onsite":
@@ -313,12 +311,14 @@ def sync_from(source, db, http, by_content=True):
 # --------------------------------------------------------------------------- re-scoring
 def rescore_all(db, cfg):
     """Re-run enrichment + scoring on every stored job with the current config; jobs matching exclusion rules
-    or SQA title rules are closed. Returns the number of jobs."""
+    or no longer judged software QA are closed, except jobs you have acted on (a status other than "new" or
+    notes): those are never hidden automatically. Returns the number of jobs."""
     excluded = exclusion(cfg)
     n = 0
     for r in db.all_rows():
-        title_ineligible = not qa_test_title_matches(r["title"]) or non_sqa_test_title_matches(r["title"])
-        if not r["closed"] and (excluded(r["title"], r["company"]) or title_ineligible):
+        yours = r["status"] != "new" or bool(r["notes"])
+        not_qa = not software_qa_verdict(r["title"], r["description"])[0]
+        if not r["closed"] and not yours and (excluded(r["title"], r["company"]) or not_qa):
             db.close_job(r["id"])
         db.update_enrichment(r["id"], enrich(Job.from_row(r), cfg))
         n += 1

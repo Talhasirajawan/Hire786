@@ -123,6 +123,20 @@ class PipelineTest(unittest.TestCase):
             ],
         )
 
+    def test_rescore_hides_factory_quality_jobs_but_never_yours(self):
+        db = DB(":memory:")
+        factory = "Sie verantworten FMEA, 8D-Reports und IATF 16949 in der Fertigung und betreuen Lieferanten."
+        for i, (title, desc) in enumerate([("Quality Engineer (m/w/d)", factory),
+                                           ("Qualitätsingenieur (m/w/d)", factory),
+                                           ("Quality Engineer (m/w/d)", "Web app testing with Cypress, CI/CD.")]):
+            db.upsert(Job(source="fake", title=title, company=f"Co{i}", url=f"https://x/q{i}", description=desc),
+                      f"https://x/q{i}", f"q{i}", "2026-11-20T12:00:00+00:00")
+        mine = db.con.execute("SELECT id FROM jobs WHERE url='https://x/q1'").fetchone()["id"]
+        db.set_status(mine, "applied")                                   # you applied: never hidden
+        pipeline.rescore_all(db, self.cfg)
+        state = {r["url"]: r["closed"] for r in db.all_rows()}
+        self.assertEqual(state, {"https://x/q0": 1, "https://x/q1": 0, "https://x/q2": 0})
+
     def test_zero_result_health_warning(self):
         db = DB(":memory:")
         self.run_with(db, arbeitnow=fake_source(JOBS()), jobicy=fake_source([]))

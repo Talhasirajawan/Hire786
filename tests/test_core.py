@@ -130,6 +130,21 @@ class Scoring(unittest.TestCase):
             self.assertTrue(scoring.qa_test_title_matches(title), title)
         self.assertFalse(scoring.qa_test_title_matches("Head of Silicon Validation"))   # hardware V&V stays out
 
+    def test_software_qa_verdict_drops_hardware_and_factory_jobs(self):
+        v = lambda title, description="": scoring.software_qa_verdict(title, description)[0]
+        factory = "IATF 16949, FMEA und 8D-Reports in der Fertigung, Lieferantenaudits"
+        web = "You test our web app with Cypress and Playwright in a Scrum team, CI/CD with GitLab."
+        self.assertTrue(v("Test Automation Engineer (m/w/d)"))                   # names software QA
+        self.assertTrue(v("Software Test Engineer HiL (m/w/d)"))                 # software word wins
+        self.assertTrue(v("Quality Engineer (m/w/d)", web))                      # generic: description decides
+        self.assertFalse(v("Quality Engineer (m/w/d)", factory))
+        self.assertTrue(v("Test Engineer (m/w/d)"))                              # generic, no description: kept
+        self.assertFalse(v("Testingenieur Elektronik (m/w/d)"))                  # hardware word in the title
+        self.assertFalse(v("Automation Engineer (m/w/d) Prozessleittechnik"))
+        self.assertFalse(v("Process Automation & AI Specialist (m/w/d)"))         # "automation" alone is not QA
+        self.assertFalse(v("Penetration Tester (m/w/d)"))
+        self.assertTrue(v("QA Engineer (m/w/d)", factory))                       # names QA: description not needed
+
     def test_penalty_words_are_whole_words_and_consultancies_rank_lower(self):
         from jobhunter.pipeline import exclusion
         job = lambda title, company: scoring.enrich(Job(source="adzuna", title=title, company=company,
