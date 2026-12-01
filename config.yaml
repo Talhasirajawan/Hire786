@@ -1,0 +1,225 @@
+# ---------------------------------------------------------------- general
+db_path: data/jobs.db
+log_file: data/jobhunter.log
+dedupe_by_content: true      # same company+title (ignoring m/w/d, GmbH...) from another source/URL = duplicate
+                             # set false if you want e.g. the same title in several cities kept separately
+
+http:
+  timeout: 25
+  delay_seconds: 0.4         # pause between requests (be polite)
+  retries: 3
+  user_agent: "job-hunter/1.0 (personal job search)"
+
+# ------------------------------------------------------- what you look for
+roles:
+  active: [sqa]              # focused 100% on QA, SDET & Software Testing
+  sqa:
+    - QA Automation
+    - Test Automation
+    - SDET
+    - Software Development Engineer in Test
+    - QA Automation Engineer
+    - Test Automation Engineer
+    - Automation Test Engineer
+    - Software Automation Engineer
+    - Software Quality Assurance Engineer
+    - QA Engineer
+    - Test Engineer
+    - Software Test Engineer
+    - Software Tester
+    - Test Specialist
+    - QA Specialist
+    - QA Automation Specialist
+    - Test Automation Specialist
+    - Test Analyst
+    - Test Architect
+    - QA Lead
+    - Lead QA Engineer
+    - Test Lead
+    - Testautomatisierung
+    - Testautomatisierer
+    - Softwaretester
+    - Testingenieur
+    - Qualitätssicherung Software
+    - Software Quality Assurance
+    - Softwaretest
+
+relevance:
+  extra_title_words: [QA, Tester, Testing, "Test Analyst", "Software Quality", SDET]
+
+skills: [Playwright, Selenium, Cypress, Pytest, Python, "C#", Java, JavaScript, TypeScript, "REST API", Postman,
+         "CI/CD", Jenkins, GitLab, Docker, SQL, Linux, ISTQB, Jira, Appium, "Robot Framework", ITIL, ServiceNow]
+
+# ------------------------------------------------------------------ filters
+filters:
+  require_english: false     # true = drop jobs that look like they need German
+  allow_onsite: true         # false = remote/hybrid only
+  exclude_agencies: true     # drop postings the source flags as staffing agency / Arbeitnehmerüberlassung
+  exclude_title_regex: ["Installer", "Complaint", "Reklamation", "Process Owner", "Equipment", "Maschinen",
+                        "Anlagen", "Elektriker", "Monteur", "Servicetechniker",
+                        "\\b(Dutch|French|Italian|Spanish|Polish|Turkish|Czech|Portuguese)\\b[^)]*\\b(native|speaking|speaker)",
+                        "\\bwith (French|Dutch|Italian|Spanish|Polish|Turkish|Czech|Portuguese)\\b",
+                        "\\bTesters? wanted", "Native Speaker", "\\bANÜ\\b", "Arbeitnehmerüberlassung"]
+  # staffing agencies; edit freely (some IT recruiters post real jobs - remove them if you want those)
+  exclude_company_regex: ["Zeitarbeit", "Personaldienst", "Personalservice", "Randstad", "Adecco", "Manpower",
+                          "Persona service", "Tempton", "Orizon", "Interim", "Brunel", "FERCHAU", "ALTEN",
+                          "Hays", "GULP", "Akkodis", "DEKRA Arbeit", "HighProfessionals",
+                          "Personalvermittlung", "Arbeitnehmerüberlassung"]
+  negative_words: ["Vertrieb", "Sales"]     # lowers the score instead of dropping
+
+scoring:
+  title_match: 30
+  skill_each: 3
+  skill_cap: 18
+  english_ok: 15
+  german_required: -35
+  german_likely: -15
+  remote: 12
+  hybrid: 6
+  seniority_mid: 20
+  seniority_senior: 15
+  seniority_junior: 10
+  seniority_very_senior: 5
+  student: -30
+  fresh_7d: 5
+  negative_keyword: -25
+  german_unknown: -8         # no description / no language signal: small penalty so blind jobs don't top the list
+
+# ----------------------------------------------------------------- language
+# How German requirements are detected. Built-in rules cover the common phrasings; add your own regexes here.
+language:
+  ratio: 1.5                 # posting counts as German/English when its common words outnumber the other by this
+  min_words: 4               # fewer common words than this = language unknown
+  german_text_means_likely: true   # a posting written in German = German "likely" needed
+  extra_ok_patterns: []      # e.g. "English[- ]speaking team", "international team"  -> English OK
+  extra_required_patterns: []      # e.g. "Deutsch in Wort und Schrift"                -> German required
+  extra_likely_patterns: []        # e.g. "Deutsch\\s+(?:und|&)\\s+Englisch"        -> German likely
+
+# Used for sources that list every country (company ATS feeds, Himalayas): keep a job if its location is
+# empty / plain "Remote", or names Germany, a German place, or a region that includes Germany (EU, DACH ...).
+geo:
+  allow_words: [Germany, Deutschland, DACH, EU, Europe, European, EMEA, Worldwide, Anywhere, Global]
+  german_places: [Berlin, Hamburg, München, Munich, Köln, Cologne, Frankfurt, Stuttgart, Düsseldorf, Dortmund, Essen,
+    Leipzig, Bremen, Dresden, Hannover, Hanover, Nürnberg, Nuremberg, Duisburg, Bochum, Wuppertal, Bielefeld, Bonn,
+    Münster, Karlsruhe, Mannheim, Augsburg, Wiesbaden, Mönchengladbach, Braunschweig, Chemnitz, Kiel, Aachen, Halle,
+    Magdeburg, Freiburg, Mainz, Lübeck, Erfurt, Rostock, Kassel, Potsdam, Saarbrücken, Ludwigshafen, Oldenburg,
+    Leverkusen, Osnabrück, Heidelberg, Darmstadt, Regensburg, Ingolstadt, Würzburg, Wolfsburg, Ulm, Heilbronn,
+    Pforzheim, Göttingen, Koblenz, Jena, Trier, Cottbus, Siegen, Konstanz, Walldorf, Garching, Paderborn, Erlangen,
+    Bayern, Bavaria, Hessen, Brandenburg, Sachsen, Saxony, Thüringen, Niedersachsen, Baden-Württemberg,
+    Nordrhein-Westfalen, NRW]
+
+# ------------------------------------------------------------------ sources
+# How far back a run looks is chosen per run (dashboard "Run size" or `main.py run --size`): Auto = only what is new
+# since each source's last fetch, at most 15 days. `pages` is a safety ceiling per search word: a search reads pages
+# until the window is covered and the run log says when this ceiling cut it short.
+sources:
+  bundesagentur:
+    enabled: true
+    pages: 20                      # safety ceiling (50 jobs per page)
+    size: 50
+    include_remote_search: true    # second pass with the home-office filter
+    max_details_per_run: 1000
+    min_interval_hours: 3          # 29 keywords x 2 passes: hourly auto-runs were slow and got connections reset
+  arbeitnow:
+    enabled: true
+    pages: 20                      # safety ceiling (about 300 jobs per page)
+    visa_only: false
+    allowed_hosts: [arbeitnow.com]   # .ch / .nl / .co.uk etc. are other countries; add hosts to widen
+  adzuna:
+    enabled: true                  # needs ADZUNA_APP_ID / ADZUNA_APP_KEY in .env, otherwise skipped
+    pages: 20                      # safety ceiling (50 jobs per page)
+    min_interval_hours: 6          # free key has a daily request limit
+  jooble:
+    enabled: true
+    pages: 20                      # safety ceiling
+    min_interval_hours: 12         # daily request limit: hourly runs ended in "too many 429 error responses"
+  # LinkedIn, StepStone and XING are read from their public search pages: they block heavy traffic, so they get a
+  # short list of broad words (they match loosely), a 3-hour rest between fetches and a lower page ceiling.
+  linkedin:
+    enabled: true
+    location: Germany
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester]
+    pages: 3                       # safety ceiling (10 results per page)
+    delay: 1.5                     # delay between requests in seconds
+    fetch_details: true            # fetch job description for new relevant postings
+    max_details_per_run: 10        # max descriptions to fetch per run
+    min_interval_hours: 6          # 3 h still hit HTTP 429
+  stepstone:
+    enabled: true
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester]
+    pages: 3                       # safety ceiling (25 jobs per page)
+    delay: 2.0                     # polite delay between requests
+    min_interval_hours: 3
+  xing:
+    enabled: true
+    location: Deutschland
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester]
+    pages: 3                       # how deep to look (20 jobs per page): XING can't filter by date
+    delay: 2.0
+    min_interval_hours: 3
+  remotive:                        # remote jobs open to Germany/EU/worldwide
+    enabled: false                 # never added a job (about 10 fetched per run, 0 relevant); switch on to retry
+    categories: [qa, software-dev]   # one call per category; empty = search each role keyword
+    min_interval_hours: 0
+  jobicy:
+    enabled: true
+    tags: [qa, "test automation"]   # one call per tag; empty = one call per role keyword
+    min_interval_hours: 0
+  himalayas:
+    enabled: false                 # never added a job (2-7 fetched per run, 0 relevant); switch on to retry
+    min_interval_hours: 0
+  # Company career feeds (lists in companies/*.yaml). Off by default: together they took about 30 of the
+  # 43 minutes of a full run and found one real QA job. Switch one on for employers you want to watch.
+  ats_greenhouse:
+    enabled: false                 # off by default (11-17..11-30): 10.6 min per run; 63 companies gave 9 jobs, none QA
+    companies_file: companies
+  ats_lever:
+    enabled: false                 # off by default (11-17..11-30): 2.2 min per run; 23 companies gave 1 job, not QA
+    companies_file: companies
+  ats_ashby:
+    enabled: false                 # off by default (11-17..11-30): 1.1 min per run; 11 companies gave no jobs
+    companies_file: companies
+  ats_personio:
+    enabled: false                 # off by default (11-17..11-30): 7 of 8 jobs were Personio's own test ads; 1 QA Tester (stratosphere-games)
+    companies_file: companies
+  ats_smartrecruiters:
+    enabled: false                 # off by default (11-17..11-30): 13.1 min per run; 53 jobs, all scored 11 or less, 98% German required
+    companies_file: companies
+  ats_recruitee:
+    enabled: false                 # off by default (11-17..11-30): 1.2 min per run; 5 companies gave no jobs
+    companies_file: companies
+  ats_workable:
+    enabled: false                 # off by default (11-17..11-30): 0.9 min per run; 10 companies gave no jobs
+    companies_file: companies
+  ats_breezy:
+    enabled: false
+    companies_file: companies
+  englishjobs:                     # English-language jobs in Germany (re-lists StepStone, jobg8 ... postings)
+    enabled: true
+    keywords: [QA, "Test Engineer", "Software Tester", SDET]
+    pages: 5                       # safety ceiling (20 jobs per page)
+    min_interval_hours: 3
+
+# ------------------------------------------------------------------ outputs
+digest:
+  enabled: true
+  min_score: 40
+  max_items: 25
+  write_file: true
+  telegram: false
+  email: false
+
+dashboard:
+  auto_run_hours: 1          # >0 = the dashboard runs a fetch every N hours while it is open
+  rescore_on_save: true
+
+# Cloud fetch: .github/workflows/fetch-jobs.yml runs every 3 hours on GitHub and keeps the database on the repo's
+# `data` branch. `main.py sync` (Play.bat runs it before the dashboard) merges it into data/jobs.db; your statuses
+# and notes stay local. url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz  (empty = off)
+sync:
+  url: https://raw.githubusercontent.com/Talhasirajawan/hire786/data/jobs.db.gz
+
+notion:
+  enabled: false
+  min_score: 40
+  max_per_run: 50

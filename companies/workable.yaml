@@ -1,0 +1,31 @@
+companies:
+- name: gamigo group
+  ats: workable
+  slug: gamigo
+- name: We are social
+  ats: workable
+  slug: we-are-social-1
+- name: Two Circles
+  ats: workable
+  slug: twocircles
+- name: 1000heads
+  ats: workable
+  slug: 1000heads
+- name: Jellyfish
+  ats: workable
+  slug: jellyfish-pictures-ltd
+- name: reversing labs
+  ats: workable
+  slug: reversinglabs
+- name: CloudLinux
+  ats: workable
+  slug: cloudlinux-1
+- name: Goliath Group
+  ats: workable
+  slug: goliathgroup
+- name: Side
+  ats: workable
+  slug: sideinc
+- name: BeamNG
+  ats: workable
+  slug: beamng

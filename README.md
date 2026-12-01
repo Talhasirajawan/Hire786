@@ -1,0 +1,113 @@
+# job-hunter
+
+Germany-wide job aggregator: pulls from public APIs and company career feeds, dedupes, scores
+(German/English requirement, remote, seniority, skills) and gives you a ranked list. Optional Notion push and
+daily digest (file / Telegram / email). Runs locally first; deploying later = copy the folder + add a scheduler.
+
+LinkedIn, StepStone and XING are read from their public search pages (no API, no login). That can break whenever
+they change their HTML, and it may be against their terms, so keep the polite delays in `config.yaml` and turn
+a source off (`enabled: false`) if it starts failing or you'd rather not use it. Indeed is not included.
+
+## Setup (Windows / macOS / Linux)
+```
+python -m venv .venv
+.venv\Scripts\activate          # Windows      |  source .venv/bin/activate   (macOS/Linux)
+pip install -r requirements.txt
+copy .env.example .env          # Windows      |  cp .env.example .env
+```
+Fill `.env` (only Adzuna is needed to start: free keys at developer.adzuna.com).
+
+If `Play.bat` (or `python main.py serve`) reports that it cannot find the Python executable recorded in `.venv`, that environment
+was created using a Python installation that has since moved or been removed. Recreate it from the project folder:
+`python -m venv --clear .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+
+## First steps -- do these in order
+1. `python -m unittest discover -s tests -t .`  -> logic tests (they pass offline).
+2. `python main.py inspect bundesagentur --query "QA Automation"` -> prints the **raw** API response.
+   The code was written without live access to the APIs, so compare the real field names with
+   `jobhunter/sources/apis.py` (`Bundesagentur.parse_item`). Do the same for `arbeitnow`, `adzuna`, `jobicy`, `remotive`.
+3. `python main.py run --dry-run --only bundesagentur` -> fetches and scores, saves nothing.
+4. Tune `config.yaml` until `top` looks right, then `python main.py run`.
+5. Add employers to `companies/`, split by ATS type, then `python main.py check-slugs`.
+6. Later: enable Notion / digest delivery.
+
+## Dashboard
+`python main.py serve` opens http://127.0.0.1:8001 (localhost only). If
+`AI Agent Backend\script_agent.exe` is present, the command starts the local application agent on port 8000 and stops it
+when the dashboard exits. On Windows, the agent and its child processes are stopped together. No custom Windows
+Firewall rule is required to start the agent; existing Windows Firewall settings remain unchanged. Pages:
+
+- **Jobs**: status tabs (New, Shortlisted, Applied, Interviewing, Offer, Archived), search
+  (`playwright berlin -senior`), filters for language, work mode, seniority, source, minimum score, posted within,
+  skills, visa, notes, new in last run; sort; bulk status; per job: score breakdown, German-requirement reason,
+  notes, **Generate application** (tailored résumé and cover letter via the WorkyAI agent); CSV export.
+- **Filter Review**: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
+- **Runs**: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
+  results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect
+  after the current request returns), and run history.
+- **Analytics**: totals, language / work mode / source / score / skill breakdowns, jobs per day, latest digest.
+- **Settings**:
+  - *Search*: keyword groups (add / remove / switch off), extra title words, skills, allowed locations.
+  - *Scoring*: German-requirement rules (ratio, minimum words, your own regex patterns for English OK / German
+    required / German likely), every score weight, a scoring lab for a pasted posting with the unsaved settings,
+    "Preview impact" on stored jobs before you save, and "Rescore all jobs now".
+  - *Exclusions*: agency drop, on-site, merge duplicates, blocked titles / companies (regex), penalty words.
+  - *Sources*: every source option and its API keys (written to `.env`).
+  - *Companies*: edit the `companies/*.yaml` lists, add a company with a form, check all feeds.
+  - *Alerts & automation*: digest (file / Telegram / email), Notion, auto-run interval.
+  - *Application profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
+    the WorkyAI agent; import a LaTeX CV to review before/after changes per file and save each file separately;
+    **Restore defaults** brings back the original profiles.
+
+Saving settings writes `config.yaml` (comments are kept when `ruamel.yaml` is installed) and can rescore stored
+jobs; exclusion rules then also hide stored jobs that match. With `dashboard.auto_run_hours > 0` the dashboard runs
+a fetch on that interval while it is open.
+
+## Commands
+| command | what it does |
+|---|---|
+| `run [--dry-run] [--only a,b] [--force] [--size auto\|6h\|1d\|3d\|7d\|15d]` | fetch, dedupe, score, notify. `--size`: how far back (default auto = new since each source's last fetch, max 15 days). Company feeds are `ats_<platform>` (e.g. `--only ats_personio`); they are off by default, switch them on in config.yaml or Settings first |
+| `top [--n 30] [--status new] [--min-score 40]` | best jobs in the database |
+| `status 12 applied` | track a job (new, interested, applied, interview, rejected, offer) |
+| `rescore` | re-evaluate stored jobs after editing config.yaml (also hides jobs matching new exclusions) |
+| `backfill [--limit 200]` | fetch missing Bundesagentur descriptions, re-score, close agency postings |
+| `inspect SOURCE` / `check-slugs` | verify API shapes / company slugs |
+| `serve [--port 8001]` | open the local dashboard (filters, Open & apply, status buttons); also starts the WorkyAI agent on port 8000 if present |
+| `export jobs.csv` | CSV export |
+
+## How it works
+fetch (each source isolated, failures logged and skipped) -> relevance + agency filters -> enrich -> dedupe
+(apply URL first, then company+title with m/w/d stripped) -> SQLite -> Notion / digest.
+Which file does what: see `CLAUDE.md`.
+Details are fetched only for jobs not already known. Company feeds mark vanished jobs as closed.
+`run` prints a health line per source and warns when a source suddenly returns 0 results.
+
+## Notion database properties (exact names)
+Title (title), Company (text), Location (text), Remote (select), Source (select), URL (url), Posted (date),
+Score (number), English OK (checkbox), Skills (multi-select), Status (select). Share the database with your
+integration, put token and database id in `.env`, set `notion.enabled: true`.
+
+## Known limits
+- Unofficial APIs (Bundesagentur) can change without notice.
+- Language/seniority/remote detection is heuristic: check `top` and adjust `config.yaml`.
+- Same company + same title in several cities counts as one job (`dedupe_by_content: false` to change).
+- Teamtailor, Join.com, softgarden, d.vinci, rexx, Workday, SAP SuccessFactors are not supported.
+- Remotive/Jobicy have small free APIs: keep `min_interval_hours` and check their terms.
+
+## Cloud fetch every 3 hours (GitHub Actions, free on public repos)
+`.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 3 hours and stores the database as
+`jobs.db.gz` on the repo's `data` branch (one file, replaced each run). `Play.bat` runs `main.py sync` before the
+dashboard: new jobs are merged into your local `data/jobs.db`, and your statuses and notes stay local.
+
+1. Settings › Secrets and variables › Actions: add `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`, `JOOBLE_API_KEY`.
+2. Actions › Fetch jobs › Run workflow, once, to test it and create the `data` branch.
+3. config.yaml: `sync.url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz`, and
+   `dashboard.auto_run_hours: 0` (the cloud fetches now; "Run now" still works locally).
+
+Only the fetching runs in the cloud. Never put the dashboard online: it has no login. LinkedIn, StepStone and XING
+may refuse GitHub's servers; a source that fails never stops a run, and they still work from the dashboard.
+
+## Deploying later (home server)
+Copy the folder, create the venv, copy `.env`, run `python main.py run --dry-run` once, then schedule
+`python main.py run` (cron / systemd timer with `Persistent=true` / Windows Task Scheduler) once or twice a day.
+Back up `data/jobs.db`. The program only makes outgoing requests, so no ports need opening.

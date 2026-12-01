@@ -1,0 +1,69 @@
+# Fetch jobs every 3 hours on GitHub's servers, so the dashboard has fresh jobs whenever it is opened.
+# The database lives on the `data` branch as one file (jobs.db.gz) that each run replaces, so the repo stays small.
+# Locally, `main.py sync` (run by Play.bat) merges it into data/jobs.db; your statuses and notes stay local.
+# API keys: repository secrets ADZUNA_APP_ID, ADZUNA_APP_KEY, JOOBLE_API_KEY (sources without them are skipped).
+name: Fetch jobs
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"   # every 3 hours (UTC), off the full hour when GitHub's queue is busiest
+  workflow_dispatch:          # "Run workflow" button for a manual run
+
+permissions:
+  contents: write             # push the database to the data branch
+
+concurrency:
+  group: fetch-jobs           # never two runs at once: they would overwrite each other's database
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Restore the database from the data branch
+        run: |
+          mkdir -p data
+          if git fetch --depth=1 origin data; then
+            git show origin/data:jobs.db.gz | gunzip > data/jobs.db
+            echo "Restored the database from the data branch"
+          else
+            echo "No data branch yet: the first run starts with an empty database"
+          fi
+
+      - name: Fetch jobs
+        id: fetch
+        env:
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
+        run: python main.py run --no-notion --no-digest
+
+      - name: Save the database to the data branch
+        # keep what was fetched even if the run failed part-way, but never save after a failed restore
+        # (the fetch step is then skipped), which could replace the good database with a broken one
+        if: always() && steps.fetch.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -f data/jobs.db ] || exit 0
+          python main.py snapshot "$RUNNER_TEMP/jobs.db.gz"
+          cd "$(mktemp -d)"
+          git init -q -b data
+          cp "$RUNNER_TEMP/jobs.db.gz" .
+          git add jobs.db.gz
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Jobs database $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+          echo "Saved $(du -h jobs.db.gz | cut -f1) to the data branch"

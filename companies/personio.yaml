@@ -1,0 +1,40 @@
+companies:
+- name: Clark
+  ats: personio
+  slug: clark
+- name: Personio
+  ats: personio
+  slug: personio
+- name: 1KOMMA5Grad
+  ats: personio
+  slug: 1komma5grad
+- name: Bigpoint
+  ats: personio
+  slug: bigpoint
+- name: Rennsport.gg
+  ats: personio
+  slug: competition-company-gmbh
+- name: Booming Games
+  ats: personio
+  slug: booming-games
+- name: stratosphere games
+  ats: personio
+  slug: stratosphere-games
+- name: Aesir Interactive
+  ats: personio
+  slug: aesir
+- name: Altagram Group
+  ats: personio
+  slug: altagramgroup
+- name: Com2us Corporation
+  ats: personio
+  slug: gvc2u
+- name: Hololight
+  ats: personio
+  slug: holo-light
+- name: yager.de
+  ats: personio
+  slug: yager
+- name: tonies studios
+  ats: personio
+  slug: tonies

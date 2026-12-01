@@ -1,0 +1,34 @@
+companies:
+- name: Gardens Interactive
+  ats: ashby
+  slug: Gardens
+- name: ElevenLabs
+  ats: ashby
+  slug: elevenlabs
+- name: Mapbox
+  ats: ashby
+  slug: mapbox
+- name: The Globel Talent Co
+  ats: ashby
+  slug: the-global-talent-co
+- name: Hawkeye Innovations
+  ats: ashby
+  slug: hawkeyeinnovations
+- name: GT HQ
+  ats: ashby
+  slug: gt-hq
+- name: deel.
+  ats: ashby
+  slug: deel
+- name: Harvey
+  ats: ashby
+  slug: harvey
+- name: Synthesia
+  ats: ashby
+  slug: synthesia
+- name: Dash0
+  ats: ashby
+  slug: dash0
+- name: LangChain
+  ats: ashby
+  slug: langchain

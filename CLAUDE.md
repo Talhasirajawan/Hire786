@@ -1,0 +1,35 @@
+# job-hunter: code map
+
+Germany job aggregator: fetch -> filter -> score -> dedupe -> SQLite -> digest / Notion, plus a local dashboard.
+User docs and commands: README.md. Settings: config.yaml (sources, keywords, scoring weights, filters).
+Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env (never commit, never print).
+
+| file | what is in it |
+|---|---|
+| `main.py` | CLI: one `cmd_*` function per command, `COMMANDS` table at the bottom; `serve` also starts/stops the WorkyAI agent |
+| `.github/workflows/fetch-jobs.yml` | cloud fetch every 3 h: restores `data/jobs.db` from the `data` branch, `main.py run`, saves it back (`main.py snapshot`) |
+| `jobhunter/agent.py` | WorkyAI agent process: `start` (port 8000, waits for `/apply`), `stop` (whole process tree on Windows), `restart` |
+| `jobhunter/core.py` | `Job` dataclass (+ `Job.from_row`), `Source` base class, `Http` client, URL/title/date/HTML helpers |
+| `jobhunter/pipeline.py` | `Run`: runs every enabled source, `_judge()` = all filter rules for one job; backfill; `rescore_all` |
+| `jobhunter/scoring.py` | pure functions: language / German requirement / remote / seniority / skills detection, `explain()` = score parts |
+| `jobhunter/db.py` | SQLite schema + migrations, upsert/dedupe, queries; `snapshot` / `merge_from` for the cloud sync |
+| `jobhunter/outputs.py` | digest (file / Telegram / email) and Notion push |
+| `jobhunter/sources/__init__.py` | `SOURCES` registry: config key -> source object |
+| `jobhunter/sources/apis.py` | JSON APIs: Bundesagentur, Arbeitnow, Adzuna, Jooble, Remotive, Jobicy, Himalayas |
+| `jobhunter/sources/scrapers.py` | HTML search pages: LinkedIn, StepStone, XING (shared loop in `_Scraper.fetch`) |
+| `jobhunter/sources/englishjobs.py` | EnglishJobs.de search pages (a `_Scraper`); its jobs count as English OK unless the text asks for German |
+| `jobhunter/sources/ats.py` | company career feeds (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee, Workable, Breezy), `load_companies`, `check_slugs` |
+| `jobhunter/web.py` | dashboard HTTP server: serves `static/`, JSON API under `/api/...`, background `Runner`, AI application start/status/cancel |
+| `jobhunter/cv_import.py` | LaTeX CV -> the three application profile JSONs (dashboard import preview) |
+| `AI Agent Frontend/test.py` | sends one job + the profile JSONs to the WorkyAI agent (`127.0.0.1:8000/apply`), unpacks the CV / cover letter zip. Profile JSONs are personal data: git-ignored |
+| `AI Agent Backend/` | `script_agent.exe` (WorkyAI agent, compiled, no source) and generated applications; git-ignored |
+| `jobhunter/static/` | dashboard page: `index.html` (markup), `style.css`, `app.js` (all UI logic, plain JS, no build step) |
+| `tests/` | `test_core.py` (helpers, scoring, parsers, DB), `test_pipeline.py`, `test_web.py` (dashboard API), `test_cv_import.py`, `test_main.py` (agent start/stop, clear), `test_sync.py` (cloud merge keeps statuses/notes) |
+
+## Conventions
+- A source = a `Source` subclass with `name` (its key under `sources:` in config.yaml), `fetch(cfg, http, ctx)`
+  yielding `Job`s and `raw_sample()` for `main.py inspect`. Register it in `sources/__init__.py` and config.yaml.
+- Parsers take raw data and return Jobs without network calls, so tests can feed them sample data.
+- One source failing must never stop a run (`Run._run_source` catches and records the error).
+- Dashboard UI changes: usually only `static/app.js` + `static/style.css`; API changes: `web.py`.
+- Run tests before finishing: `.venv\Scripts\python -m unittest discover -s tests -t .` (offline, ~16 s).

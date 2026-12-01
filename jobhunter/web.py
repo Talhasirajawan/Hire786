@@ -1,0 +1,949 @@
+"""Local dashboard (stdlib server). `python main.py serve` -> http://127.0.0.1:8001
+The page lives in static/ (index.html, style.css, app.js); this file is its JSON API (/api/...):
+job list + filters, background runs with live log, settings / companies / .env editors, language lab, stats.
+Listens on 127.0.0.1 only. Write requests must be same-origin JSON, so other websites can't drive it."""
+import copy
+import csv
+import io
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import yaml
+
+from . import scoring
+from .cv_import import merge_application_profiles
+from .core import Http, Job
+from .db import DB
+from .pipeline import SIZES
+from .sources import SOURCES, ats
+
+log = logging.getLogger("jobhunter")
+STATUSES = ["new", "interested", "applied", "interview", "rejected", "offer"]
+STATIC = Path(__file__).with_name("static")
+STATIC_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
+EDITABLE = ["roles", "relevance", "skills", "filters", "scoring", "language", "geo",
+            "sources", "digest", "notion", "dashboard", "dedupe_by_content"]
+ENV_KEYS = ["ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY", "NOTION_TOKEN", "NOTION_DATABASE_ID",
+            "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "EMAIL_TO"]
+AGENT_PROFILE_FILES = {
+    "personal_information": "personal_information.json",
+    "profile_data": "profile_data.json",
+    "experience_data": "experience_data.json",
+}
+SORTS = {"score": "score DESC, COALESCE(NULLIF(posted,''), first_seen) DESC",
+         "newest": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
+         "posted": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
+         "company": "company COLLATE NOCASE, score DESC"}
+
+
+# --------------------------------------------------------------------------- config store
+class ConfigStore:
+    """Reads/writes config.yaml. Uses ruamel.yaml when installed so your comments survive a save;
+    otherwise falls back to PyYAML (comments are lost, a .bak copy is kept)."""
+
+    def __init__(self, cfg, path=None):
+        self.path = path
+        self.mem = cfg
+        self.lock = threading.Lock()
+
+    def load(self):
+        if not self.path:
+            return copy.deepcopy(self.mem)
+        with open(self.path, encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+
+    def save(self, updates):
+        updates = {k: v for k, v in updates.items() if k in EDITABLE}
+        with self.lock:
+            if not self.path:
+                _merge(self.mem, updates)
+                return self.mem
+            try:
+                from ruamel.yaml import YAML
+                y = YAML()
+                y.preserve_quotes = True
+                y.width = 120
+                y.indent(mapping=2, sequence=4, offset=2)
+                with open(self.path, encoding="utf-8") as f:
+                    doc = y.load(f)
+                _merge(doc, updates)
+                tmp = self.path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    y.dump(doc, f)
+            except ImportError:
+                doc = self.load()
+                _merge(doc, updates)
+                Path(self.path + ".bak").write_text(Path(self.path).read_text(encoding="utf-8"), encoding="utf-8")
+                tmp = self.path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    yaml.safe_dump(doc, f, sort_keys=False, allow_unicode=True, width=120)
+            os.replace(tmp, self.path)
+        return self.load()
+
+
+def _merge(dst, src):
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _merge(dst[k], v)
+        elif k not in dst or dst[k] != v:  # only touch what changed, so the YAML keeps its layout
+            dst[k] = v
+
+
+def validate_cfg(cfg):
+    """Return a list of problems (bad regexes, wrong types) so the UI can show them before saving."""
+    import re
+    errs = []
+    f = cfg.get("filters", {})
+    lc = cfg.get("language", {})
+    for name, pats in [("exclude_title_regex", f.get("exclude_title_regex", [])),
+                       ("exclude_company_regex", f.get("exclude_company_regex", [])),
+                       ("extra_ok_patterns", lc.get("extra_ok_patterns", [])),
+                       ("extra_required_patterns", lc.get("extra_required_patterns", [])),
+                       ("extra_likely_patterns", lc.get("extra_likely_patterns", []))]:
+        for p in pats or []:
+            try:
+                re.compile(p)
+            except re.error as e:
+                errs.append(f"{name}: '{p}' is not a valid regex ({e})")
+    for k, v in (cfg.get("scoring") or {}).items():
+        if not isinstance(v, (int, float)):
+            errs.append(f"scoring.{k} must be a number")
+    if not (cfg.get("roles") or {}).get("active"):
+        errs.append("roles.active is empty: no keywords will be searched")
+    return errs
+
+
+# --------------------------------------------------------------------------- env file
+def read_env(path):
+    vals = {}
+    if path and Path(path).exists():
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                vals[k.strip()] = v.strip()
+    return vals
+
+
+def write_env(path, updates):
+    """Update KEY=value lines in .env in place (keeps comments/order), add missing keys at the end."""
+    p = Path(path)
+    lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+    done = set()
+    for i, line in enumerate(lines):
+        if "=" in line and not line.lstrip().startswith("#"):
+            k = line.split("=", 1)[0].strip()
+            if k in updates:
+                lines[i] = f"{k}={updates[k]}"
+                done.add(k)
+    lines += [f"{k}={v}" for k, v in updates.items() if k not in done]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for k, v in updates.items():
+        if v:
+            os.environ[k] = v
+        else:
+            os.environ.pop(k, None)
+
+
+# --------------------------------------------------------------------------- background runs
+class _ListHandler(logging.Handler):
+    def __init__(self, sink):
+        super().__init__(logging.INFO)
+        self.sink = sink
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S"))
+
+    def emit(self, record):
+        try:
+            self.sink.append(self.format(record))
+        except Exception:
+            pass
+
+
+class Runner:
+    """One fetch at a time, in a background thread. The page polls /api/run for progress."""
+
+    def __init__(self, store, http_factory=None):
+        self.store = store
+        self.http_factory = http_factory
+        self.lock = threading.Lock()
+        self.thread = None
+        self.run = None
+        self.log = deque(maxlen=800)
+        self.seq = 0  # total lines ever logged, so the page can ask for "lines after n"
+        self.state = {"running": False, "started": None, "finished": None, "options": {}, "result": None,
+                      "error": "", "run_ts": None}
+
+    def _sink(self):
+        runner = self
+
+        class Sink:
+            def append(self, line):
+                runner.log.append(line)
+                runner.seq += 1
+        return Sink()
+
+    def start(self, opts):
+        with self.lock:
+            if self.state["running"]:
+                return False
+            self.log.clear()
+            self.state.update(running=True, started=_now(), finished=None, options=opts, result=None, error="")
+            self.thread = threading.Thread(target=self._work, args=(opts,), daemon=True)
+            self.thread.start()
+            return True
+
+    def stop(self):
+        if self.run:
+            self.run.cancelled = True
+            return True
+        return False
+
+    def _work(self, opts):
+        from .pipeline import Run, rescore_all
+        handler = _ListHandler(self._sink())
+        log.addHandler(handler)
+        if log.level == logging.NOTSET or log.level > logging.INFO:
+            log.setLevel(logging.INFO)
+        try:
+            cfg = self.store.load()
+            dry = bool(opts.get("dry_run"))
+            db = DB(cfg["db_path"], dry_run=dry)
+            http = (self.http_factory or Http)(cfg)
+            size = opts.get("size") or "auto"
+            run = Run(cfg, db, http, force=bool(opts.get("force")), size=size)
+            self.run = run
+            self.state["run_ts"] = run.ts
+            only = set(opts.get("sources") or []) or None
+            log.info("run started (%s, size %s)%s", ", ".join(sorted(only)) if only else "all enabled sources",
+                     size, " [dry run]" if dry else "")
+            stats = {} if opts.get("backfill_only") else run.run(only)
+            result = {"stats": stats}
+            if (opts.get("backfill") or opts.get("backfill_only")) and not run.cancelled:
+                result["backfill"] = run.backfill_details(int(opts.get("backfill_limit") or 150))
+            if not dry and not run.cancelled:
+                result["outputs"] = run.finish(notion=bool(opts.get("notion", True)), digest=bool(opts.get("digest", True)))
+            if opts.get("rescore") and not dry:
+                result["rescored"] = rescore_all(db, cfg)
+            new = sum(s.get("new", 0) for s in stats.values())
+            if not dry:
+                db.meta_set("last_run_ts", run.ts)
+                errs = "; ".join(f"{k}: {v['error']}" for k, v in stats.items()
+                                 if v.get("error") and not v["error"].startswith("skipped"))
+                db.add_run(run.ts, _now(), ",".join(sorted(only)) if only else "all", dry,
+                           sum(s.get("fetched", 0) for s in stats.values()), new, errs[:500], size)
+                db.commit()
+            else:
+                # a dry run works on an in-memory copy: keep its top results so the page can show them
+                rows = db.new_since(run.ts, 0, 40)
+                result["preview"] = [_job_dict(r) for r in rows]
+            result["new"] = new
+            result["cancelled"] = run.cancelled
+            self.state["result"] = result
+            log.info("run finished: %d new jobs", new)
+        except Exception as e:
+            log.exception("run failed")
+            self.state["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            log.removeHandler(handler)
+            self.state.update(running=False, finished=_now())
+            self.run = None
+
+    def status(self, after=0):
+        lines = list(self.log)
+        first_seq = self.seq - len(lines)
+        start = max(0, int(after) - first_seq)
+        st = dict(self.state)
+        if self.run:
+            st["live_stats"] = copy.deepcopy(self.run.stats)
+            st["current"] = self.run.current
+        return {**st, "log": lines[start:], "seq": self.seq}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _output_tail(path, lines=6, chars=600):
+    """Last printed lines of an AI application run (its log file), to show why it failed."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, TypeError):
+        return ""
+    return "\n".join([l for l in text.splitlines() if l.strip()][-lines:])[-chars:]
+
+
+# --------------------------------------------------------------------------- queries
+def _job_dict(r):
+    return {
+        "id": r["id"], "title": r["title"], "company": r["company"], "location": r["location"],
+        "link": r["apply_url"] or r["url"], "url": r["url"], "posted": r["posted"], "remote": r["remote"],
+        "english_ok": r["english_ok"], "german_required": r["german_required"], "language": r["language"],
+        "skills": json.loads(r["skills"] or "[]"), "seniority": r["seniority"], "visa": bool(r["visa"]),
+        "score": r["score"], "status": r["status"], "sources": r["sources"],
+        "first_seen": r["first_seen"] or "", "first_seen_ts": r["first_seen"] or "",
+        "closed": bool(r["closed"]), "has_notes": bool(r["notes"]), "has_description": bool(r["description"]),
+    }
+
+
+def query_jobs(db, p):
+    where, args = ["1=1"], []
+    if p.get("closed") != "1":
+        where.append("closed=0")
+    if p.get("status") and p["status"] != "all":
+        where.append("status=?")
+        args.append(p["status"])
+    r = p.get("remote", "any")
+    if r == "remote_hybrid":
+        where.append("remote IN ('remote','hybrid')")
+    elif r in ("remote", "hybrid", "onsite", "unknown"):
+        where.append("remote=?")
+        args.append(r)
+    e = p.get("english", "any")
+    if e == "ok":
+        where.append("english_ok=1")
+    elif e == "ok_or_unknown":
+        where.append("(english_ok IS NULL OR english_ok=1)")
+    elif e == "unknown":
+        where.append("english_ok IS NULL")
+    elif e == "german":
+        where.append("english_ok=0")
+    if p.get("seniority") and p["seniority"] != "any":
+        where.append("seniority=?")
+        args.append(p["seniority"])
+    if p.get("source") and p["source"] != "any":
+        # company feeds: the filter offers the source key (ats_greenhouse), jobs store the platform (greenhouse)
+        where.append("(',' || sources || ',') LIKE ?")
+        args.append(f"%,{p['source'].removeprefix('ats_')},%")
+    if p.get("multi_source") == "1":
+        where.append("INSTR(sources, ',') > 0")
+    if p.get("visa") == "1":
+        where.append("visa=1")
+    if p.get("has_desc") == "1":
+        where.append("COALESCE(description,'')<>''")
+    if p.get("notes") == "1":
+        where.append("COALESCE(notes,'')<>''")
+    for sk in [s for s in (p.get("skills") or "").split(",") if s.strip()]:
+        where.append("skills LIKE ?")
+        args.append(f'%"{sk.strip()}"%')
+    try:
+        where.append("score>=?")
+        args.append(float(p.get("min_score", 0) or 0))
+    except ValueError:
+        pass
+    try:
+        days = float(p.get("days") or 0)
+        if days > 0:
+            since_dt = datetime.now(timezone.utc) - timedelta(days=days)
+            since_iso = since_dt.isoformat()
+            since_date = since_dt.date().isoformat()
+            if days <= 1:
+                where.append("(first_seen >= ? OR (posted IS NOT NULL AND posted >= ?))")
+                args.extend([since_iso, since_date])
+            else:
+                where.append("(COALESCE(NULLIF(posted,''), substr(first_seen,1,10)) >= ?)")
+                args.append(since_date)
+    except ValueError:
+        pass
+    if p.get("last_run") == "1":
+        last = db.meta_get("last_run_ts")
+        if last:
+            where.append("first_seen>=?")
+            args.append(last)
+    q = (p.get("q") or "").strip()
+    if q:
+        terms = [t for t in q.split() if t]
+        for t in terms:
+            neg = t.startswith("-") and len(t) > 1
+            t = t[1:] if neg else t
+            cond = "(title LIKE ? OR company LIKE ? OR location LIKE ? OR skills LIKE ?" + \
+                   (" OR description LIKE ?)" if p.get("in_desc") == "1" else ")")
+            n = 5 if p.get("in_desc") == "1" else 4
+            where.append(("NOT " if neg else "") + cond)
+            args += [f"%{t}%"] * n
+    order = SORTS.get(p.get("sort"), SORTS["score"])
+    try:
+        limit = max(1, min(int(p.get("limit", 100)), 1000))
+        offset = max(0, int(p.get("offset", 0)))
+    except ValueError:
+        limit, offset = 100, 0
+    w = " AND ".join(where)
+    total = db.con.execute(f"SELECT COUNT(*) c FROM jobs WHERE {w}", args).fetchone()["c"]
+    rows = db.con.execute(f"SELECT * FROM jobs WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?",
+                          args + [limit, offset]).fetchall()
+    counts = {s: 0 for s in STATUSES}
+    for row in db.con.execute("SELECT status, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY status"):
+        counts[row["status"]] = row["c"]
+    counts["all"] = sum(counts.values())
+    return {"jobs": [_job_dict(x) for x in rows], "counts": counts, "total": total}
+
+
+def job_detail(db, cfg, job_id):
+    r = db.con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if not r:
+        return None
+    j = scoring.enrich(Job.from_row(r), cfg)
+    return {**_job_dict(r), "description": (r["description"] or "")[:12000], "notes": r["notes"] or "",
+            "breakdown": scoring.explain(j, cfg), "german_reason": j.german_reason, "detected_language": j.language,
+            "rescored": j.score}
+
+
+def lab(cfg, body):
+    """Score a pasted posting with (optionally unsaved) settings."""
+    if body.get("config"):
+        cfg = copy.deepcopy(cfg)
+        _merge(cfg, {k: v for k, v in body["config"].items() if k in EDITABLE})
+    j = Job(source="lab", title=body.get("title") or "", company=body.get("company") or "",
+            location=body.get("location") or "", description=body.get("description") or "",
+            remote_hint=body.get("remote_hint") or "")
+    scoring.enrich(j, cfg)
+    kw = scoring.relevance_keywords(cfg)
+    return {"language": j.language, "german_required": j.german_required, "german_reason": j.german_reason,
+            "english_ok": j.english_ok, "remote": j.remote, "seniority": j.seniority, "skills": j.skills,
+            "visa": j.visa, "score": j.score, "breakdown": scoring.explain(j, cfg),
+            "title_match": scoring.title_matches(j.title, kw)}
+
+
+def preview_rescore(db, cfg, override):
+    """How would the stored jobs rank with these unsaved settings? Returns the score distribution shift."""
+    cfg = copy.deepcopy(cfg)
+    _merge(cfg, {k: v for k, v in override.items() if k in EDITABLE})
+    rows = db.con.execute("SELECT * FROM jobs WHERE closed=0").fetchall()
+    out = []
+    for r in rows:
+        j = scoring.enrich(Job.from_row(r), cfg)
+        out.append((j.score, r["score"] or 0, r["id"], r["title"], r["company"], j.english_ok))
+    out.sort(reverse=True)
+    thr = float((cfg.get("digest") or {}).get("min_score", 40))
+    return {"n": len(out), "above_now": sum(1 for o in out if o[1] >= thr),
+            "above_new": sum(1 for o in out if o[0] >= thr), "threshold": thr,
+            "english_ok_new": sum(1 for o in out if o[5] is True),
+            "unknown_new": sum(1 for o in out if o[5] is None),
+            "top": [{"id": o[2], "title": o[3], "company": o[4], "new": o[0], "old": o[1]} for o in out[:15]]}
+
+
+def stats(db):
+    q = lambda sql: [dict(r) for r in db.con.execute(sql)]
+    return {
+        "total": db.count(),
+        "open": db.con.execute("SELECT COUNT(*) c FROM jobs WHERE closed=0").fetchone()["c"],
+        # company feeds store '<platform>:<company>': count them per platform, not one bar per company
+        "by_source": q("SELECT CASE WHEN INSTR(source, ':') > 0 THEN SUBSTR(source, 1, INSTR(source, ':') - 1) "
+                       "ELSE source END k, COUNT(*) c, ROUND(AVG(score),1) avg FROM jobs WHERE closed=0 "
+                       "GROUP BY 1 ORDER BY 2 DESC"),
+        "by_language": q("SELECT CASE english_ok WHEN 1 THEN 'English OK' WHEN 0 THEN 'German required' "
+                         "ELSE 'Language unclear' END k, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY 1 ORDER BY 2 DESC"),
+        "by_remote": q("SELECT remote k, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY 1 ORDER BY 2 DESC"),
+        "by_status": q("SELECT status k, COUNT(*) c FROM jobs GROUP BY 1 ORDER BY 2 DESC"),
+        "by_seniority": q("SELECT seniority k, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY 1 ORDER BY 2 DESC"),
+        "score_buckets": q("SELECT CAST(score/10 AS INT)*10 k, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY 1 ORDER BY 1"),
+        "per_day": q("SELECT substr(first_seen,1,10) k, COUNT(*) c FROM jobs GROUP BY 1 ORDER BY 1 DESC LIMIT 30"),
+        "no_description": db.con.execute("SELECT COUNT(*) c FROM jobs WHERE closed=0 AND source='bundesagentur' "
+                                         "AND COALESCE(description,'')=''").fetchone()["c"],
+        "top_skills": _top_skills(db),
+        "runs": [dict(r) for r in db.runs(25)],
+        "last_run_ts": db.meta_get("last_run_ts"),
+    }
+
+
+def _top_skills(db):
+    c = {}
+    for r in db.con.execute("SELECT skills FROM jobs WHERE closed=0"):
+        for s in json.loads(r["skills"] or "[]"):
+            c[s] = c.get(s, 0) + 1
+    return [{"k": k, "c": v} for k, v in sorted(c.items(), key=lambda x: -x[1])[:20]]
+
+
+def export_csv(db, p):
+    p = dict(p, limit="1000", offset="0")
+    p.setdefault("sort", "newest")
+    data = query_jobs(db, p)["jobs"]
+    buf = io.StringIO(newline="")
+    w = csv.writer(buf)
+    cols = ["id", "score", "title", "company", "location", "remote", "english_ok", "german_required",
+            "seniority", "skills", "status", "posted", "first_seen", "sources", "link"]
+    w.writerow(cols)
+    for j in data:
+        w.writerow([", ".join(j[c]) if c == "skills" else j[c] for c in cols])
+    return "\ufeff" + buf.getvalue()
+
+
+def export_filter_review_csv(db, q=""):
+    _, rows = db.filter_rejects(limit=10000, q=q)  # same search as the Filter Review page
+    buf = io.StringIO(newline="")
+    w = csv.writer(buf)
+    cols = ["title", "company", "location", "source", "reason", "score", "posted", "rejected_at",
+            "url", "apply_url", "description", "skills"]
+    w.writerow(cols)
+    for r in rows:
+        skills = json.loads(r["skills"] or "[]")
+        w.writerow([", ".join(skills) if c == "skills" else r[c] for c in cols])
+    return "\ufeff" + buf.getvalue()
+
+
+# --------------------------------------------------------------------------- scheduler
+class AutoRun(threading.Thread):
+    """While the dashboard is open, start a normal run every dashboard.auto_run_hours (0 = off)."""
+
+    def __init__(self, store, runner):
+        super().__init__(daemon=True)
+        self.store, self.runner = store, runner
+        self.next_at = None
+
+    def run(self):
+        while True:
+            try:
+                h = float((self.store.load().get("dashboard") or {}).get("auto_run_hours") or 0)
+            except Exception:
+                h = 0
+            if h <= 0:
+                self.next_at = None
+            else:
+                if self.next_at is None:
+                    self.next_at = time.time() + h * 3600
+                if time.time() >= self.next_at:
+                    self.runner.start({"auto": True})
+                    self.next_at = time.time() + h * 3600
+            time.sleep(30)
+
+
+# --------------------------------------------------------------------------- HTTP
+def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
+                agent_restart=None, application_profile_dir=None):
+    store = ConfigStore(cfg, cfg_path)
+    runner = Runner(store, http_factory)
+    sched = AutoRun(store, runner)
+    profile_dir = Path(application_profile_dir) if application_profile_dir else (
+        Path(__file__).resolve().parent.parent / "AI Agent Frontend"
+    )
+    profile_lock = threading.Lock()
+    defaults_dir = profile_dir / "defaults"
+    with profile_lock:
+        defaults_dir.mkdir(parents=True, exist_ok=True)
+        for filename in AGENT_PROFILE_FILES.values():
+            source = profile_dir / filename
+            default = defaults_dir / filename
+            if not default.exists() and source.exists():
+                shutil.copyfile(source, default)
+    ai_requests = {}
+    ai_requests_lock = threading.Lock()
+    if auto_run:
+        sched.start()
+
+    class H(BaseHTTPRequestHandler):
+        def _send(self, code, body, ctype="application/json", extra=None):
+            data = body if isinstance(body, bytes) else body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _json(self, obj, code=200):
+            return self._send(code, json.dumps(obj, default=str))
+
+        def _host_ok(self):
+            host = (self.headers.get("Host") or "").split(":")[0]
+            return host in ("127.0.0.1", "localhost", "")
+
+        def _same_origin(self):
+            o = self.headers.get("Origin")
+            if not o:
+                return True
+            return urlsplit(o).hostname in ("127.0.0.1", "localhost")
+
+        def _db(self, c=None):
+            return DB((c or store.load())["db_path"])
+
+        def do_GET(self):
+            if not self._host_ok():
+                return self._send(403, '{"error":"forbidden host"}')
+            u = urlsplit(self.path)
+            qs = {k: v[0] for k, v in parse_qs(u.query).items()}
+            try:
+                if u.path == "/" or u.path.startswith("/static/"):
+                    f = STATIC / (Path(u.path).name if u.path != "/" else "index.html")  # .name: no ../ escapes
+                    if not f.is_file() or f.suffix not in STATIC_TYPES:
+                        return self._send(404, "not found", "text/plain")
+                    return self._send(200, f.read_bytes(), STATIC_TYPES[f.suffix])
+                c = store.load()
+                if u.path == "/api/jobs":
+                    return self._json(query_jobs(self._db(c), qs))
+                if u.path == "/api/filter-rejected":
+                    db = self._db(c)
+                    try:
+                        offset = max(0, int(qs.get("offset", 0)))
+                    except ValueError:
+                        return self._send(400, '{"error":"bad offset"}')
+                    total, rows = db.filter_rejects(limit=100, offset=offset, q=qs.get("q", "").strip())
+                    return self._json({"total": total, "jobs": [
+                        {**dict(r), "skills": json.loads(r["skills"] or "[]")} for r in rows
+                    ]})
+                if u.path == "/api/filter-rejected.csv":
+                    db = self._db(c)
+                    return self._send(
+                        200,
+                        export_filter_review_csv(db, qs.get("q", "").strip()),
+                        "text/csv",
+                        {"Content-Disposition": 'attachment; filename="filter-review.csv"'},
+                    )
+                if u.path == "/api/job":
+                    d = job_detail(self._db(c), c, int(qs.get("id", 0)))
+                    return self._json(d or {"error": "not found"}, 200 if d else 404)
+                if u.path == "/api/job/generate/status":
+                    job_id = int(qs.get("id", 0))
+                    with ai_requests_lock:
+                        process = ai_requests.get(job_id)
+                    if process is None:
+                        return self._json({"running": False, "found": False})
+                    if process.poll() is not None:
+                        with ai_requests_lock:
+                            ai_requests.pop(job_id, None)
+                        done = {"running": False, "found": True, "exit_code": process.returncode}
+                        if process.returncode:
+                            done["output"] = _output_tail(getattr(process, "log_path", None))
+                        return self._json(done)
+                    return self._json({"running": True, "found": True})
+                if u.path == "/api/config":
+                    env = read_env(env_path)
+                    keys = {k: bool(env.get(k) or os.environ.get(k)) for k in ENV_KEYS}
+                    source_names = [name for name in list(SOURCES)
+                                    if name in c.get("sources", {})]
+                    return self._json({"config": {k: c.get(k) for k in EDITABLE}, "env": keys,
+                                       "sources": source_names, "persist": bool(cfg_path),
+                                       "warnings": validate_cfg(c), "next_auto_run": sched.next_at})
+                if u.path == "/api/application-profiles":
+                    with profile_lock:
+                        profiles = {}
+                        for name, filename in AGENT_PROFILE_FILES.items():
+                            with (profile_dir / filename).open(encoding="utf-8") as f:
+                                profile = json.load(f)
+                            if not isinstance(profile, dict):
+                                raise ValueError(f"{filename} must contain a JSON object")
+                            profiles[name] = profile
+                    return self._json({"profiles": profiles})
+                if u.path == "/api/run":
+                    return self._json(runner.status(qs.get("after", 0)))
+                if u.path == "/api/stats":
+                    return self._json(stats(self._db(c)))
+                if u.path == "/api/companies":
+                    p = Path(ats.companies_path(c))
+                    if p.is_dir():
+                        text = yaml.safe_dump({"companies": ats.load_companies(c)},
+                                              sort_keys=False, allow_unicode=True)
+                    else:
+                        text = p.read_text(encoding="utf-8") if p.exists() else ""
+                    return self._json({"path": str(p), "text": text})
+                if u.path == "/api/export.csv":
+                    return self._send(200, export_csv(self._db(c), qs), "text/csv",
+                                      {"Content-Disposition": 'attachment; filename="jobs.csv"'})
+                if u.path == "/api/digest":
+                    files = sorted(Path("data").glob("digest_*.md"))
+                    return self._json({"name": files[-1].name, "text": files[-1].read_text(encoding="utf-8")}
+                                      if files else {"name": None, "text": ""})
+                return self._send(404, "{}")
+            except Exception as e:
+                log.exception("GET %s failed", u.path)
+                return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+        def do_POST(self):
+            if not self._host_ok() or not self._same_origin():
+                return self._send(403, '{"error":"forbidden origin"}')
+            path = urlsplit(self.path).path
+            if "application/json" not in (self.headers.get("Content-Type") or ""):
+                return self._send(415, '{"error":"json only"}')
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            except ValueError:
+                return self._send(400, '{"error":"bad json"}')
+            try:
+                c = store.load()
+                if path == "/api/status":
+                    if body.get("status") not in STATUSES:
+                        return self._send(400, '{"error":"bad status"}')
+                    ids = body.get("ids") or [body["id"]]
+                    db = self._db(c)
+                    n = sum(db.set_status(int(i), body["status"]) for i in ids)
+                    db.commit()
+                    return self._json({"updated": n})
+                if path == "/api/notes":
+                    db = self._db(c)
+                    n = db.set_notes(int(body["id"]), str(body.get("notes", ""))[:5000])
+                    db.commit()
+                    return self._json({"updated": n})
+                if path == "/api/job/description":
+                    job_id = int(body.get("id", 0))
+                    description = str(body.get("description") or "").strip()
+                    if job_id <= 0:
+                        return self._json({"error": "job id must be positive"}, 400)
+                    if not description:
+                        return self._json({"error": "description cannot be empty"}, 400)
+                    if len(description) > 12000:
+                        return self._json({"error": "description is too long"}, 400)
+                    db = self._db(c)
+                    result = db.con.execute(
+                        "UPDATE jobs SET description=? WHERE id=?",
+                        (description, job_id),
+                    )
+                    db.commit()
+                    if result.rowcount == 0:
+                        return self._json({"error": "job not found"}, 404)
+                    return self._json({"updated": result.rowcount})
+                if path == "/api/job/generate":
+                    job_id = int(body.get("id", 0))
+                    description = str(body.get("description") or "").strip()
+                    if job_id <= 0:
+                        return self._json({"error": "job id must be positive"}, 400)
+                    if not description:
+                        return self._json({"error": "description is required"}, 400)
+                    if len(description) > 12000:
+                        return self._json({"error": "description is too long"}, 400)
+                    db = self._db(c)
+                    row = db.con.execute(
+                        "SELECT apply_url, url FROM jobs WHERE id=?",
+                        (job_id,),
+                    ).fetchone()
+                    if not row:
+                        return self._json({"error": "job not found"}, 404)
+                    url = str(row["apply_url"] or row["url"] or "").strip()
+                    if url not in ("", "#") and not url.lower().startswith(("http://", "https://")):
+                        return self._json({"error": "job URL is invalid"}, 400)
+                    if not url:
+                        return self._json({"error": "job URL is missing"}, 400)
+
+                    project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
+                    script = project_root / "AI Agent Frontend" / "test.py"
+                    output_dir = project_root / "AI Agent Backend" / "Dependencies"
+                    if not script.is_file():
+                        return self._json({"error": f"AI Agent frontend not found: {script}"}, 500)
+
+                    # its output goes to a log so a failure can show the reason, not only an exit code
+                    log_path = project_root / "data" / f"ai_application_{job_id}.log"
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    popen_args = [
+                        sys.executable,
+                        "-u",  # unbuffered: the log keeps what was printed even when the request is stopped
+                        str(script),
+                        "--url",
+                        url,
+                        "--job-description",
+                        description,
+                        "--output-dir",
+                        str(output_dir),
+                    ]
+                    kwargs = {"stderr": subprocess.STDOUT}
+                    if os.name == "nt":
+                        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    with ai_requests_lock:
+                        existing = ai_requests.get(job_id)
+                        if existing is not None and existing.poll() is None:
+                            return self._json({"error": "AI application is already running for this job"}, 409)
+                        with open(log_path, "w", encoding="utf-8") as out:  # the child keeps its own handle
+                            process = subprocess.Popen(popen_args, cwd=str(project_root), stdout=out, **kwargs)
+                        process.log_path = log_path
+                        ai_requests[job_id] = process
+                    return self._json({"started": True, "job_id": job_id, "url": url})
+                if path == "/api/job/generate/cancel":
+                    job_id = int(body.get("id", 0))
+                    if job_id <= 0:
+                        return self._json({"error": "job id must be positive"}, 400)
+                    with ai_requests_lock:
+                        process = ai_requests.pop(job_id, None)
+                    if process is None or process.poll() is not None:
+                        return self._json({
+                            "cancelled": False,
+                            "running": False,
+                            "agent_ready": bool(agent_restart),
+                        })
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+                    if agent_restart:
+                        try:
+                            agent_restart()
+                        except Exception as e:
+                            log.exception("Could not restart WorkyAI after cancelling job %s", job_id)
+                            return self._json({"error": f"Request stopped, but agent restart failed: {e}"}, 500)
+                    return self._json({
+                        "cancelled": True,
+                        "running": False,
+                        "agent_ready": bool(agent_restart),
+                    })
+                if path == "/api/config":
+                    upd = body.get("config") or {}
+                    test = copy.deepcopy(c)
+                    _merge(test, upd)
+                    errs = validate_cfg(test)
+                    if any("regex" in e for e in errs):
+                        return self._json({"error": "fix these first", "warnings": errs}, 400)
+                    newc = store.save(upd)
+                    out = {"saved": True, "warnings": validate_cfg(newc)}
+                    if body.get("rescore", (newc.get("dashboard") or {}).get("rescore_on_save", True)):
+                        from .pipeline import rescore_all
+                        out["rescored"] = rescore_all(self._db(newc), newc)
+                    return self._json(out)
+                if path == "/api/rescore":
+                    from .pipeline import rescore_all
+                    return self._json({"rescored": rescore_all(self._db(c), c)})
+                if path == "/api/preview":
+                    return self._json(preview_rescore(self._db(c), c, body.get("config") or {}))
+                if path == "/api/lab":
+                    return self._json(lab(c, body))
+                if path == "/api/run":
+                    if (body.get("size") or "auto") not in ("auto", *SIZES):
+                        return self._json({"error": "unknown size"}, 400)
+                    ok = runner.start(body)
+                    return self._json({"started": ok, "reason": "" if ok else "a run is already in progress"},
+                                      200 if ok else 409)
+                if path == "/api/run/stop":
+                    return self._json({"stopping": runner.stop()})
+                if path == "/api/db/clear":
+                    if runner.state["running"]:
+                        return self._json({"error": "cannot clear database while a pipeline run is in progress"}, 409)
+                    db = self._db(c)
+                    counts = db.clear()
+                    db.commit()
+                    log.info("database cleared (%s)", counts)
+                    return self._json({"cleared": counts})
+                if path == "/api/companies":
+                    text = body.get("text", "")
+                    parsed = yaml.safe_load(text) or {}
+                    if not isinstance(parsed, dict) or not isinstance(parsed.get("companies", []) or [], list):
+                        return self._json({"error": "top level must be `companies: [...]`"}, 400)
+                    for e in parsed.get("companies") or []:
+                        if not isinstance(e, dict) or not e.get("ats") or not e.get("slug"):
+                            return self._json({"error": f"each company needs ats and slug: {e}"}, 400)
+                    p = Path(ats.companies_path(c))
+                    if p.is_dir():
+                        groups = {}
+                        for e in parsed["companies"]:
+                            groups.setdefault(str(e["ats"]).lower(), []).append(e)
+                        p.mkdir(parents=True, exist_ok=True)
+                        for kind, entries in groups.items():
+                            (p / f"{kind}.yaml").write_text(
+                                yaml.safe_dump({"companies": entries}, sort_keys=False, allow_unicode=True),
+                                encoding="utf-8")
+                        for stale in p.glob("*.yaml"):
+                            if stale.stem not in groups:
+                                stale.write_text("companies: []\n", encoding="utf-8")
+                    else:
+                        p.write_text(text, encoding="utf-8")
+                    return self._json({"saved": True, "count": len(parsed.get("companies") or [])})
+                if path == "/api/check-slugs":
+                    return self._json({"results": ats.check_slugs(c, (http_factory or Http)(c))})
+                if path == "/api/env":
+                    upd = {k: str(v).strip() for k, v in (body.get("env") or {}).items() if k in ENV_KEYS}
+                    if any("\n" in v or "\r" in v for v in upd.values()):
+                        return self._send(400, '{"error":"bad value"}')
+                    write_env(env_path, upd)
+                    return self._json({"saved": list(upd)})
+                if path == "/api/application-profiles":
+                    name = body.get("name")
+                    text = body.get("text")
+                    if name not in AGENT_PROFILE_FILES or not isinstance(text, str):
+                        return self._json({"error": "choose a known profile and provide JSON text"}, 400)
+                    try:
+                        profile = json.loads(text)
+                    except json.JSONDecodeError as e:
+                        return self._json({"error": f"invalid JSON at line {e.lineno}, column {e.colno}"}, 400)
+                    if not isinstance(profile, dict):
+                        return self._json({"error": "profile JSON must be an object"}, 400)
+                    saved_text = json.dumps(profile, indent=2, ensure_ascii=False) + "\n"
+                    with profile_lock:
+                        profile_dir.mkdir(parents=True, exist_ok=True)
+                        target = profile_dir / AGENT_PROFILE_FILES[name]
+                        temporary = target.with_name(target.name + ".tmp")
+                        temporary.write_text(saved_text, encoding="utf-8")
+                        os.replace(temporary, target)
+                    return self._json({"saved": name, "text": saved_text})
+                if path == "/api/application-profiles/import":
+                    tex_text = body.get("tex")
+                    if tex_text is None:
+                        tex_text = body.get("text")
+                    if not isinstance(tex_text, str) or not tex_text.strip():
+                        return self._json({"error": "provide LaTeX CV text"}, 400)
+                    if len(tex_text) > 2_000_000:
+                        return self._json({"error": "LaTeX CV is too large"}, 400)
+
+                    existing = {}
+                    with profile_lock:
+                        profile_dir.mkdir(parents=True, exist_ok=True)
+                        for name, filename in AGENT_PROFILE_FILES.items():
+                            target = profile_dir / filename
+                            if target.exists():
+                                loaded = json.loads(target.read_text(encoding="utf-8"))
+                                if not isinstance(loaded, dict):
+                                    return self._json({"error": f"{filename} must contain a JSON object"}, 400)
+                                existing[name] = loaded
+                            else:
+                                existing[name] = {}
+
+                    try:
+                        merged = merge_application_profiles(tex_text, existing)
+                    except (TypeError, ValueError) as e:
+                        return self._json({"error": f"could not parse LaTeX CV: {e}"}, 400)
+
+                    return self._json({"saved": False, "before": existing, "profiles": merged})
+                if path == "/api/application-profiles/restore":
+                    restored = []
+                    with profile_lock:
+                        defaults_dir.mkdir(parents=True, exist_ok=True)
+                        for name, filename in AGENT_PROFILE_FILES.items():
+                            default = defaults_dir / filename
+                            target = profile_dir / filename
+                            if not default.exists():
+                                if not target.exists():
+                                    continue
+                                shutil.copyfile(target, default)
+                            temporary = target.with_name(target.name + ".tmp")
+                            shutil.copyfile(default, temporary)
+                            os.replace(temporary, target)
+                            restored.append(name)
+                    return self._json({"restored": restored})
+                return self._send(404, "{}")
+            except yaml.YAMLError as e:
+                return self._json({"error": f"YAML error: {e}"}, 400)
+            except (KeyError, TypeError, ValueError) as e:
+                return self._json({"error": f"bad request: {e}"}, 400)
+            except Exception as e:
+                log.exception("POST %s failed", path)
+                return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+        def log_message(self, *a):  # keep the console quiet
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", port), H)  # localhost only
+    srv.daemon_threads = True
+    srv.runner = runner
+    return srv
+
+
+def serve(cfg, port=8001, open_browser=True, cfg_path="config.yaml", agent_restart=None):
+    from .pipeline import rescore_all
+    n = rescore_all(DB(cfg["db_path"]), cfg)
+    print(f"startup rescored {n} stored jobs")
+    srv = make_server(cfg, port, cfg_path=cfg_path, auto_run=True, agent_restart=agent_restart)
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    print(f"Dashboard running at {url}  (Ctrl+C to stop)")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")

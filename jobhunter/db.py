@@ -1,0 +1,358 @@
+import csv
+import gzip
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url_key TEXT UNIQUE, content_key TEXT,
+  source TEXT, sources TEXT, title TEXT, company TEXT, location TEXT,
+  url TEXT, apply_url TEXT, description TEXT, posted TEXT,
+  remote TEXT, german_required TEXT, english_ok INTEGER, skills TEXT,
+  seniority TEXT, visa INTEGER, score REAL,
+  status TEXT DEFAULT 'new', closed INTEGER DEFAULT 0,
+  first_seen TEXT, last_seen TEXT, notion_page_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_content ON jobs(content_key);
+CREATE TABLE IF NOT EXISTS aliases(url_key TEXT PRIMARY KEY, job_id INTEGER);
+CREATE TABLE IF NOT EXISTS rejected(url_key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS relevance_rejects(
+  url_key TEXT PRIMARY KEY, source TEXT, title TEXT, company TEXT, location TEXT,
+  url TEXT, apply_url TEXT, description TEXT, posted TEXT, score REAL, skills TEXT,
+  reason TEXT, rejected_at TEXT
+);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, sources TEXT,
+  dry_run INTEGER, fetched INTEGER, new INTEGER, errors TEXT
+);
+"""
+FILTER_REVIEW_DAYS = 30
+
+
+def _filter_review_cutoff():
+    return (datetime.now(timezone.utc) - timedelta(days=FILTER_REVIEW_DAYS)).isoformat(timespec="seconds")
+
+
+# Job columns a fetch produces. When a synced (cloud) copy of a job is newer, these are taken from it;
+# status, notes and notion_page_id are yours and are never overwritten by a sync.
+FETCH_COLUMNS = ("source", "title", "company", "location", "url", "apply_url", "description", "posted", "remote",
+                 "german_required", "english_ok", "skills", "seniority", "visa", "score", "language", "german_reason")
+
+MIGRATIONS = [("jobs", "notes", "TEXT DEFAULT ''"), ("jobs", "language", "TEXT"), ("jobs", "german_reason", "TEXT"),
+              ("runs", "size", "TEXT DEFAULT 'auto'")]
+
+
+class DB:
+    def __init__(self, path, dry_run=False):
+        if dry_run:
+            # work on an in-memory copy so nothing is persisted
+            self.con = sqlite3.connect(":memory:")
+            if Path(path).exists():
+                src = sqlite3.connect(path)
+                src.backup(self.con)
+                src.close()
+        else:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            self.con = sqlite3.connect(path, timeout=30)
+            if path != ":memory:":
+                # WAL lets the dashboard read while a run is writing; the default rollback journal made
+                # dashboard requests fail with "database is locked" for as long as a source was being saved.
+                try:
+                    self.con.execute("PRAGMA journal_mode=WAL")
+                except sqlite3.OperationalError:
+                    pass  # another connection holds a lock right now; a later connection switches the file
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(SCHEMA)
+        for table, col, decl in MIGRATIONS:  # add columns introduced after the first release
+            cols = {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+    # ---- lookups -------------------------------------------------------
+    def known(self, url_key):
+        if not url_key:
+            return False
+        for table in ("jobs", "aliases", "rejected"):
+            if self.con.execute(f"SELECT 1 FROM {table} WHERE url_key=?", (url_key,)).fetchone():
+                return True
+        return False
+
+    def reject(self, url_key):
+        if url_key:
+            self.con.execute("INSERT OR IGNORE INTO rejected(url_key) VALUES(?)", (url_key,))
+
+    def save_filter_reject(self, job, url_key, ts, reason):
+        self.con.execute(
+            """INSERT INTO relevance_rejects(url_key, source, title, company, location, url, apply_url,
+               description, posted, score, skills, reason, rejected_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(url_key) DO UPDATE SET source=excluded.source, title=excluded.title,
+               company=excluded.company, location=excluded.location, url=excluded.url,
+               apply_url=excluded.apply_url, description=excluded.description, posted=excluded.posted,
+               score=excluded.score, skills=excluded.skills, reason=excluded.reason,
+               rejected_at=excluded.rejected_at""",
+            (url_key, job.source, job.title, job.company, job.location, job.url, job.apply_url,
+             job.description, job.posted, job.score, json.dumps(job.skills), reason, ts))
+
+    def filter_rejects(self, limit=100, offset=0, q=""):
+        """Filter Review rows of the last 30 days, newest first. Read-only: the dashboard calls this while a run
+        may be writing, so expired rows are skipped here and deleted by purge_filter_rejects() at run start."""
+        where = " WHERE rejected_at >= ?"
+        args = [_filter_review_cutoff()]
+        term = (q or "").strip()
+        if term:
+            fields = ("title", "company", "location", "source", "reason", "description", "url", "apply_url")
+            where += " AND (" + " OR ".join(f"COALESCE({field}, '') LIKE ?" for field in fields) + ")"
+            args += [f"%{term}%"] * len(fields)
+        total = self.con.execute(
+            f"SELECT COUNT(*) c FROM relevance_rejects{where}", args).fetchone()["c"]
+        rows = self.con.execute(
+            f"SELECT * FROM relevance_rejects{where} ORDER BY rejected_at DESC LIMIT ? OFFSET ?",
+            [*args, limit, offset]).fetchall()
+        return total, rows
+
+    def purge_filter_rejects(self):
+        """Delete Filter Review rows older than 30 days (once per run, not once per rejected job)."""
+        return self.con.execute("DELETE FROM relevance_rejects WHERE rejected_at < ?",
+                                (_filter_review_cutoff(),)).rowcount
+
+    # ---- writes --------------------------------------------------------
+    def upsert(self, job, url_key, ckey, ts, by_content=True, alt_key=""):
+        """Returns 'new', 'seen' or 'dup'. alt_key = the job's other URL (e.g. public page vs employer link);
+        it is stored as an alias so known() recognises the job whichever URL a source reports."""
+        res, job_id = self._upsert(job, url_key, ckey, ts, by_content)
+        if alt_key and alt_key != url_key and job_id:
+            self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)", (alt_key, job_id))
+        return res
+
+    def _upsert(self, job, url_key, ckey, ts, by_content):
+        row = self.con.execute("SELECT id FROM jobs WHERE url_key=?", (url_key,)).fetchone()
+        if row:
+            self.con.execute("UPDATE jobs SET last_seen=?, closed=0 WHERE id=?", (ts, row["id"]))
+            return "seen", row["id"]
+        al = self.con.execute("SELECT job_id FROM aliases WHERE url_key=?", (url_key,)).fetchone()
+        if al:
+            self.con.execute("UPDATE jobs SET last_seen=?, closed=0 WHERE id=?", (ts, al["job_id"]))
+            return "seen", al["job_id"]
+        if by_content:
+            d = self.con.execute("SELECT id, sources FROM jobs WHERE content_key=? LIMIT 1", (ckey,)).fetchone()
+            if d:
+                srcs = set((d["sources"] or "").split(",")) | {job.source.split(":")[0]}
+                self.con.execute("UPDATE jobs SET sources=?, last_seen=?, closed=0 WHERE id=?",
+                                 (",".join(sorted(s for s in srcs if s)), ts, d["id"]))
+                self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)", (url_key, d["id"]))
+                return "dup", d["id"]
+        cur = self.con.execute(
+            """INSERT INTO jobs(url_key, content_key, source, sources, title, company, location, url,
+               apply_url, description, posted, remote, german_required, english_ok, skills, seniority,
+               visa, score, first_seen, last_seen, language, german_reason)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (url_key, ckey, job.source, job.source.split(":")[0], job.title, job.company, job.location,
+             job.url, job.apply_url, job.description, job.posted, job.remote, job.german_required,
+             None if job.english_ok is None else int(job.english_ok), json.dumps(job.skills),
+             job.seniority, int(job.visa), job.score, ts, ts,
+             job.language, job.german_reason))
+        return "new", cur.lastrowid
+
+    def close_missing(self, source, ts):
+        """Mark jobs of this exact source (e.g. 'greenhouse:acme') not seen in this run as closed."""
+        cur = self.con.execute(
+            "UPDATE jobs SET closed=1 WHERE source=? AND closed=0 AND last_seen < ?", (source, ts))
+        return cur.rowcount
+
+    def update_enrichment(self, row_id, job):
+        self.con.execute(
+            """UPDATE jobs SET remote=?, german_required=?, english_ok=?, skills=?, seniority=?,
+               visa=?, score=?, language=?, german_reason=? WHERE id=?""",
+            (job.remote, job.german_required, None if job.english_ok is None else int(job.english_ok),
+             json.dumps(job.skills), job.seniority, int(job.visa), job.score,
+             job.language, job.german_reason, row_id))
+
+    def update_details(self, row_id, description, apply_url, company):
+        self.con.execute("UPDATE jobs SET description=?, apply_url=COALESCE(NULLIF(apply_url,''), ?), "
+                         "company=COALESCE(NULLIF(company,''), ?) WHERE id=?",
+                         (description, apply_url, company, row_id))
+
+    def close_job(self, row_id):
+        self.con.execute("UPDATE jobs SET closed=1 WHERE id=?", (row_id,))
+
+    def set_notes(self, job_id, notes):
+        return self.con.execute("UPDATE jobs SET notes=? WHERE id=?", (notes, job_id)).rowcount
+
+    def add_run(self, started, finished, sources, dry_run, fetched, new, errors, size="auto"):
+        self.con.execute("INSERT INTO runs(started, finished, sources, dry_run, fetched, new, errors, size) "
+                         "VALUES(?,?,?,?,?,?,?,?)", (started, finished, sources, int(dry_run), fetched, new, errors, size))
+
+    def runs(self, n=20):
+        return self.con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+
+    def set_status(self, job_id, status):
+        cur = self.con.execute("UPDATE jobs SET status=? WHERE id=?", (status, job_id))
+        return cur.rowcount
+
+    def set_notion(self, job_id, page_id):
+        self.con.execute("UPDATE jobs SET notion_page_id=? WHERE id=?", (page_id, job_id))
+
+    def commit(self):
+        self.con.commit()
+
+    # ---- cloud sync ----------------------------------------------------
+    def snapshot(self, path):
+        """Write a gzip copy of this database (consistent even in WAL mode): the cloud run's data-branch file."""
+        self.commit()
+        fd, tmp = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            out = sqlite3.connect(tmp)
+            self.con.backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")  # one self-contained file, no -wal next to it
+            out.close()
+            with open(tmp, "rb") as src, gzip.open(path, "wb", compresslevel=9) as dst:
+                shutil.copyfileobj(src, dst)
+        finally:
+            os.remove(tmp)
+
+    def merge_from(self, path, by_content=True):
+        """Merge a database fetched elsewhere (the cloud run) into this one. New jobs are added; a job already here
+        takes the newer fetch data, but its status, notes and Notion link stay as they are. Filter Review rows,
+        rejected URLs, run history and fetch times are merged too. Safe to repeat. Returns counts."""
+        other = sqlite3.connect(path)
+        other.row_factory = sqlite3.Row
+        try:
+            return self._merge(other, by_content)
+        finally:
+            other.close()
+
+    def _merge(self, other, by_content):
+        cols = lambda con, table: [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+        out = dict(new=0, updated=0, runs=0)
+        id_map = {}  # their job id -> our job id
+        local_cols = set(cols(self.con, "jobs"))
+        for r in map(dict, other.execute("SELECT * FROM jobs ORDER BY id")):
+            find = "SELECT id, last_seen, sources, description FROM jobs WHERE "
+            mine = self.con.execute(find + "url_key=?", (r["url_key"],)).fetchone()
+            if not mine:
+                al = self.con.execute("SELECT job_id FROM aliases WHERE url_key=?", (r["url_key"],)).fetchone()
+                mine = al and self.con.execute(find + "id=?", (al["job_id"],)).fetchone()
+            if not mine and by_content and r.get("content_key"):
+                mine = self.con.execute(find + "content_key=? LIMIT 1", (r["content_key"],)).fetchone()
+                if mine:  # same company + title from another URL: remember that URL for this job
+                    self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)",
+                                     (r["url_key"], mine["id"]))
+            if not mine:
+                keep = [c for c in r if c != "id" and c in local_cols]
+                cur = self.con.execute(f"INSERT INTO jobs({', '.join(keep)}) VALUES({', '.join('?' * len(keep))})",
+                                       [r[c] for c in keep])
+                id_map[r["id"]] = cur.lastrowid
+                out["new"] += 1
+                continue
+            id_map[r["id"]] = mine["id"]
+            sets = {"sources": ",".join(sorted({s for s in f"{mine['sources'] or ''},{r.get('sources') or ''}"
+                                                .split(",") if s}))}
+            if (r.get("last_seen") or "") > (mine["last_seen"] or ""):
+                sets.update({c: r[c] for c in FETCH_COLUMNS if c in r and c in local_cols})
+                sets.update(last_seen=r["last_seen"], closed=r.get("closed", 0))
+                if not sets.get("description"):
+                    sets["description"] = mine["description"]  # never trade a description for an empty one
+                out["updated"] += 1
+            self.con.execute(f"UPDATE jobs SET {', '.join(f'{c}=?' for c in sets)} WHERE id=?",
+                             [*sets.values(), mine["id"]])
+        for a in other.execute("SELECT url_key, job_id FROM aliases"):
+            if a["job_id"] in id_map:
+                self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)",
+                                 (a["url_key"], id_map[a["job_id"]]))
+        self.con.executemany("INSERT OR IGNORE INTO rejected(url_key) VALUES(?)",
+                             [(r[0],) for r in other.execute("SELECT url_key FROM rejected")])
+        rr = [c for c in cols(other, "relevance_rejects") if c in set(cols(self.con, "relevance_rejects"))]
+        self.con.executemany(
+            f"INSERT OR REPLACE INTO relevance_rejects({', '.join(rr)}) VALUES({', '.join('?' * len(rr))})",
+            [tuple(r[c] for c in rr) for r in other.execute(f"SELECT {', '.join(rr)} FROM relevance_rejects")])
+        run_cols = [c for c in cols(other, "runs") if c != "id" and c in set(cols(self.con, "runs"))]
+        for r in other.execute(f"SELECT {', '.join(run_cols)} FROM runs ORDER BY id"):
+            if not self.con.execute("SELECT 1 FROM runs WHERE started=?", (r["started"],)).fetchone():
+                self.con.execute(f"INSERT INTO runs({', '.join(run_cols)}) VALUES({', '.join('?' * len(run_cols))})",
+                                 tuple(r))
+                out["runs"] += 1
+        theirs = {r["key"]: r["value"] for r in other.execute("SELECT key, value FROM meta")}
+        for key, value in theirs.items():
+            if key == "last_run_ts" or key.startswith("last_fetch:"):
+                if (value or "") > (self.meta_get(key) or ""):
+                    self.meta_set(key, value)
+                    count_key = key.replace("last_fetch:", "last_count:")
+                    if count_key in theirs:
+                        self.meta_set(count_key, theirs[count_key])
+        self.commit()
+        return out
+
+    def clear(self):
+        """Remove all stored jobs, aliases, rejects, run history, and fetch metadata."""
+        tables = ("jobs", "aliases", "rejected", "relevance_rejects", "runs", "meta")
+        counts = {
+            table: self.con.execute(f"SELECT COUNT(*) c FROM {table}").fetchone()["c"]
+            for table in tables
+        }
+        for table in tables:
+            self.con.execute(f"DELETE FROM {table}")
+        if self.con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
+        ).fetchone():
+            self.con.execute("DELETE FROM sqlite_sequence WHERE name IN ('jobs', 'runs')")
+        return counts
+
+    # ---- reads ---------------------------------------------------------
+    def meta_get(self, key, default=None):
+        r = self.con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return r["value"] if r else default
+
+    def meta_set(self, key, value):
+        self.con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)", (key, str(value)))
+
+    def new_since(self, ts, min_score=0, limit=50):
+        return self.con.execute(
+            "SELECT * FROM jobs WHERE first_seen>=? AND score>=? AND closed=0 "
+            "ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC LIMIT ?",
+            (ts, min_score, limit)).fetchall()
+
+    def top(self, n=30, status="new", min_score=0):
+        q = "SELECT * FROM jobs WHERE closed=0 AND score>=?"
+        args = [min_score]
+        if status and status != "any":
+            q += " AND status=?"
+            args.append(status)
+        q += " ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC LIMIT ?"
+        args.append(n)
+        return self.con.execute(q, args).fetchall()
+
+    def unpushed(self, min_score, limit):
+        return self.con.execute(
+            "SELECT * FROM jobs WHERE notion_page_id IS NULL AND closed=0 AND score>=? "
+            "ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC LIMIT ?",
+            (min_score, limit)).fetchall()
+
+    def all_rows(self):
+        return self.con.execute("SELECT * FROM jobs").fetchall()
+
+    def count(self):
+        return self.con.execute("SELECT COUNT(*) c FROM jobs").fetchone()["c"]
+
+    def export_csv(self, path):
+        rows = self.con.execute(
+            "SELECT * FROM jobs "
+            "ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC"
+        ).fetchall()
+        if not rows:
+            return 0
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            cols = [c for c in rows[0].keys() if c != "description"]
+            w.writerow(cols)
+            for r in rows:
+                w.writerow([r[c] for c in cols])
+        return len(rows)

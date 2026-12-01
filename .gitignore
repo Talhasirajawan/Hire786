@@ -1,0 +1,24 @@
+.env
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/*.backup
+data/*.log
+data/*.log.*
+data/digest_*.md
+__pycache__/
+.venv/
+*.pyc
+.playwright-mcp/
+.superpowers/
+config.yaml.bak
+config.yaml.tmp
+
+# WorkyAI agent: compiled binary, its runtime and the generated CVs / cover letters
+AI Agent Backend/
+
+# Application profiles hold personal data (name, contact details, work history); test.py stays tracked
+AI Agent Frontend/*.json
+AI Agent Frontend/*.json.tmp
+AI Agent Frontend/defaults/

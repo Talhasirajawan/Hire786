@@ -1,0 +1,123 @@
+"""Cloud sync: the cloud run's database is merged into the local one without touching your statuses and notes."""
+import gzip
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+
+import yaml
+
+import main
+from jobhunter import scoring
+from jobhunter.core import Job, content_key, norm_url
+from jobhunter.db import DB
+from jobhunter.pipeline import sync_from
+
+CFG = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+
+
+def add(db, url, title="QA Engineer", company="Acme", ts="2026-11-30T10:00:00+00:00", source="adzuna",
+        description="English is our working language. Playwright."):
+    job = scoring.enrich(Job(source=source, title=title, company=company, url=url, location="Berlin",
+                             description=description), CFG)
+    db.upsert(job, norm_url(url), content_key(company, title), ts)
+    db.commit()
+
+
+class Merge(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.local = DB(os.path.join(self.dir, "local.db"))
+        self.cloud_path = os.path.join(self.dir, "cloud.db")
+        self.cloud = DB(self.cloud_path)
+
+    def tearDown(self):
+        self.local.con.close()
+        self.cloud.con.close()
+
+    def jobs(self):
+        return {r["url"]: dict(r) for r in self.local.con.execute("SELECT * FROM jobs")}
+
+    def test_new_jobs_added_and_your_status_and_notes_kept(self):
+        add(self.local, "https://x/applied", title="Test Engineer", ts="2026-11-30T08:00:00+00:00",
+            description="")
+        jid = self.local.con.execute("SELECT id FROM jobs").fetchone()["id"]
+        self.local.set_status(jid, "applied")
+        self.local.set_notes(jid, "call Anna")
+        self.local.commit()
+        add(self.cloud, "https://x/applied", title="Test Engineer", ts="2026-11-30T11:00:00+00:00")  # seen again
+        add(self.cloud, "https://x/new", title="SDET")
+        self.cloud.meta_set("last_run_ts", "2026-11-30T11:00:00+00:00")
+        self.cloud.add_run("2026-11-30T11:00:00+00:00", "2026-11-30T11:10:00+00:00", "all", False, 2, 1, "")
+        self.cloud.commit()
+
+        n = self.local.merge_from(self.cloud_path)
+
+        self.assertEqual((n["new"], n["updated"], n["runs"]), (1, 1, 1))
+        jobs = self.jobs()
+        self.assertEqual(set(jobs), {"https://x/applied", "https://x/new"})
+        mine = jobs["https://x/applied"]
+        self.assertEqual((mine["status"], mine["notes"]), ("applied", "call Anna"))    # yours, untouched
+        self.assertEqual(mine["last_seen"], "2026-11-30T11:00:00+00:00")             # cloud's newer fetch
+        self.assertIn("Playwright", mine["description"])                              # filled in
+        self.assertEqual(jobs["https://x/new"]["status"], "new")
+        self.assertEqual(self.local.meta_get("last_run_ts"), "2026-11-30T11:00:00+00:00")
+
+    def test_same_job_from_another_url_is_merged_not_duplicated(self):
+        add(self.local, "https://linkedin/1", source="linkedin")
+        add(self.cloud, "https://stepstone/9", source="stepstone")   # same company + title
+        self.local.merge_from(self.cloud_path)
+        rows = self.local.con.execute("SELECT sources FROM jobs").fetchall()
+        self.assertEqual([r["sources"] for r in rows], ["linkedin,stepstone"])
+        self.assertTrue(self.local.known(norm_url("https://stepstone/9")))
+
+    def test_merging_twice_changes_nothing(self):
+        add(self.cloud, "https://x/new", title="SDET")
+        self.cloud.add_run("2026-11-30T11:00:00+00:00", "2026-11-30T11:10:00+00:00", "all", False, 1, 1, "")
+        self.cloud.commit()
+        self.local.merge_from(self.cloud_path)
+        again = self.local.merge_from(self.cloud_path)
+        self.assertEqual((again["new"], again["updated"], again["runs"]), (0, 0, 0))
+        self.assertEqual(self.local.count(), 1)
+
+    def test_older_cloud_copy_does_not_overwrite_newer_local_data(self):
+        add(self.local, "https://x/1", ts="2026-11-30T12:00:00+00:00", description="Local newer text. Playwright.")
+        add(self.cloud, "https://x/1", ts="2026-11-30T09:00:00+00:00", description="Cloud older text.")
+        n = self.local.merge_from(self.cloud_path)
+        self.assertEqual(n["updated"], 0)
+        self.assertIn("Local newer text", self.jobs()["https://x/1"]["description"])
+
+
+class SnapshotAndSync(unittest.TestCase):
+    def test_snapshot_round_trip(self):
+        d = tempfile.mkdtemp()
+        cloud = DB(os.path.join(d, "cloud.db"))
+        add(cloud, "https://x/1")
+        snap = os.path.join(d, "jobs.db.gz")
+        cloud.snapshot(snap)
+        cloud.con.close()
+        with gzip.open(snap) as f:
+            self.assertEqual(f.read(16), b"SQLite format 3\x00")
+        local = DB(os.path.join(d, "local.db"))
+        self.assertEqual(sync_from(snap, local, http=None)["new"], 1)
+        self.assertEqual(local.count(), 1)
+        local.con.close()
+
+    def run_sync(self, url, source=None):
+        cfg = {"db_path": os.path.join(tempfile.mkdtemp(), "t.db"), "sync": {"url": url}}
+        out = io.StringIO()
+        with redirect_stdout(out):
+            main.cmd_sync(SimpleNamespace(source=source), cfg)  # must never raise: Play.bat runs it before serve
+        return out.getvalue()
+
+    def test_sync_off_without_url(self):
+        self.assertIn("sync: off", self.run_sync(""))
+
+    def test_sync_problem_is_reported_not_raised(self):
+        self.assertIn("sync: skipped", self.run_sync("", source=os.path.join(tempfile.mkdtemp(), "missing.db.gz")))
+
+
+if __name__ == "__main__":
+    unittest.main()

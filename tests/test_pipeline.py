@@ -1,0 +1,283 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest import mock
+
+import yaml
+
+from jobhunter import pipeline
+from jobhunter.core import Job
+from jobhunter.db import DB
+
+CFG = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+CFG["digest"]["write_file"] = False
+NOW = datetime(2026, 11, 18, 12, tzinfo=timezone.utc)
+
+
+def fake_source(jobs=None, boom=False):
+    def fetch(cfg, http, ctx):
+        if boom:
+            raise RuntimeError("API down")
+        yield from jobs
+    return SimpleNamespace(fetch=fetch)
+
+
+JOBS = lambda: [
+    Job(source="fake", title="QA Automation Engineer (m/w/d)", company="Acme GmbH", url="https://x/1",
+        location="Berlin", description="Join our team. You will write Playwright tests. English is our working language."),
+    Job(source="fake", title="QA Automation Engineer (f/m/x)", company="ACME", url="https://y/9", location="Berlin"),
+    Job(source="fake", title="Bäcker (m/w/d)", company="Brot AG", url="https://x/2"),            # irrelevant title
+    Job(source="fake", title="Test Engineer", company="Randstad Technik", url="https://x/3"),     # agency
+    Job(source="fake", title="Werkstudent QA", company="Beta", url="https://x/4"),                # included, low-priority role
+    Job(source="fake", title="QA Engineer", company="TempCo", url="https://x/5", agency=True),    # flagged agency
+]
+
+
+class PipelineTest(unittest.TestCase):
+    def test_posted_before_handles_date_and_iso_datetime(self):
+        since = datetime(2026, 11, 18, 12, tzinfo=timezone.utc)
+        self.assertTrue(pipeline._posted_before("2026-11-17", since))
+        self.assertFalse(pipeline._posted_before("2026-11-20T19:08:20+00:00", since))
+        self.assertFalse(pipeline._posted_before("", since))
+        self.assertFalse(pipeline._posted_before("invalid-date", since))
+        first_seen = "2026-11-17T09:00:00+00:00"
+        self.assertTrue(pipeline._posted_before("", since, first_seen))
+
+    def setUp(self):
+        for k, v in CFG["sources"].items():
+            v["enabled"] = False
+        CFG["sources"]["arbeitnow"]["enabled"] = True
+        CFG["sources"]["jobicy"]["enabled"] = True
+        self.cfg = CFG
+        self.real_sources = pipeline.SOURCES
+
+    def tearDown(self):
+        pipeline.SOURCES = self.real_sources
+
+    def run_with(self, db, **srcs):
+        pipeline.SOURCES = {"arbeitnow": srcs["arbeitnow"], "jobicy": srcs["jobicy"]}
+        run = pipeline.Run(self.cfg, db, http=None, force=True)
+        run.run()
+        return run
+
+    def test_flow_and_failure_isolation(self):
+        db = DB(":memory:")
+        run = self.run_with(db, arbeitnow=fake_source(JOBS()), jobicy=fake_source(boom=True))
+        s = run.stats["arbeitnow"]
+        self.assertEqual((s["fetched"], s["new"], s["dup"], s["filtered"]), (6, 2, 1, 3))
+        self.assertIn("API down", run.stats["jobicy"]["error"])   # one broken source did not stop the run
+        self.assertEqual(db.count(), 2)
+        # second run: everything already known
+        run2 = self.run_with(db, arbeitnow=fake_source(JOBS()), jobicy=fake_source([]))
+        self.assertEqual(run2.stats["arbeitnow"]["new"], 0)
+        self.assertEqual(db.count(), 2)
+
+    def test_rescore_empty_description_and_missing_posted_use_title_and_first_seen(self):
+        db = DB(":memory:")
+        job = Job(
+            source="fake", title="QA Engineer", company="Acme", location="Berlin",
+            url="https://x/title-only", description="", posted="",
+        )
+        job.first_seen = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds")
+        db.upsert(job, "https://x/title-only", "title-only-key", job.first_seen)
+
+        pipeline.rescore_all(db, self.cfg)
+        rows = db.all_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("QA Engineer", rows[0]["title"])
+        self.assertEqual(rows[0]["description"], "")
+
+    def test_rescore_closes_jobs_without_sqa_title_and_hardware_titles(self):
+        db = DB(":memory:")
+        jobs = [
+            Job(source="fake", title="Facilities Manager", company="Acme", url="https://x/facilities"),
+            Job(source="fake", title="SCADA Test Engineer", company="Acme", url="https://x/scada"),
+            Job(source="fake", title="Marketing Automation Specialist", company="Acme", url="https://x/rpa-marketing"),
+            Job(source="fake", title="Photonics Test Engineer", company="Acme", url="https://x/photonics"),
+            Job(source="fake", title="Optik Test Engineer", company="Acme", url="https://x/optik"),
+            Job(source="fake", title="Battery Testing Engineer", company="Acme", url="https://x/battery"),
+            Job(source="fake", title="Automation Engineer", company="Acme", url="https://x/automation"),
+            Job(source="fake", title="Embedded Firmware Test Engineer", company="Acme", url="https://x/firmware"),
+            Job(source="fake", title="Software QA Engineer", company="Acme", url="https://x/software-qa"),
+            Job(source="fake", title="QA Engineer", company="Acme", url="https://x/qa"),
+        ]
+        for i, job in enumerate(jobs):
+            db.upsert(job, job.url, f"title-key-{i}", "2026-11-20T12:00:00+00:00")
+
+        pipeline.rescore_all(db, self.cfg)
+        open_titles = [r["title"] for r in db.all_rows() if r["closed"] == 0]
+        closed_titles = [r["title"] for r in db.all_rows() if r["closed"] == 1]
+        self.assertCountEqual(
+            open_titles,
+            ["Automation Engineer", "Embedded Firmware Test Engineer", "Software QA Engineer", "QA Engineer"],
+        )
+        self.assertCountEqual(
+            closed_titles,
+            [
+                "Facilities Manager",
+                "SCADA Test Engineer",
+                "Marketing Automation Specialist",
+                "Photonics Test Engineer",
+                "Optik Test Engineer",
+                "Battery Testing Engineer",
+            ],
+        )
+
+    def test_zero_result_health_warning(self):
+        db = DB(":memory:")
+        self.run_with(db, arbeitnow=fake_source(JOBS()), jobicy=fake_source([]))
+        run = self.run_with(db, arbeitnow=fake_source([]), jobicy=fake_source([]))
+        self.assertIn("check API", run.stats["arbeitnow"]["error"])
+
+    def test_description_relevance_does_not_depend_on_personal_skills(self):
+        run = pipeline.Run(self.cfg, DB(":memory:"), http=None)
+        software_qa = Job(
+            source="fake", title="Software QA Engineer", company="Software Co", url="https://x/software-qa",
+            description="Drive software quality assurance and test web applications.",
+        )
+        industrial_quality = Job(
+            source="fake", title="SCADA Test Engineer", company="Factory Co", url="https://x/industrial-quality",
+            description="Inspect manufacturing processes and ensure product quality standards.",
+        )
+
+        self.assertEqual(run._judge(software_qa, False), "new")
+        self.assertEqual(run._judge(industrial_quality, False), "filtered")
+
+    def test_description_keywords_do_not_make_an_unrelated_title_eligible(self):
+        run = pipeline.Run(self.cfg, DB(":memory:"), http=None)
+        job = Job(
+            source="fake", title="Facilities Manager", company="Software Co",
+            url="https://x/facilities", description="Manage QA automation and software test environments.",
+        )
+
+        self.assertEqual(run._judge(job, False), "filtered")
+
+    def test_require_english_default_keeps_all_language_results(self):
+        cfg = dict(self.cfg)
+        cfg["filters"] = dict(self.cfg["filters"], require_english=False)
+        db = DB(":memory:")
+        run = pipeline.Run(cfg, db, http=None, force=True)
+        jobs = [
+            Job(source="fake", title="QA Engineer", company="English Co", url="https://x/en",
+                description="English is our working language."),
+            Job(source="fake", title="SQA Engineer", company="German Co", url="https://x/de",
+                description="Fließend Deutsch und sehr gute Deutschkenntnisse erforderlich."),
+            Job(source="fake", title="Test Engineer", company="Unknown Co", url="https://x/unknown",
+                description=""),
+        ]
+        self.assertEqual([run._judge(job, False) for job in jobs], ["new", "new", "new"])
+
+    def test_filter_review_records_non_relevance_rejection_details(self):
+        db = DB(":memory:")
+        run = pipeline.Run(self.cfg, db, http=None)
+        job = Job(source="fake", title="QA Engineer", company="Acme", url="https://x/abroad",
+                  location="Paris, France", description="Build and test software.")
+
+        self.assertEqual(run.process(job, pipeline._blank(), geo=True), None)
+        total, rows = db.filter_rejects()
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0]["reason"], "Location is outside the configured Germany/Europe coverage")
+        self.assertEqual((rows[0]["title"], rows[0]["location"], rows[0]["description"]),
+                         ("QA Engineer", "Paris, France", "Build and test software."))
+
+
+    # ---- run size ---------------------------------------------------------
+    def test_window_since(self):
+        w = pipeline.window_since
+        self.assertEqual(w("7d", None, NOW), NOW - timedelta(days=7))
+        self.assertEqual(w("6h", "2026-11-17T00:00:00+00:00", NOW), NOW - timedelta(hours=6))
+        self.assertEqual(w("auto", "2026-11-17T12:00:00+00:00", NOW), NOW - timedelta(days=2))  # last fetch - 1 day
+        self.assertEqual(w("auto", None, NOW), NOW - timedelta(days=15))
+        self.assertEqual(w("auto", "2026-10-01T00:00:00+00:00", NOW), NOW - timedelta(days=15))  # capped at 15 days
+        self.assertEqual(w("auto", "garbage", NOW), NOW - timedelta(days=15))
+        with self.assertRaises(ValueError):
+            w("2w", None, NOW)
+
+    def test_company_feed_failure_keeps_that_companys_jobs_open(self):
+        """One company feed failing must not close its jobs; companies that loaded still close vanished jobs."""
+        from jobhunter.sources.ats import ATSPlatformSource
+        job = lambda slug, i: Job(source=f"greenhouse:{slug}", title="QA Engineer", company=slug,
+                                  url=f"https://gh/{slug}/{i}", location="Berlin")
+        feeds = {"acme": [job("acme", 1), job("acme", 2)], "beta": [job("beta", 1)]}
+        src = ATSPlatformSource("greenhouse")
+        companies = [{"name": s, "ats": "greenhouse", "slug": s} for s in ("acme", "beta")]
+        CFG["sources"]["ats_greenhouse"]["enabled"] = True
+        old_sources = pipeline.SOURCES
+        try:
+            db = DB(":memory:")
+            pipeline.SOURCES = {"ats_greenhouse": src}
+            with mock.patch("jobhunter.sources.ats.load_companies", return_value=companies), \
+                    mock.patch("jobhunter.sources.ats.fetch_company",
+                               side_effect=lambda e, http, ctx: list(feeds[e["slug"]])):
+                pipeline.Run(self.cfg, db, http=None, force=True).run()
+                feeds["acme"] = [job("acme", 1)]                 # acme's job 2 was filled
+
+                def beta_down(e, http, ctx):
+                    if e["slug"] == "beta":
+                        raise RuntimeError("503 Service Unavailable")
+                    return list(feeds[e["slug"]])
+                with mock.patch("jobhunter.sources.ats.fetch_company", side_effect=beta_down):
+                    pipeline.Run(self.cfg, db, http=None, force=True).run()
+            open_urls = {r["url"] for r in db.con.execute("SELECT url FROM jobs WHERE closed=0")}
+            self.assertEqual(open_urls, {"https://gh/acme/1", "https://gh/beta/1"})
+        finally:
+            pipeline.SOURCES = old_sources
+            CFG["sources"]["ats_greenhouse"]["enabled"] = False
+
+    def test_older_jobs_dropped_except_company_feeds(self):
+        today = datetime.now(timezone.utc)
+        old = today - timedelta(days=20)
+        job = lambda i, posted: Job(source="fake", title="QA Automation Engineer", company=f"Co{i}",
+                                    url=f"https://x/{i}", location="Berlin", posted=posted)
+        jobs = [job(1, (today - timedelta(days=2)).date().isoformat()), job(2, old.date().isoformat()),
+                job(3, old.astimezone(timezone(timedelta(hours=2))).isoformat(timespec="seconds")), job(4, "")]
+        CFG["sources"]["ats_greenhouse"]["enabled"] = True
+        ats_job = Job(source="greenhouse:acme", title="QA Engineer", company="Acme Feed",
+                      url="https://a/old", location="Berlin", posted=old.date().isoformat())
+        try:
+            db = DB(":memory:")
+            pipeline.SOURCES = {"arbeitnow": fake_source(jobs), "jobicy": fake_source([]),
+                                "ats_greenhouse": fake_source([ats_job])}
+            run = pipeline.Run(self.cfg, db, http=None, force=True, size="7d")
+            run.run()
+            s = run.stats["arbeitnow"]
+            self.assertEqual((s["fetched"], s["new"], s["filtered"]), (4, 2, 2))
+            self.assertEqual(run.stats["ats_greenhouse"]["new"], 1)  # ATS feeds are never windowed
+        finally:
+            CFG["sources"]["ats_greenhouse"]["enabled"] = False
+
+    def test_auto_respects_rest_explicit_size_ignores_it(self):
+        db = DB(":memory:")
+        db.meta_set("last_fetch:arbeitnow", (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
+        CFG["sources"]["arbeitnow"]["min_interval_hours"] = 3
+        try:
+            pipeline.SOURCES = {"arbeitnow": fake_source(JOBS()), "jobicy": fake_source([])}
+            auto = pipeline.Run(self.cfg, db, http=None, size="auto")
+            auto.run()
+            self.assertEqual(auto.stats["arbeitnow"]["error"], "skipped (recent)")
+            pipeline.SOURCES = {"arbeitnow": fake_source(JOBS()), "jobicy": fake_source([])}
+            sized = pipeline.Run(self.cfg, db, http=None, size="3d")
+            sized.run()
+            self.assertEqual(sized.stats["arbeitnow"]["fetched"], 6)
+        finally:
+            CFG["sources"]["arbeitnow"].pop("min_interval_hours", None)
+
+    def test_ctx_gets_window_and_cap_hit(self):
+        seen = {}
+
+        def fetch(cfg, http, ctx):
+            seen["since"], seen["days"] = ctx.since, ctx.window_days
+            ctx.cap_hit("'QA'")
+            yield from []
+        db = DB(":memory:")
+        pipeline.SOURCES = {"arbeitnow": SimpleNamespace(fetch=fetch), "jobicy": fake_source([])}
+        run = pipeline.Run(self.cfg, db, http=None, force=True, size="3d")
+        run.run()
+        start = datetime.fromisoformat(run.ts)
+        self.assertEqual(seen["days"], 3)
+        self.assertLess(abs((seen["since"] - (start - timedelta(days=3))).total_seconds()), 1.5)
+        self.assertEqual(run.stats["arbeitnow"]["capped"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

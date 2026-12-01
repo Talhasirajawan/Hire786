@@ -1,0 +1,393 @@
+"""Dashboard server: page + static files, job filters, status/notes, config editing, language lab,
+run button (with fake sources), .env editing, CSRF guard, companies validation."""
+import copy
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
+
+import yaml
+
+from jobhunter import pipeline, scoring
+from jobhunter.core import Job
+from jobhunter.db import DB
+from jobhunter.web import make_server
+
+
+def fake(jobs):
+    def fetch(cfg, http, ctx):
+        for j in jobs:
+            time.sleep(0.01)
+            yield copy.deepcopy(j)
+    return SimpleNamespace(fetch=fetch)
+
+
+class DashboardTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.cfg_path = os.path.join(self.dir, "config.yaml")
+        shutil.copy("config.yaml", self.cfg_path)
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        cfg["db_path"] = os.path.join(self.dir, "t.db")
+        cfg["digest"]["write_file"] = False
+        for v in cfg["sources"].values():
+            v["enabled"] = False
+        cfg["sources"]["arbeitnow"]["enabled"] = True
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+        self.env = os.path.join(self.dir, ".env")
+        open(self.env, "w").write("# keys\nADZUNA_APP_ID=\n")
+        self.application_profile_dir = os.path.join(self.dir, "application-profile")
+        os.makedirs(self.application_profile_dir)
+        for name, profile in {
+            "personal_information": {"first_name": "Test"},
+            "profile_data": {"name": "Test"},
+            "experience_data": {"skills": ["Python"]},
+        }.items():
+            with open(os.path.join(self.application_profile_dir, name + ".json"), "w", encoding="utf-8") as f:
+                json.dump(profile, f)
+        db = DB(cfg["db_path"])
+        for i, (title, company, desc) in enumerate([
+                ("QA Engineer", "Old", "Wir suchen dich. Sehr gute Deutschkenntnisse erforderlich und du bist im Team."),
+                ("Software Tester", "Co1", "English is our working language. Playwright.")]):
+            j = scoring.enrich(Job(source="arbeitnow", title=title, company=company, location="Berlin",
+                                   url=f"https://x/old{i}", description=desc), cfg)
+            db.upsert(j, f"https://x/old{i}", f"old{i}", "2026-01-01T00:00:00")
+        db.commit()
+        self.old_sources = pipeline.SOURCES
+        pipeline.SOURCES = {"arbeitnow": fake([
+            Job(source="arbeitnow", title="QA Automation Engineer", company="Acme", url="https://x/1",
+                location="Berlin", description="English is our working language. Playwright, TypeScript."),
+            Job(source="arbeitnow", title="Bäcker", company="Brot", url="https://x/2"),
+        ])}
+        self.agent_restart_calls = 0
+        self.srv = make_server(cfg, 0, cfg_path=self.cfg_path, env_path=self.env,
+                               agent_restart=self._restart_agent,
+                               application_profile_dir=self.application_profile_dir)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def _restart_agent(self):
+        self.agent_restart_calls += 1
+
+    def tearDown(self):
+        pipeline.SOURCES = self.old_sources
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def raw(self, path):
+        return urllib.request.urlopen(self.base + path)
+
+    def get(self, path):
+        return json.loads(self.raw(path).read())
+
+    def post(self, path, body, headers=None):
+        h = {"Content-Type": "application/json", **(headers or {})}
+        req = urllib.request.Request(self.base + path, json.dumps(body).encode(), h)
+        return json.loads(urllib.request.urlopen(req).read())
+
+    def wait_run(self):
+        for _ in range(200):
+            s = self.get("/api/run")
+            if not s["running"] and s["finished"]:
+                return s
+            time.sleep(0.05)
+        self.fail("run did not finish")
+
+    def test_page_and_static_files(self):
+        page = self.raw("/").read()
+        self.assertIn(b"HIRETRON", page)
+        self.assertIn(b"Filter Review", page)
+        self.assertIn(b'id="review-export"', page)
+        app_js = self.raw("/static/app.js").read()
+        self.assertIn(b"Generate application", app_js)
+        self.assertIn(b"Stop generating", app_js)
+        self.assertIn(b"/api/job/generate", app_js)
+        self.assertIn(b"/api/job/generate/cancel", app_js)
+        self.assertIn(b'id="rescore-now"', page)                  # Settings > Ranking: rescore stored jobs
+        self.assertIn(b'"/api/rescore"', app_js)
+        for path, ctype in [("/static/style.css", "text/css"), ("/static/app.js", "text/javascript")]:
+            r = self.raw(path)
+            self.assertIn(ctype, r.headers["Content-Type"])
+            self.assertGreater(len(r.read()), 1000)
+        for bad in ["/static/web.py", "/static/../web.py", "/static/%2e%2e/db.py", "/static/nope.css"]:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.raw(bad)
+            self.assertEqual(e.exception.code, 404)
+
+    def test_settings_sections_in_page(self):
+        page = self.raw("/").read().decode()
+        for sid in ["search", "ranking", "exclusions", "sources", "companies", "alerts", "application-profile"]:
+            self.assertIn(f'id="st-{sid}"', page)
+            self.assertIn(f'data-tab="{sid}"', page)
+        self.assertIn('id="application-profile-json"', page)
+        self.assertIn('id="application-profile-latex"', page)
+        self.assertIn('id="application-profile-extract"', page)
+        self.assertIn('id="application-profile-restore"', page)
+        self.assertIn('id="application-profile-diff"', page)
+
+    def test_filters_and_search(self):
+        d = self.get("/api/jobs?status=new&min_score=0")
+        self.assertEqual(len(d["jobs"]), 2)
+        self.assertEqual(d["jobs"][0]["title"], "Software Tester")      # highest score first
+        self.assertEqual(len(self.get("/api/jobs?english=ok&min_score=0")["jobs"]), 1)
+        self.assertEqual(len(self.get("/api/jobs?q=playwright&min_score=0")["jobs"]), 1)  # matches skills
+        self.assertEqual(len(self.get("/api/jobs?q=-playwright&min_score=0")["jobs"]), 1)
+        self.assertEqual(len(self.get("/api/jobs?q=Deutschkenntnisse&min_score=0")["jobs"]), 0)
+        self.assertEqual(len(self.get("/api/jobs?q=Deutschkenntnisse&in_desc=1&min_score=0")["jobs"]), 1)
+        export = self.raw("/api/export.csv?status=new&min_score=0")
+        self.assertIn("text/csv", export.headers["Content-Type"])
+        self.assertIn("jobs.csv", export.headers["Content-Disposition"])
+        self.assertIn(b"title", export.read())
+
+    def test_company_feed_source_filter_and_stats(self):
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        db = DB(cfg["db_path"])
+        for i, slug in enumerate(["acme", "beta"]):
+            j = scoring.enrich(Job(source=f"greenhouse:{slug}", title="QA Engineer", company=slug,
+                                   url=f"https://gh/{i}"), cfg)
+            db.upsert(j, f"https://gh/{i}", f"gh{i}", "2026-01-01T00:00:00")
+        db.commit()
+        jobs = self.get("/api/jobs?status=all&min_score=0&source=ats_greenhouse")["jobs"]
+        self.assertEqual(sorted(j["company"] for j in jobs), ["acme", "beta"])
+        by_source = {r["k"]: r["c"] for r in self.get("/api/stats")["by_source"]}
+        self.assertEqual(by_source["greenhouse"], 2)   # one bar per platform, not per company
+
+    def test_status_notes_and_detail(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.assertEqual(self.post("/api/status", {"id": jid, "status": "applied"})["updated"], 1)
+        self.assertEqual(self.get("/api/jobs?status=applied&min_score=0")["counts"]["applied"], 1)
+        self.post("/api/notes", {"id": jid, "notes": "call Anna"})
+        self.post("/api/status", {"ids": [jid], "status": "interested"})
+        d = self.get(f"/api/job?id={jid}")
+        self.assertEqual((d["notes"], d["status"]), ("call Anna", "interested"))
+        self.assertIn("Playwright", d["description"])
+        self.assertTrue(d["breakdown"])
+        self.assertEqual(self.get("/api/jobs?status=all&min_score=0&notes=1")["total"], 1)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post("/api/status", {"id": jid, "status": "hacked"})
+
+    def test_job_description_can_be_saved_for_auto_apply(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.assertEqual(
+            self.post("/api/job/description", {"id": jid, "description": "Edited by applicant"})["updated"],
+            1,
+        )
+        self.assertEqual(self.get(f"/api/job?id={jid}")["description"], "Edited by applicant")
+        for body in (
+            {"id": jid, "description": " "},
+            {"id": jid, "description": "x" * 12001},
+            {"id": 0, "description": "text"},
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.post("/api/job/description", body)
+            self.assertEqual(err.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post("/api/job/description", {"id": 999999, "description": "text"})
+        self.assertEqual(err.exception.code, 404)
+
+    def test_ai_application_failure_reports_the_reason(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        script_dir = os.path.join(self.dir, "AI Agent Frontend")
+        os.makedirs(script_dir, exist_ok=True)
+        with open(os.path.join(script_dir, "test.py"), "w", encoding="utf-8") as f:
+            f.write("print('Sending job application data')\nprint('API call failed: 500')\nraise SystemExit(1)\n")
+        self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "A job"})["started"])
+        for _ in range(100):
+            status = self.get(f"/api/job/generate/status?id={jid}")
+            if not status["running"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(status["exit_code"], 1)
+        self.assertTrue(status["output"].endswith("API call failed: 500"))
+
+    def test_ai_application_cancel_restarts_agent(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        script_dir = os.path.join(self.dir, "AI Agent Frontend")
+        os.makedirs(script_dir, exist_ok=True)
+        with open(os.path.join(script_dir, "test.py"), "w", encoding="utf-8") as f:
+            f.write("import time\ntime.sleep(60)\n")
+
+        self.assertTrue(self.post("/api/job/generate", {
+            "id": jid,
+            "description": "A test job description",
+        })["started"])
+        self.assertTrue(self.get(f"/api/job/generate/status?id={jid}")["running"])
+
+        result = self.post("/api/job/generate/cancel", {"id": jid})
+        self.assertTrue(result["cancelled"])
+        self.assertTrue(result["agent_ready"])
+        self.assertEqual(self.agent_restart_calls, 1)
+        self.assertFalse(self.get(f"/api/job/generate/status?id={jid}")["running"])
+
+    def test_run_button_fetches_and_records_history(self):
+        self.assertTrue(self.post("/api/run", {"sources": ["arbeitnow"], "force": True})["started"])
+        s = self.wait_run()
+        self.assertEqual(s["error"], "")
+        self.assertEqual(s["result"]["new"], 1)
+        self.assertTrue(any("arbeitnow" in line for line in s["log"]))
+        d = self.get("/api/jobs?status=all&min_score=0&last_run=1")
+        self.assertEqual([j["title"] for j in d["jobs"]], ["QA Automation Engineer"])
+        self.assertEqual(len(self.get("/api/stats")["runs"]), 1)
+        review = self.get("/api/filter-rejected")
+        self.assertEqual(review["total"], 1)
+        self.assertEqual(review["jobs"][0]["title"], "Bäcker")
+        self.assertIn("matching QA/testing", review["jobs"][0]["reason"])
+        filtered_export = self.raw("/api/filter-rejected.csv")
+        self.assertIn("text/csv", filtered_export.headers["Content-Type"])
+        self.assertIn("filter-review.csv", filtered_export.headers["Content-Disposition"])
+        self.assertIn("Bäcker".encode("utf-8"), filtered_export.read())
+        searched = self.raw("/api/filter-rejected.csv?q=nomatch").read().decode("utf-8-sig")
+        self.assertEqual(len(searched.strip().splitlines()), 1)   # header only: the export uses the page search
+
+    def test_run_with_size_records_it(self):
+        self.post("/api/run", {"sources": ["arbeitnow"], "force": True, "size": "3d"})
+        self.wait_run()
+        self.assertEqual(self.get("/api/stats")["runs"][0]["size"], "3d")
+
+    def test_unknown_size_refused(self):
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.post("/api/run", {"size": "2w"})
+        self.assertEqual(e.exception.code, 400)
+
+    def test_dry_run_saves_nothing(self):
+        self.post("/api/run", {"sources": ["arbeitnow"], "force": True, "dry_run": True})
+        s = self.wait_run()
+        self.assertEqual(len(s["result"]["preview"]), 1)
+        self.assertEqual(self.get("/api/jobs?status=all&min_score=0")["total"], 2)
+
+    def test_config_save_keeps_comments_and_rescores(self):
+        old = lambda: next(j for j in self.get("/api/jobs?status=all&min_score=0")["jobs"] if j["company"] == "Old")
+        before = old()["score"]
+        out = self.post("/api/config", {"config": {"language": {"extra_ok_patterns": ["wir suchen dich"]}},
+                                        "rescore": True})
+        self.assertTrue(out["saved"])
+        self.assertEqual(out["rescored"], 2)
+        self.assertEqual(self.get("/api/config")["config"]["language"]["extra_ok_patterns"], ["wir suchen dich"])
+        self.assertGreater(old()["score"], before)
+        with self.assertRaises(urllib.error.HTTPError):  # invalid regex is refused
+            self.post("/api/config", {"config": {"filters": {"exclude_title_regex": ["(unclosed"]}}})
+
+    def test_exclusion_hides_stored_jobs(self):
+        self.post("/api/config", {"config": {"filters": {"exclude_company_regex": ["^Old$"]}}, "rescore": True})
+        self.assertEqual(self.get("/api/jobs?status=all&min_score=0")["total"], 1)
+
+    def test_language_lab_uses_unsaved_settings(self):
+        body = {"title": "QA Engineer", "description": "Deutsch in Wort und Schrift. We are a team and you will work with us."}
+        self.assertNotEqual(self.post("/api/lab", body)["german_required"], "required")
+        body["config"] = {"language": {"extra_required_patterns": ["Deutsch in Wort und Schrift"]}}
+        r = self.post("/api/lab", body)
+        self.assertEqual(r["german_required"], "required")
+        self.assertTrue(any("German required" in w for w, _ in r["breakdown"]))
+
+    def test_env_keys_written(self):
+        self.post("/api/env", {"env": {"ADZUNA_APP_ID": "abc", "EVIL": "x"}})
+        text = open(self.env).read()
+        self.assertIn("ADZUNA_APP_ID=abc", text)
+        self.assertNotIn("EVIL", text)
+        self.assertTrue(self.get("/api/config")["env"]["ADZUNA_APP_ID"])
+        os.environ.pop("ADZUNA_APP_ID", None)
+
+    def test_cross_site_post_refused(self):
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.post("/api/rescore", {}, {"Origin": "https://evil.example"})
+        self.assertEqual(e.exception.code, 403)
+
+    def test_companies_validation(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post("/api/companies", {"text": "companies:\n  - {name: X}\n"})
+
+    def test_application_profile_json_load_save_and_validation(self):
+        names = {"personal_information", "profile_data", "experience_data"}
+        self.assertEqual(set(self.get("/api/application-profiles")["profiles"]), names)
+
+        updated = {"first_name": "Updated", "custom": ["item"]}
+        out = self.post("/api/application-profiles", {
+            "name": "personal_information",
+            "text": json.dumps(updated),
+        })
+        self.assertEqual(out["saved"], "personal_information")
+        self.assertEqual(self.get("/api/application-profiles")["profiles"]["personal_information"], updated)
+        with open(os.path.join(self.application_profile_dir, "personal_information.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), updated)
+
+        for payload in [
+            {"name": "personal_information", "text": "{ invalid"},
+            {"name": "personal_information", "text": "[]"},
+            {"name": "../config", "text": "{}"},
+        ]:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.post("/api/application-profiles", payload)
+            self.assertEqual(e.exception.code, 400)
+        self.assertEqual(self.get("/api/application-profiles")["profiles"]["personal_information"], updated)
+
+    def test_application_profile_latex_import_preview(self):
+        tex = r"""
+\section{Profile}
+QA Automation Engineer available immediately.
+\section{Skills}
+Test Automation & \begin{cvbullets}\item Playwright | Python\end{cvbullets}
+Spoken Languages & \begin{cvbullets}\item English (C2) | German (B1)\end{cvbullets}
+"""
+        out = self.post("/api/application-profiles/import", {"tex": tex})
+        self.assertFalse(out["saved"])
+        self.assertEqual(out["before"]["personal_information"], {"first_name": "Test"})
+        self.assertIn("personal_information", out["profiles"])
+        self.assertTrue(out["profiles"]["personal_information"]["immediate_start"])
+        self.assertEqual(out["profiles"]["experience_data"]["summary"], "QA Automation Engineer available immediately.")
+        self.assertEqual(out["profiles"]["profile_data"]["languages"][0]["language"], "English")
+        self.assertEqual(self.get("/api/application-profiles")["profiles"]["personal_information"], {"first_name": "Test"})
+
+    def test_application_profile_restore_defaults(self):
+        self.post("/api/application-profiles", {
+            "name": "personal_information",
+            "text": json.dumps({"first_name": "Changed"}),
+        })
+        out = self.post("/api/application-profiles/restore", {})
+        self.assertEqual(set(out["restored"]), {
+            "personal_information", "profile_data", "experience_data",
+        })
+        profiles = self.get("/api/application-profiles")["profiles"]
+        self.assertEqual(profiles["personal_information"], {"first_name": "Test"})
+
+    def test_clear_database_endpoint(self):
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        db = DB(cfg["db_path"])
+        db.reject("https://x/rejected")
+        db.save_filter_reject(
+            Job(source="arbeitnow", title="Chef", company="Cafe", url="https://x/rej"),
+            "https://x/rej",
+            "2026-01-01T00:00:00+00:00",
+            "title",
+        )
+        db.add_run("2026-01-01T00:00:00+00:00", "2026-01-01T00:01:00+00:00", "arbeitnow", False, 5, 2, "")
+        db.meta_set("last_run_ts", "2026-01-01T00:00:00+00:00")
+        db.commit()
+
+        out = self.post("/api/db/clear", {})
+        self.assertEqual(out["cleared"]["jobs"], 2)
+        self.assertEqual(out["cleared"]["rejected"], 1)
+        self.assertEqual(out["cleared"]["relevance_rejects"], 1)
+        self.assertEqual(out["cleared"]["runs"], 1)
+        self.assertEqual(self.get("/api/jobs")["total"], 0)
+        self.assertEqual(self.get("/api/filter-rejected")["total"], 0)
+        self.assertEqual(self.get("/api/stats")["runs"], [])
+        self.assertIsNone(self.get("/api/stats")["last_run_ts"])
+
+        self.srv.runner.state["running"] = True
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.post("/api/db/clear", {})
+            self.assertEqual(e.exception.code, 409)
+        finally:
+            self.srv.runner.state["running"] = False
+
+
+if __name__ == "__main__":
+    unittest.main()
