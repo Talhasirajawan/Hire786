@@ -40,19 +40,29 @@ SYSTEM_PROMPT = """You rank job ads for one applicant who looks for software qua
 The request is JSON: `applicant` (their profile summary) and `jobs` (id, title, company, location and the start of the
 ad). Return JSON that matches the schema: one item per job, with the job's `id`.
 
-qa: is this a software QA / testing role?
-- "yes": software testing, test automation, QA engineer / tester / SDET for software, web, mobile, APIs, IT systems or
-  embedded software, test manager or QA lead for software.
-- "no": hardware, electronics, lab, manufacturing, production, food, pharma or medical-device production quality,
-  supplier quality, quality management (ISO / audits) without software testing, pure developer, DevOps or support
-  roles, sales, students' side jobs that are not testing.
-- "unclear": the title and the text do not say enough.
+qa: is this a full-time software QA / testing job for this applicant?
+- "yes": the main work is testing software: test automation, manual testing, QA engineer / tester / SDET or test
+  manager / QA lead for web, mobile, API, desktop, cloud / SaaS or business software (SAP, ERP, CRM, banking or
+  insurance IT systems).
+- "no": anything else, even when the title says test or quality:
+  - embedded, firmware, MCU / ECU, HiL / SiL test benches, vehicle, field or road testing, avionics, defence or weapon
+    systems, radar, network or radio devices, medical devices, power electronics, other hardware-near system testing;
+  - hardware, electronics, lab, manufacturing, production, food or pharma quality, supplier quality, quality
+    management (ISO / audits) or business-process QA without software testing;
+  - developer, SRE, DevOps, test-infrastructure or support roles, QA rater / data annotation / language rating jobs,
+    sales;
+  - working student (Werkstudent), intern / internship (Praktikum), thesis, PhD or trainee jobs.
+- "unclear": only when the title and the text could honestly go either way. When the job is clearly something else,
+  answer "no".
 
 german: how much German the job needs.
 - "required": fluent / very good German ("sehr gute Deutschkenntnisse", "fließend Deutsch", C1 / C2, "verhandlungssicher"),
   or the ad is written in German and does not say English is enough.
 - "nice": German is a plus ("Deutsch von Vorteil", "wünschenswert", basic German).
-- "none": English is the working language or German is not mentioned in an English ad.
+- "none": the ad text shows English is the working language, or it is an English ad that does not mention German.
+- With no ad text (empty or only a line or two), judge from the job title: a German title ("m/w/d", German words such as
+  "Softwaretester", "Testingenieur", "Testautomatisierung", "Spezialist:in") is "required", an English title is
+  "nice". Never answer "none" without ad text.
 
 fit: 0–100, how well the applicant matches the role: their tools and experience against what the ad asks, seniority,
 and location (on-site far from the applicant counts a little against). A software QA role that matches their main

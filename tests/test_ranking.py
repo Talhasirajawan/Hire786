@@ -65,6 +65,19 @@ class Request(unittest.TestCase):
         self.assertIn("hardware", text)
         self.assertIn("required", text)
 
+    def test_prompt_rules_out_hardware_near_and_student_jobs(self):
+        text = ranking.system_prompt()
+        yes = text.split('- "yes":')[1].split('- "no":')[0].lower()
+        no = text.split('- "no":')[1].split('- "unclear":')[0].lower()
+        self.assertNotIn("embedded", yes)
+        for word in ("embedded", "firmware", "hil", "vehicle", "working student", "intern", "thesis"):
+            self.assertIn(word, no)
+
+    def test_prompt_judges_german_from_title_when_ad_text_is_missing(self):
+        german = ranking.system_prompt().split("german:")[1].split("fit:")[0]
+        self.assertIn("no ad text", german)
+        self.assertIn("job title", german)
+
 
 class Loop(unittest.TestCase):
     def setUp(self):
