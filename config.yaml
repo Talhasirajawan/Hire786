@@ -252,6 +252,8 @@ applier:
   effort: medium
   timeout_seconds: 300
   latex_cmd: ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"]
+  browser_path: ""        # Microsoft Edge for the HIRETRON browser ("" = the standard install path)
+  browser_port: 9333      # local debugging port of the HIRETRON browser (127.0.0.1 only)
 
 notion:
   enabled: false

@@ -2,3 +2,4 @@ requests>=2.31
 PyYAML>=6.0
 python-dotenv>=1.0
 ruamel.yaml>=0.18      # optional: keeps comments in config.yaml when the dashboard saves
+playwright>=1.48        # Claude applier part 2: fills forms in the HIRETRON browser (uses the installed Edge)
