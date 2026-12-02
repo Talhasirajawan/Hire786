@@ -73,6 +73,21 @@ class FormLogic(unittest.TestCase):
         for f, key in cases:
             self.assertEqual(forms.classify(f), key, f["label"])
 
+    def test_classify_personio_short_names_and_start_date(self):
+        self.assertEqual(forms.classify(field("First")), "first_name")
+        self.assertEqual(forms.classify(field("Last")), "last_name")
+        for label in ("Available from* (required)", "Verfügbar ab", "Frühester Eintrittstermin", "Earliest start date",
+                      "Start date"):
+            self.assertEqual(forms.classify(field(label)), "availability", label)
+
+    def test_availability_value_follows_label_language(self):
+        prof = {"personal": {"first_name": "A", "immediate_start": True}, "profile": {}, "experience": {}}
+        values = forms.profile_values(prof, None)
+        self.assertEqual(values["availability"], "Immediately")
+        p = forms.plan([field("Verfügbar ab"), field("Available from")], values, [])
+        self.assertEqual([a["value"] for a in p["actions"]], ["Ab sofort", "Immediately"])
+        self.assertNotIn("availability", forms.profile_values({"personal": {}, "profile": {}, "experience": {}}, None))
+
     def test_refused_domains(self):
         for url in ("https://www.linkedin.com/jobs/view/1", "https://www.xing.com/jobs/x", "https://www.stepstone.de/a",
                     "https://de.indeed.com/viewjob", "https://www.glassdoor.de/job"):

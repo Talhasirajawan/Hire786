@@ -20,6 +20,9 @@ _SENSITIVE = re.compile(
 _CONSENT = re.compile(r"privacy|datenschutz|consent|einwillig|\bterms\b|\bagb\b|gdpr|dsgvo|i agree|ich stimme"
                       r"|zustimm|akzeptier|\baccept", re.I)
 _LETTER = re.compile(r"cover ?letter|anschreiben|motivationsschreiben|motivation letter|letter of motivation", re.I)
+_START = re.compile(r"available from|availability|verfügbar|eintrittstermin|eintrittsdatum|start ?date|earliest start"
+                    r"|frühest|starting date|beginn|ab wann", re.I)
+_GERMAN_START = re.compile(r"verfügbar|eintritt|frühest|beginn|ab wann", re.I)
 _RESUME = re.compile(r"resume|résumé|\bcv\b|lebenslauf|curriculum", re.I)
 _RULES = [
     ("full_name", re.compile(r"full name|vor- und nachname|vollständiger name|your name|ihr name", re.I)),
@@ -35,7 +38,7 @@ _RULES = [
     ("address", re.compile(r"address|adresse|straße|strasse|street|postal|\bplz\b|postleitzahl|\bzip\b", re.I)),
 ]
 PROFILE_KEYS = {"first_name", "last_name", "full_name", "email", "phone", "city", "country", "address", "linkedin",
-                "github", "website", "letter_text"}
+                "github", "website", "letter_text", "availability"}
 FREE_TEXT = {"text", "textarea"}
 CHOICE = {"select", "radio", "checkbox"}
 
@@ -65,8 +68,15 @@ def classify(field):
         return "email"
     if kind == "tel":
         return "phone"
-    if answers.normalize(field.get("label")) == "name":
+    norm = answers.normalize(field.get("label"))
+    if norm == "name":
         return "full_name"
+    if norm in ("first", "given"):  # Personio: a "Name" group with "First" and "Last"
+        return "first_name"
+    if norm in ("last", "family"):
+        return "last_name"
+    if _START.search(text):
+        return "availability"
     for key, rx in _RULES:
         if rx.search(text):
             return key
@@ -82,6 +92,7 @@ def profile_values(profile, folder):
         "email": prof.get("email") or personal.get("email"), "phone": prof.get("phone") or personal.get("phone"),
         "city": personal.get("city") or (prof.get("address") or "").split(",")[0].strip(),
         "linkedin": prof.get("linkedin"), "github": prof.get("github"), "website": prof.get("portfolio"),
+        "availability": "Immediately" if personal.get("immediate_start") else "",
     }
     if folder:
         folder = Path(folder)
@@ -129,7 +140,10 @@ def plan(fields, values, saved, claude_answers=None):
             left.append({"label": f["label"], "reason": "no CV yet: Generate first"})
         elif key in PROFILE_KEYS:
             if values.get(key):
-                act(f, values[key], "profile")
+                value = values[key]
+                if key == "availability" and _GERMAN_START.search(f["label"]):
+                    value = "Ab sofort"
+                act(f, value, "profile")
             else:
                 left.append({"label": f["label"], "reason": "no answer"})
         else:
