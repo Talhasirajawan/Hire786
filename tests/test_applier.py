@@ -512,6 +512,9 @@ class Claude(unittest.TestCase):
         cmd = runner.calls[0][0]
         self.assertEqual(json.loads(cmd[cmd.index("--json-schema") + 1]), claude.ANSWERS_SCHEMA)
         self.assertIn("120 words", (workdir / "system_prompt.md").read_text(encoding="utf-8"))
+        rules = (workdir / "system_prompt.md").read_text(encoding="utf-8")
+        self.assertIn("follows clearly from the facts", rules)
+        self.assertIn('"Question: option"', rules)
         request = json.loads(claude.answers_request(sample_facts(), {"title": "QA", "company": "Zeta",
                                                                      "description": "x" * 9000},
                                                     [{"id": "0:4", "label": "Why us?"}]))

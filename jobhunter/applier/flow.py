@@ -114,29 +114,74 @@ def _dismiss_cookies(page):
             return
 
 
+IDENTITY = {"first_name", "last_name", "full_name", "email", "phone"}
+
+
+def looks_like_application(fields):
+    """An application form: a file upload, or at least two of name / email / phone."""
+    from . import forms
+    return any(f["kind"] == "file" for f in fields) or sum(forms.classify(f) in IDENTITY for f in fields) >= 2
+
+
+_LOGIN = re.compile(r"accounts\.google\.|/(login|signin|sign-in|log-in|anmelden|registrieren|register|authenticate)\b",
+                    re.I)
+
+
+def login_page(url):
+    """A sign-in or registration page (the site wants an account before it shows the application)."""
+    return bool(_LOGIN.search(url or ""))
+
+
+def _login_note(url):
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "this site").replace("www.", "")
+    return (f"{host} wants you to log in first: log in once in the HIRETRON window (it remembers it), then click "
+            f"Generate application again.")
+
+
+def _follow(page, target):
+    """Go where an Apply control leads. A link is followed by its address, so a site script that catches the click
+    (Adzuna's email box, for example) cannot stop it; a button is clicked, and a new tab it opens is used."""
+    loc = page.locator(f'[data-hiretron-apply="{target["i"]}"]').first
+    href = loc.evaluate("el => (el.tagName === 'A' && /^(https?|file):/.test(el.href)) ? el.href : ''")
+    if href:
+        page.goto(href, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(2500)
+        return
+    before = len(page.context.pages)
+    loc.click(timeout=10000)
+    page.wait_for_timeout(2500)
+    if len(page.context.pages) > before:
+        page.context.pages[-1].bring_to_front()
+
+
 def _has_form(page):
     from . import forms
-    fields = forms.scan(page)
-    return any(f["kind"] == "file" for f in fields) or len(fields) >= 3
+    return looks_like_application(forms.scan(page))
 
 
 def go_to_form(browser):
-    """Click through to the application form (Apply / Bewerben links, new tabs included). True when a form is open."""
+    """Click through to the application form (Apply / Bewerben, new tabs included).
+    Returns (True, "") when a form is open, else (False, why) - why is "" when no form was found."""
     for _ in range(MAX_HOPS):
         with browser.page() as page:
+            if login_page(page.url):
+                return False, _login_note(page.url)
             _dismiss_cookies(page)
             if _has_form(page):
-                return True
+                return True, ""
             target = next((c for c in _controls(page, "data-hiretron-apply")
                            if is_apply_control(c["text"], c["tag"], c["in_form"], c["type"])), None)
             if target is None:
-                return False
+                return False, ""
             try:
-                _click(page, "data-hiretron-apply", target["i"])
+                _follow(page, target)
             except Exception:
-                return False
+                return False, ""
     with browser.page() as page:
-        return _has_form(page)
+        if login_page(page.url):
+            return False, _login_note(page.url)
+        return _has_form(page), ""
 
 
 def _signature(page):
@@ -158,7 +203,9 @@ def fill_all_pages(browser, *, job, cfg, profile_dir, data_dir, claude_run):
             break
         with browser.page() as page:
             before = _signature(page)
-            nxt = next((c for c in _controls(page, "data-hiretron-next") if is_next(c["text"])), None)
+            in_form = any(f.get("in_form") for f in forms.scan(page))  # then Next must belong to that form
+            nxt = next((c for c in _controls(page, "data-hiretron-next")
+                        if is_next(c["text"]) and (c["in_form"] or not in_form)), None)
             if nxt is None:
                 left += report["left"]
                 break
@@ -267,18 +314,16 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
         out("STAGE: Preparing the email")
         report = email_application(browser, folder, application)
     else:
-        out("STAGE: Opening the application form")
-        if url:
-            browser.open_url(url)
-        found = go_to_form(browser)
+        out("STAGE: Opening the application form")  # from the ad page already open (no second tab)
+        found, note = go_to_form(browser)
         out("STAGE: Filling the form")
         if found:
             report = fill_all_pages(browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
                                     claude_run=claude_run or claude.run)
         else:
             report = {"filled": [], "left": [],
-                      "message": "No application form found: the ad may ask you to apply another way. The CV and "
-                                 "cover letter are ready in the folder."}
+                      "message": note or "No application form found: the ad may ask you to apply another way. The "
+                                         "CV and cover letter are ready in the folder."}
     if report["filled"] and not report["message"].startswith("HIRETRON does not") and "Email" not in report["message"]:
         needs = len(report["left"])
         report["message"] = READY_MESSAGE + (f" {needs} field(s) need you." if needs else "")

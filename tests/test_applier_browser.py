@@ -45,9 +45,9 @@ class BrowserBasics(unittest.TestCase):
 
 
 
-def field(label, kind="text", value="", name="", fid=None, options=None, required=False):
+def field(label, kind="text", value="", name="", fid=None, options=None, required=False, ctx="", in_form=False):
     return {"id": fid or label, "kind": kind, "label": label, "name": name, "required": required, "value": value,
-            "options": options or []}
+            "options": options or [], "ctx": ctx, "in_form": in_form}
 
 
 VALUES = {"first_name": "Alex", "last_name": "Muster", "full_name": "Alex Muster", "email": "alex@example.com",
@@ -90,6 +90,31 @@ class FormLogic(unittest.TestCase):
         p = forms.plan([field("Verfügbar ab"), field("Available from")], values, [])
         self.assertEqual([a["value"] for a in p["actions"]], ["Ab sofort", "Immediately"])
         self.assertNotIn("availability", forms.profile_values({"personal": {}, "profile": {}, "experience": {}}, None))
+
+    def test_site_search_alerts_and_cookie_fields_are_noise(self):
+        # what Adzuna's job page showed (Brainlab, job 1416)
+        noise = [field("Was?", name="q", ctx="form action=https://www.adzuna.de/search"),
+                 field("Wo?", name="w", ctx="form action=https://www.adzuna.de/search"),
+                 field("Jetzt ähnliche Jobs per E-Mail erhalten", kind="email", name="email_alert"),
+                 field("PERFORMANCE", kind="checkbox", name="cookiescript_category_performance",
+                       ctx="cookiescript_injected"),
+                 field("Ja bitte - ich möchte ähnliche Jobs erhalten", kind="checkbox"),
+                 field("Newsletter abonnieren", kind="checkbox")]
+        for f in noise:
+            self.assertTrue(forms.is_noise(f), f["label"])
+        for f in (field("Vorname"), field("E-Mail", kind="email"), field("I accept the privacy policy", kind="checkbox"),
+                  field("Lebenslauf", kind="file"), field("Wohnort")):
+            self.assertFalse(forms.is_noise(f), f["label"])
+
+    def test_looks_like_application(self):
+        self.assertFalse(flow.looks_like_application([field("Was?"), field("Wo?"), field("Your email", kind="email")]))
+        self.assertTrue(flow.looks_like_application([field("Vorname"), field("E-Mail", kind="email")]))
+        self.assertTrue(flow.looks_like_application([field("Upload CV", kind="file")]))
+
+    def test_confirmation_box_is_consent(self):
+        self.assertEqual(forms.classify(field("Confirmed: I confirm that my details are correct", kind="checkbox")),
+                         "consent")
+        self.assertEqual(forms.classify(field("Hiermit bestätige ich die Richtigkeit", kind="checkbox")), "consent")
 
     def test_refused_domains(self):
         for url in ("https://www.linkedin.com/jobs/view/1", "https://www.xing.com/jobs/x", "https://www.stepstone.de/a",
@@ -222,6 +247,14 @@ class FlowLogic(unittest.TestCase):
             self.assertTrue(flow.is_apply_control(*args), args[0])
         for args in no:
             self.assertFalse(flow.is_apply_control(*args), args[0])
+
+    def test_login_pages(self):
+        for url in ("https://www.adzuna.de/authenticate/register?redirect_to=5985511822",
+                    "https://www.linkedin.com/login?session_redirect=x", "https://accounts.google.com/signin",
+                    "https://www.stepstone.de/candidate/login", "https://karriere.example.de/anmelden"):
+            self.assertTrue(flow.login_page(url), url)
+        for url in ("https://acme.jobs.personio.de/job/1/apply", "https://www.adzuna.de/details/1"):
+            self.assertFalse(flow.login_page(url), url)
 
     def test_next_and_submit(self):
         for t in ("Next", "Weiter", "Continue", "Review", "Überprüfen", "Save and continue"):
@@ -424,6 +457,64 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         url = self.flow_fixture()
         self.b.open_url(url.replace("ad.html", "thanks.html"))
         self.assertTrue(flow.watch_for_thank_you(self.b, seconds=5))
+
+
+    def board_fixture(self):
+        return write_pages(self.dir, {
+            "board.html": """<html><body>
+<form action="https://board.example/search"><input name="q" placeholder="Was?"><input name="w" placeholder="Wo?"></form>
+<label for="al">Jetzt ähnliche Jobs per E-Mail erhalten</label><input id="al" type="email" name="email_alert">
+<div id="cookiescript_injected"><label><input type="checkbox" name="cookiescript_category_performance"> PERFORMANCE</label>
+<label><input type="checkbox" name="cookiescript_category_targeting"> TARGETING</label></div>
+<main><h1>Working Student QA</h1><p>The job.</p><a href="apply.html">Auf diesen Job bewerben</a></main>
+<a href="other.html">Weiter</a></body></html>""",
+            "apply.html": """<html><body><a href="elsewhere.html">Weiter</a><form>
+<label for="fn">Vorname</label><input id="fn"><label for="ln">Nachname</label><input id="ln">
+<label for="em">E-Mail</label><input id="em" type="email"><label for="cv">Lebenslauf</label><input id="cv" type="file">
+<button type="submit">Bewerbung absenden</button></form></body></html>""",
+        })
+
+    def test_go_to_form_clicks_apply_past_search_and_cookie_fields(self):
+        self.b.open_url(self.board_fixture())
+        self.assertEqual(flow.go_to_form(self.b), (True, ""))
+        with self.b.page() as page:
+            self.assertTrue(page.url.endswith("apply.html"))
+
+    def test_next_link_outside_the_form_is_not_clicked(self):
+        self.b.open_url(self.board_fixture().replace("board.html", "apply.html"))
+        report = flow.fill_all_pages(self.b, job={"id": 9, "title": "QA"}, cfg={}, profile_dir=profile_dir(),
+                                     data_dir=Path(self.dir) / "data", claude_run=None)
+        with self.b.page() as page:
+            self.assertTrue(page.url.endswith("apply.html"))
+            self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Alex")
+        self.assertIn("Vorname", [f["label"] for f in report["filled"]])
+
+
+    def test_apply_link_with_a_script_that_blocks_the_click(self):
+        url = write_pages(self.dir, {
+            "ad.html": """<html><body><main><h1>QA</h1>
+<a href="apply.html" onclick="event.preventDefault(); document.getElementById('m').style.display='block';">
+Auf diesen Job bewerben</a></main>
+<div id="m" style="display:none;position:fixed;inset:0;background:#fff">Enter your email first
+<input type="email" name="apply-capture-email"></div></body></html>""",
+            "apply.html": """<html><body><form><label for="fn">Vorname</label><input id="fn">
+<label for="em">E-Mail</label><input id="em" type="email"></form></body></html>""",
+        })
+        self.b.open_url(url)
+        self.assertEqual(flow.go_to_form(self.b), (True, ""))
+        with self.b.page() as page:
+            self.assertTrue(page.url.endswith("apply.html"))
+
+    def test_checkbox_group_label_carries_the_question(self):
+        self.b.open_url(write_pages(self.dir, {"f.html": """<html><body><form>
+<label for="fn">Vorname</label><input id="fn">
+<div class="question"><p>Which type of position are you applying for?</p>
+<label><input type="checkbox" name="t1"> Compulsory Internship</label>
+<label><input type="checkbox" name="t2"> Working Student</label></div></form></body></html>"""}))
+        with self.b.page() as page:
+            labels = [f["label"] for f in forms.scan(page) if f["kind"] == "checkbox"]
+        self.assertEqual(labels, ["Which type of position are you applying for?: Compulsory Internship",
+                                  "Which type of position are you applying for?: Working Student"])
 
 
 

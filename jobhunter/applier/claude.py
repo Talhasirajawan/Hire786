@@ -79,8 +79,12 @@ with the job ad (`job`), the applicant's facts (`facts`) and the questions (`que
 
 - Answer each question in the language of its label, in plain first person, in at most 120 words.
 - Use only the facts. Never invent experience, tools, numbers, employers, dates or personal circumstances.
-- If the facts do not answer a question truthfully (notice period, salary, relocation, personal plans and the
-  like), return an empty string for it; the applicant answers those.
+- Give the answer that follows clearly from the facts: availability (for example "immediately, full-time" or "for
+  the rest of my studies until 03.2027" from the education dates), years of experience from the work dates, the
+  position type that matches this job. Return "" only when the facts give no basis (notice period, salary,
+  relocation, personal plans); the applicant answers those.
+- A checkbox labelled "Question: option": answer "yes" when that option is true for the applicant and fits this
+  job, otherwise "".
 - No greeting, no sign-off, no clichés, no flattery.
 - A question with options: answer with exactly one of the options (copy its text), or "".
 - A number question: answer with the number only (for example years of experience from the facts), or "".

@@ -18,7 +18,7 @@ _SENSITIVE = re.compile(
     r"|sponsor|gender|geschlecht|pronoun|\banrede|\brace\b|ethnic|herkunft|nationalit|disab|behinder|veteran"
     r"|date of birth|birth ?date|geburt|\bage\b|\balter\b", re.I)
 _CONSENT = re.compile(r"privacy|datenschutz|consent|einwillig|\bterms\b|\bagb\b|gdpr|dsgvo|i agree|ich stimme"
-                      r"|zustimm|akzeptier|\baccept", re.I)
+                      r"|zustimm|akzeptier|\baccept|confirm|bestätig", re.I)
 _LETTER = re.compile(r"cover ?letter|anschreiben|motivationsschreiben|motivation letter|letter of motivation", re.I)
 _START = re.compile(r"available from|availability|verfügbar|eintrittstermin|eintrittsdatum|start ?date|earliest start"
                     r"|frühest|starting date|beginn|ab wann", re.I)
@@ -272,6 +272,38 @@ _SCAN_JS = r"""(start) => {
     }
     return clean(el.name || el.id);
   };
+  const ctxOf = (el) => {
+    const parts = [];
+    const f = el.closest('form');
+    if (f) parts.push('form action=' + (f.getAttribute('action') || '') + ' role=' + (f.getAttribute('role') || ''));
+    let a = el.parentElement, d = 0;
+    while (a && d < 8) {
+      parts.push((a.id || '') + ' ' + (typeof a.className === 'string' ? a.className : ''));
+      a = a.parentElement; d++;
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').slice(0, 400);
+  };
+  // the question a group of checkboxes or radios answers ("Which type of position?"), for their labels
+  const groupQuestion = (el) => {
+    let c = el.closest('fieldset, [role=group], [role=radiogroup]');
+    if (!c) {
+      let a = el.parentElement;
+      for (let d = 0; a && d < 4; d++, a = a.parentElement) {
+        if (a.querySelectorAll('input[type=checkbox], input[type=radio]').length >= 2) { c = a; break; }
+      }
+    }
+    if (!c) return '';
+    const lg = c.querySelector('legend');
+    if (lg && clean(lg.innerText)) return clean(lg.innerText);
+    for (const ch of c.querySelectorAll('p, span, h1, h2, h3, h4, h5, h6, label, div, strong')) {
+      if (ch.querySelector('input, select, textarea')) continue;
+      const lab = ch.closest('label');
+      if (lab && lab.querySelector('input')) continue;
+      const t = clean(ch.innerText);
+      if (t && t.length < 200) return t;
+    }
+    return '';
+  };
   const seenRadio = new Set();
   for (const el of document.querySelectorAll('input, textarea, select')) {
     const tag = el.tagName.toLowerCase();
@@ -290,8 +322,10 @@ _SCAN_JS = r"""(start) => {
       const fieldset = el.closest('fieldset');
       const legend = fieldset && fieldset.querySelector('legend');
       const checked = group.find(g => g.checked);
-      out.push({hid: id, kind: 'radio', label: clean(legend ? legend.innerText : labelOf(el)), name: el.name,
-                required: el.required, value: checked ? labelOf(checked) : '', options: group.map(labelOf)});
+      out.push({hid: id, kind: 'radio', label: clean(legend ? legend.innerText : (groupQuestion(el) || labelOf(el))),
+                name: el.name,
+                required: el.required, value: checked ? labelOf(checked) : '', options: group.map(labelOf),
+                ctx: ctxOf(el), in_form: !!el.closest('form')});
       continue;
     }
     const id = String(n++);
@@ -302,9 +336,15 @@ _SCAN_JS = r"""(start) => {
       : kind === 'file' ? (el.files && el.files.length ? el.files[0].name : '')
       : kind === 'select' ? (el.selectedIndex > 0 ? clean(el.options[el.selectedIndex].text) : '')
       : el.value;
-    out.push({hid: id, kind, label: labelOf(el), name: el.name || el.id || '',
+    let label = labelOf(el);
+    if (kind === 'checkbox') {
+      const q = groupQuestion(el);
+      if (q && q !== label) label = q + ': ' + label;
+    }
+    out.push({hid: id, kind, label, name: el.name || el.id || '',
               required: el.required || el.getAttribute('aria-required') === 'true', value,
-              options: kind === 'select' ? [...el.options].map(o => clean(o.text)).filter(Boolean) : []});
+              options: kind === 'select' ? [...el.options].map(o => clean(o.text)).filter(Boolean) : [],
+              ctx: ctxOf(el), in_form: !!el.closest('form')});
   }
   return out;
 }"""
@@ -325,8 +365,23 @@ def answers_path(data_dir):
     return Path(data_dir) / "applier" / "answers.json"
 
 
+_NOISE_CTX = re.compile(r"cookie|onetrust|usercentrics|borlabs|didomi|\bcmp\b|cmp-|action=\S*(/search|/suche)\b"
+                        r"|role=search", re.I)
+_NOISE_NAME = re.compile(r"^(q|w|s|query|keywords?|search|what|where|location_search)$|cookie|email_alert|newsletter"
+                         r"|subscribe", re.I)
+_NOISE_LABEL = re.compile(r"^(was|wo|what|where|suche|search|stichwort|keywords?)\s*\??$|newsletter|job ?alert"
+                          r"|ähnliche jobs|similar jobs|jobs per e-?mail|subscribe|abonnieren", re.I)
+
+
+def is_noise(field):
+    """A field that is not part of the application: site search, job alerts, newsletters, cookie banners."""
+    return bool(_NOISE_CTX.search(field.get("ctx") or "") or _NOISE_NAME.search(field.get("name") or "")
+                or _NOISE_LABEL.search((field.get("label") or "").strip()))
+
+
 def scan(page):
-    """All form fields of the page and its frames. Field ids are "<frame index>:<n>"."""
+    """The application's form fields on the page and its frames (site search, job alerts, newsletters and cookie
+    banners left out). Field ids are "<frame index>:<n>"."""
     fields = []
     for fi, frame in enumerate(page.frames):
         try:
@@ -335,7 +390,8 @@ def scan(page):
             continue
         for f in found:
             hid = f.pop("hid")
-            fields.append({"id": f"{fi}:{hid}", "frame_url": frame.url, **f})
+            if not is_noise(f):
+                fields.append({"id": f"{fi}:{hid}", "frame_url": frame.url, **f})
     return fields
 
 
