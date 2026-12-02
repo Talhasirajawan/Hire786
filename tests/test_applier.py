@@ -133,7 +133,7 @@ class Latex(unittest.TestCase):
         f = sample_facts()
         en = latex.render_cv(f, sample_content("en"), "en", TODAY, None)
         de = latex.render_cv(f, sample_content("de"), "de", TODAY, None)
-        self.assertIn("Work History", en)
+        self.assertIn("Professional Experience", en)
         self.assertIn("Berufserfahrung", de)
         for tex in (en, de):
             self.assertIn("QA Engineer", tex)
@@ -141,6 +141,11 @@ class Latex(unittest.TestCase):
             self.assertIn("01.2023 – 12.2025", tex)
         self.assertIn(r"\usepackage[ngerman]{babel}", de)
         self.assertIn("Berlin, 02.12.2026", en)
+
+    def test_cv_text_has_whole_words_for_ats(self):
+        for lang in ("en", "de"):
+            self.assertIn(r"\hyphenpenalty=10000", latex.render_cv(sample_facts(), sample_content(lang), lang, TODAY,
+                                                                   None))
 
     def test_titles_dates_from_profile_not_content(self):
         content = sample_content()
@@ -193,6 +198,24 @@ class Latex(unittest.TestCase):
         for part in ("Application for QA Engineer", "Dear hiring team,", r"100\% \& more.", "Second paragraph.",
                      "Kind regards,", r"Zeta \& Co", "Alex Muster"):
             self.assertIn(part, tex)
+
+    @unittest.skipUnless(os.path.isfile(TECTONIC), "Tectonic not installed")
+    def test_long_jobs_continue_on_the_next_page(self):
+        bullet = ("Automated regression checks for the checkout and payment flows with Playwright and Pytest, so "
+                  "every release candidate was verified in staging before rollout.")
+        facts = sample_facts()
+        facts["work"] = [dict(facts["work"][i % 2], id=f"w{i}") for i in range(3)]
+        content = sample_content()
+        content["work"] = [{"id": f"w{i}", "bullets": [{"text": bullet, "rank": r + 1} for r in range(10)]}
+                           for i in range(3)]
+        d = tempfile.mkdtemp()
+        try:
+            result = build.build_documents(facts, content, {"company": "Acme"}, "en", Path(d),
+                                           [TECTONIC, "-X", "compile", "--keep-logs"], TODAY, None)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        self.assertEqual(result["cv_pages"], 2)
+        self.assertEqual(result["dropped"], [])
 
     @unittest.skipUnless(os.path.isfile(TECTONIC), "Tectonic not installed")
     def test_real_compile_smoke(self):
@@ -257,7 +280,7 @@ class Build(unittest.TestCase):
     def test_trims_lowest_ranked_until_two_pages(self):
         fake = FakeCompile([3, 3, 2])
         result = self.run_build(ranked_content({"w0": [1, 2, 5], "w1": [1, 2, 3, 4]}), fake)
-        self.assertEqual(result["dropped"], ["w0 bullet rank 5", "w1 bullet rank 4"])
+        self.assertEqual(result["dropped"], ["w1 bullet rank 4", "w0 bullet rank 5"])
         self.assertEqual((result["cv_pages"], result["letter_pages"]), (2, 1))
         self.assertNotIn("w0 bullet rank 5", fake.cv_texts[-1])
 
@@ -266,11 +289,18 @@ class Build(unittest.TestCase):
             self.run_build(ranked_content({"w0": [1, 2], "w1": [1, 2, 9]}), FakeCompile([3]))
         self.assertIn("2 pages", str(err.exception))
 
-    def test_gives_up_after_five_rounds(self):
+    def test_projects_shrink_before_a_job_goes_below_three(self):
+        content = ranked_content({"w0": [1, 2, 3], "w1": [4, 5, 6]})
+        content["projects"] = [{"id": "p0", "bullets": [{"text": "p0 bullet rank 7", "rank": 7},
+                                                        {"text": "p0 bullet rank 8", "rank": 8}]}]
+        result = self.run_build(content, FakeCompile([3, 3, 2]))
+        self.assertEqual(result["dropped"], ["p0 bullet rank 8", "w1 bullet rank 6"])
+
+    def test_gives_up_after_ten_rounds(self):
         fake = FakeCompile([3])
         with self.assertRaises(build.BuildError):
             self.run_build(ranked_content({"w0": list(range(1, 10)), "w1": list(range(1, 10))}), fake)
-        self.assertEqual(len(fake.cv_texts), 6)
+        self.assertEqual(len(fake.cv_texts), 11)
 
     def test_letter_over_one_page_fails(self):
         with self.assertRaises(build.BuildError) as err:
@@ -431,6 +461,53 @@ class AutoResolve(unittest.TestCase):
         self.assertFalse(any('number "' in f for b in fixed["work"][0]["bullets"] for f in b["flags"]))
 
 
+class NewLines(unittest.TestCase):
+    def content(self):
+        work = [{"id": "w0", "bullets": [
+            {"text": "Wrote 300 Playwright tests for checkout.", "base": 0, "rank": 1},
+            {"text": "Cut flaky runs by 75% with retries.", "base": None, "rank": 2}]}]
+        return claude_content(work=work, skills=[{"domain": "Test Automation", "items": ["Playwright", "Cypress"]}])
+
+    def test_new_lines_and_added_skills_kept_when_allowed(self):
+        checked = validate.check(self.content(), sample_facts(), [], "en", new_lines=True)
+        fixed = validate.auto_resolve(checked, sample_facts(), new_lines=True)
+        bullets = fixed["work"][0]["bullets"]
+        # an edited line still keeps the applicant's own numbers; a new line keeps its own
+        self.assertEqual([b["text"] for b in bullets],
+                         ["Wrote 200 Playwright tests for checkout.", "Cut flaky runs by 75% with retries."])
+        self.assertEqual(bullets[1]["status"], "new")
+        self.assertEqual(fixed["skills"], [{"domain": "Test Automation", "items": ["Playwright", "Cypress"]}])
+        self.assertEqual(fixed["added_skills"], ["Cypress"])
+
+    def test_profile_may_use_numbers_from_new_lines(self):
+        content = self.content()
+        content["profile"] = "QA engineer who cut flaky runs by 75%."
+        fixed = validate.auto_resolve(validate.check(content, sample_facts(), [], "en", new_lines=True),
+                                      sample_facts(), new_lines=True)
+        self.assertEqual(fixed["profile"], "QA engineer who cut flaky runs by 75%.")
+        content["profile"] = "QA engineer with 9 years of tests."
+        fixed = validate.auto_resolve(validate.check(content, sample_facts(), [], "en", new_lines=True),
+                                      sample_facts(), new_lines=True)
+        self.assertEqual(fixed["profile"], "QA engineer with 3 years of tests.")
+
+    def test_strict_by_default(self):
+        checked = validate.check(self.content(), sample_facts(), [], "en")
+        fixed = validate.auto_resolve(checked, sample_facts())
+        self.assertEqual([b["text"] for b in fixed["work"][0]["bullets"]], ["Wrote 200 Playwright tests for checkout."])
+        self.assertEqual(fixed["skills"], [{"domain": "Test Automation", "items": ["Playwright"]}])
+        self.assertEqual(fixed["added_skills"], [])
+
+    def test_request_says_whether_new_lines_are_allowed(self):
+        job = {"title": "QA", "description": "x"}
+        self.assertFalse(json.loads(claude.request_text(sample_facts(), job, "en", []))["new_lines"])
+        self.assertTrue(json.loads(claude.request_text(sample_facts(), job, "en", [], new_lines=True))["new_lines"])
+
+    def test_prompt_has_new_lines_and_ats_rules(self):
+        text = claude.system_prompt()
+        self.assertIn("## New lines", text)
+        self.assertIn("## ATS and recruiters", text)
+
+
 class Claude(unittest.TestCase):
     def run_claude(self, runner):
         return claude.run("{}", model="sonnet", effort="medium", timeout=5, workdir=Path(tempfile.mkdtemp()),
@@ -587,7 +664,25 @@ class Orchestrator(unittest.TestCase):
                                            "p0": "Test Library"})
         self.assertEqual(saved["content"]["work"][0]["bullets"][2]["status"], "new")
         self.assertEqual((folder / "job_ad.txt").read_text(encoding="utf-8"), JOB["description"])
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["content.json", "job_ad.txt"])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["content.json", "job_ad.txt", "new_lines.txt"])
+
+    def test_new_lines_listed_for_the_applicant(self):
+        self.cfg["applier"]["new_lines"] = True
+        fake = FakeClaude(content=claude_content(skills=[{"domain": "Test Automation",
+                                                          "items": ["Playwright", "Cypress"]}]))
+        folder = self.generate(fake=fake)
+        self.assertTrue(fake.requests[0]["new_lines"])
+        text = (folder / "new_lines.txt").read_text(encoding="utf-8")
+        self.assertIn("Mentored two juniors on API testing.", text)
+        self.assertIn("Cypress", text)
+        self.assertNotIn("Wrote 200 Playwright tests", text)
+
+    def test_nothing_new_no_list(self):
+        work = [{"id": "w0", "bullets": [{"text": "Wrote 200 Playwright tests for checkout.", "base": 0, "rank": 1}]}]
+        fake = FakeClaude(content=claude_content(work=work))
+        folder = self.generate(fake=fake)
+        self.assertFalse(fake.requests[0]["new_lines"])
+        self.assertFalse((folder / "new_lines.txt").exists())
 
     def test_failed_claude_leaves_no_folder(self):
         with self.assertRaises(claude.ClaudeError):
@@ -641,6 +736,13 @@ class Orchestrator(unittest.TestCase):
         self.assertEqual(run.load(7, self.data)["content"]["cover_letter"]["paragraphs"][1], "New closing paragraph.")
         with self.assertRaises(ValueError):
             run.decide(7, "w9.9", "approve", data_dir=self.data)
+
+    def test_rebuild_updates_the_new_lines_list(self):
+        folder = self.generate()
+        self.assertIn("Mentored two juniors", (folder / "new_lines.txt").read_text(encoding="utf-8"))
+        run.decide(7, "w0.2", "remove", data_dir=self.data)
+        run.rebuild(7, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data, compile=FakeCompile([2]))
+        self.assertFalse((folder / "new_lines.txt").exists())
 
     def test_cli_apply_reports_failure(self):
         import io

@@ -30,6 +30,13 @@
 \setlength{\parskip}{0pt}
 \setlength{\parindent}{0pt}
 
+% ATS: no automatic hyphenation, so applicant tracking systems read whole words ("integrations", not "inte-" and
+% "grations"); keep each bullet's lines together.
+\hyphenpenalty=10000
+\emergencystretch=3em
+\clubpenalty=10000
+\widowpenalty=10000
+
 \titleformat{\section}
   {\large\bfseries\color{black}}{}{0em}{}
   [\vspace{-6pt}{\color{accentblue}\rule{\linewidth}{1.2pt}}]
@@ -49,38 +56,44 @@
       topsep=0pt,
       partopsep=0pt,
       parsep=0pt,
-      itemsep=2pt
+      itemsep=2pt,
+      beginpenalty=10000
     ]}{\end{itemize}}
 
+% An entry: date & location in the left column, title and bullets on the right. Built as a list, not a table:
+% a table cannot split across pages, so a long job jumped whole to the next page and left a gap that cost bullets.
+% No page break between the title and the first bullet (beginpenalty above); a \needspace here pushed whole jobs
+% to the next page although they fitted.
+\newenvironment{cventry}[1]{%
+  \begin{list}{}{%
+    \setlength{\leftmargin}{\dimexpr\datecolwidth+6pt\relax}%
+    \setlength{\labelwidth}{\datecolwidth}%
+    \setlength{\labelsep}{6pt}%
+    \setlength{\rightmargin}{0pt}%
+    \setlength{\topsep}{0pt}%
+    \setlength{\partopsep}{0pt}%
+    \setlength{\itemsep}{0pt}%
+    \setlength{\parsep}{0pt}%
+    % the label takes no height or depth, so a two-line date & location does not push the right column down
+    \renewcommand{\makelabel}[1]{\raisebox{0pt}[0pt][0pt]{\parbox[t]{\datecolwidth}{\small\raggedright ##1}}}}%
+  \raggedright
+  \item[{#1}]}%
+  {\end{list}}
+
 % Date & location | title, company, bullets
-\newcommand{\cventryfull}[4]{%
-  \noindent\begin{tabular}{@{}%
-    >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
-    >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}%
-    #1 & \jobtitle{#3} \newline \textbf{#2} \vspace{2pt} #4%
-  \end{tabular}}
+\newcommand{\cventryfull}[4]{\begin{cventry}{#1}\jobtitle{#3}\newline\textbf{#2}\vspace{2pt}#4\end{cventry}}
 
 % Date & location | title, bullets (projects)
-\newcommand{\cventryshort}[3]{%
-  \noindent\begin{tabular}{@{}%
-    >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
-    >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}%
-    #1 & \jobtitle{#2} \vspace{2pt} #3%
-  \end{tabular}}
+\newcommand{\cventryshort}[3]{\begin{cventry}{#1}\jobtitle{#2}\vspace{2pt}#3\end{cventry}}
 
 % Date & location | degree, bullets (education)
-\newcommand{\cventryedu}[3]{%
+\newcommand{\cventryedu}[3]{\begin{cventry}{#1}\textbf{#2}\vspace{2pt}#3\end{cventry}}
+
+% label column | bullet text (skills, certifications). One small table per row, so the page can break between rows.
+\newcommand{\cvrow}[2]{%
   \noindent\begin{tabular}{@{}%
     >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
     >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}%
-    #1 & \textbf{#2} \vspace{2pt} #3%
-  \end{tabular}}
-
-% label column | bullet text (skills, certifications)
-\newcommand{\cvrow}[2]{#1 & \vspace{-7pt} \begin{cvbullets} \item #2 \end{cvbullets} \\[4pt]}
-\newcommand{\cvtable}[1]{%
-  \noindent\begin{tabular}{@{}%
-    >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
-    >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}
-  #1
-  \end{tabular}}
+    #1 & \hangindent=1.2em\hangafter=1\makebox[1.2em][l]{\color{accentblue}\textendash}#2%
+  \end{tabular}\par\vspace{3pt}}
+\newcommand{\cvtable}[1]{#1}

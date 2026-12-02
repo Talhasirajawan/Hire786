@@ -154,14 +154,16 @@ def system_prompt():
             + style.humanizer_text())
 
 
-def request_text(facts, job, lang, bank_lines):
-    """The user message: job ad, language, facts (contact details left out) and approved lines, as JSON."""
+def request_text(facts, job, lang, bank_lines, new_lines=False):
+    """The user message: job ad, language, facts (contact details left out), approved lines and whether new lines
+    beyond the facts are allowed, as JSON."""
     job = job or {}
     return json.dumps({
         "job": {"title": job.get("title") or "", "company": job.get("company") or "",
                 "location": job.get("location") or "",
                 "description": (job.get("description") or "")[:MAX_DESCRIPTION]},
         "language": "de" if lang == "de" else "en",
+        "new_lines": bool(new_lines),
         "facts": {k: v for k, v in facts.items() if k not in NOT_SENT},
         "approved_lines": [{k: line.get(k) for k in ("entry_id", "base", "lang", "text")} for line in bank_lines],
     }, ensure_ascii=False, indent=1)

@@ -1,7 +1,8 @@
 """The truth check: compare Claude's output with the applicant's facts before anything is built.
 
 Every bullet gets a status (unchanged / translated / edited / new), the original it came from, and flags: numbers
-that are not in the profile, and words from the human-voice ban list. Skills the profile does not list are removed.
+that are not in the profile, and words from the human-voice ban list. Skills the profile does not list are removed,
+unless the applicant allows new lines (`applier.new_lines`): then they stay and are listed in `added_skills`.
 Nothing here calls Claude; the user decides about every flagged line in the review."""
 import copy
 import json
@@ -98,7 +99,7 @@ def _check_entries(raw_entries, facts_entries, kind, bank_entries, all_numbers, 
     return out
 
 
-def check(content, facts, bank_entries, lang):
+def check(content, facts, bank_entries, lang, new_lines=False):
     """Claude's raw output -> the reviewed content the templates print (see module doc). Raises ValidationError."""
     if not isinstance(content, dict):
         raise ValidationError("Claude's output is not a JSON object")
@@ -113,20 +114,28 @@ def check(content, facts, bank_entries, lang):
                                      bank_entries, all_numbers, lang, fill_missing=False)
 
     known = {i.lower(): i for g in facts.get("skills") or [] for i in g.get("items") or []}
-    skills = []
+    skills, added = [], []
     for group in content.get("skills") or []:
         items = []
         for item in group.get("items") or []:
             if str(item).lower() in known:
                 items.append(known[str(item).lower()])
+            elif new_lines and str(item).strip():
+                items.append(str(item).strip())
+                added.append(str(item).strip())
             else:
                 notes.append(f'Claude suggested the skill "{item}"; add it to your profile if it is true')
         if items:
             skills.append({"domain": group.get("domain") or "", "items": items})
     out["skills"] = skills
+    out["added_skills"] = added
 
     out["profile"] = _norm(content.get("profile"))
-    out["profile_flags"] = _number_flags(out["profile"], all_numbers) + _style_flags(out["profile"], lang)
+    profile_numbers = set(all_numbers)
+    if new_lines:  # the profile may sum up a new bullet; other numbers (years of experience) still need the facts
+        profile_numbers |= {n for e in out["work"] + out["projects"] for b in e["bullets"] if b["status"] == "new"
+                            for n in _cores(b["text"])}
+    out["profile_flags"] = _number_flags(out["profile"], profile_numbers) + _style_flags(out["profile"], lang)
     letter = dict(content.get("cover_letter") or {})
     letter["paragraphs"] = [_norm(p) for p in letter.get("paragraphs") or [] if _norm(p)]
     letter["paragraph_flags"] = [_number_flags(p, all_numbers) + _style_flags(p, lang) for p in letter["paragraphs"]]
@@ -140,10 +149,11 @@ def _number_flagged(flags):
     return any(f.startswith('number "') for f in flags or [])
 
 
-def auto_resolve(content, facts):
+def auto_resolve(content, facts, new_lines=False):
     """Fix what a reviewer would have caught, for the one-button flow (no review step): a changed line whose
-    numbers are not in the profile goes back to the user's original line, a new line like that is left out, and a
-    profile paragraph like that is replaced by the profile's own summary. Each fix is noted."""
+    numbers are not in the profile goes back to the user's original line, a new line like that is left out (kept when
+    the applicant allows new lines), and a profile paragraph like that is replaced by the profile's own summary.
+    Each fix is noted."""
     out = copy.deepcopy(content)
     notes = list(out.get("notes") or [])
     by_id = {e["id"]: e for key in ("work", "projects") for e in facts.get(key) or []}
@@ -156,7 +166,7 @@ def auto_resolve(content, facts):
                         notes.append(f'Kept your original line (a number had changed): "{b["original"][:70]}"')
                         b.update(text=b["original"], status="unchanged",
                                  flags=[f for f in b["flags"] if not f.startswith('number "')])
-                    else:
+                    elif not new_lines:
                         notes.append(f'Left out a new line with a number that is not in your profile: "{b["text"][:70]}"')
                         continue
                 kept.append(b)

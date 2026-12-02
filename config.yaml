@@ -256,6 +256,7 @@ applier:
   browser_port: 9333      # local debugging port of the HIRETRON browser (127.0.0.1 only)
   output_dir: Applications   # one folder per company: <Company>/<Job title> <date>/ (CV, cover letter, ad, answers)
   fill_job_boards: true   # also fill LinkedIn / XING / StepStone forms: their terms forbid automated tools (account risk accepted)
+  new_lines: true         # Claude may write CV bullets and add skills beyond your profile to cover the ad (listed in new_lines.txt); false = only your own lines
 
 notion:
   enabled: false

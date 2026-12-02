@@ -1,7 +1,8 @@
 """Compile the rendered LaTeX into PDFs (Tectonic by default) and keep the CV within 2 pages.
 
-When the CV runs over, the bullet Claude ranked least important is dropped (never leaving a job with fewer than
-2 bullets) and the CV is built again, at most MAX_TRIM_ROUNDS times. A cover letter over 1 page is an error."""
+When the CV runs over, the bullet Claude ranked least important is dropped and the CV is built again, at most
+MAX_TRIM_ROUNDS times. Jobs keep 3 bullets and projects 1 while anything else can go; only then do jobs go down to 2.
+A cover letter over 1 page is an error."""
 import copy
 import os
 import re
@@ -14,8 +15,9 @@ from . import latex
 
 MAX_CV_PAGES = 2
 MAX_LETTER_PAGES = 1
-MAX_TRIM_ROUNDS = 5
-MIN_BULLETS = 2
+MAX_TRIM_ROUNDS = 10
+# the fewest bullets an entry keeps while trimming, tried in this order
+MIN_BULLETS = ({"work": 3, "projects": 1}, {"work": 2, "projects": 1})
 COMPILE_TIMEOUT = 300  # the first build downloads LaTeX packages
 
 
@@ -75,22 +77,23 @@ def compile_tex(tex, out_dir, name, cmd, signature=None):
 
 
 def _drop_lowest_ranked(content):
-    """Remove the least important bullet (highest rank; on a tie the later one) from an entry that keeps at least
-    MIN_BULLETS. Returns its text, or None when nothing can be dropped."""
-    best = None
-    entries = [e for key in ("work", "projects") for e in content.get(key) or []]
-    for ei, entry in enumerate(entries):
-        bullets = entry.get("bullets") or []
-        if len(bullets) <= MIN_BULLETS:
-            continue
-        for bi, b in enumerate(bullets):
-            score = (b.get("rank") or 99, ei, bi)
-            if best is None or score > best[0]:
-                best = (score, entry, bi)
-    if best is None:
-        return None
-    _, entry, bi = best
-    return entry["bullets"].pop(bi).get("text", "")
+    """Remove the least important bullet (highest rank; on a tie the later one) from an entry that stays above its
+    minimum (MIN_BULLETS, the stricter minimum first). Returns its text, or None when nothing can be dropped."""
+    entries = [(key, e) for key in ("work", "projects") for e in content.get(key) or []]
+    for floor in MIN_BULLETS:
+        best = None
+        for ei, (key, entry) in enumerate(entries):
+            bullets = entry.get("bullets") or []
+            if len(bullets) <= floor[key]:
+                continue
+            for bi, b in enumerate(bullets):
+                score = (b.get("rank") or 99, ei, bi)
+                if best is None or score > best[0]:
+                    best = (score, entry, bi)
+        if best is not None:
+            _, entry, bi = best
+            return entry["bullets"].pop(bi).get("text", "")
+    return None
 
 
 def build_documents(facts, content, job, lang, out_dir, cmd, today, signature, compile=compile_tex):

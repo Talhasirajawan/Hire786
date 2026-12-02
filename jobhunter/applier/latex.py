@@ -8,7 +8,7 @@ from pathlib import Path
 TEMPLATES = Path(__file__).parent / "templates"
 
 HEADINGS = {
-    "en": {"profile": "Profile", "work": "Work History", "education": "Education", "skills": "Skills",
+    "en": {"profile": "Profile", "work": "Professional Experience", "education": "Education", "skills": "Skills",
            "projects": "Projects", "certs": "Certifications & Achievements", "languages": "Spoken Languages",
            "present": "Present", "location": "Location", "email": "Email", "phone": "Phone",
            "linkedin": "LinkedIn", "github": "GitHub", "babel": "english"},

@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -380,6 +381,24 @@ class BrowserLive(unittest.TestCase):
         self.assertIn("QA Automation Engineer", page["text"])
         self.assertNotIn("Menu Login", page["text"])
         self.assertTrue(self.b.is_running())  # reading must not close the window
+
+    def test_stop_closes_the_browser_it_started(self):
+        # Edge's launcher process can exit right after starting the browser; stop must still end the browser,
+        # or the next test talks to this one
+        self.b.open_url(write_pages(self.dir, {"a.html": "<html><body>x</body></html>"}))
+        self.b.stop()
+        for _ in range(40):
+            if not self.b.is_running():
+                break
+            time.sleep(0.25)
+        self.assertFalse(self.b.is_running())
+
+    def test_stop_leaves_a_window_it_did_not_start(self):
+        self.b.open_url(write_pages(self.dir, {"a.html": "<html><body>x</body></html>"}))
+        other = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=TEST_PORT)
+        other.stop()
+        time.sleep(1)
+        self.assertTrue(self.b.is_running())
 
     def make_application(self, job_id=7):
         apps = Path(self.dir) / "data" / "applications"

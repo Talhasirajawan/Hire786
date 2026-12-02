@@ -117,7 +117,11 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    there) and reads the full ad;
 2. Claude writes the CV and cover letter from your profile; a program checks every line against your profile
    (job titles, employers, dates, education and certificates always come from your profile; a line whose numbers
-   are not in your profile goes back to your own wording) and builds the PDFs with Tectonic in your LaTeX layout;
+   are not in your profile goes back to your own wording) and builds the PDFs with Tectonic in your LaTeX layout
+   (no hyphenation, so applicant tracking systems read whole words; at most 2 pages, the least relevant lines go
+   first). With `applier.new_lines: true` Claude may also write new bullets that fit each job and the ad, and add
+   ad keywords close to your stack to the skills; it never invents employers, titles, dates, degrees or
+   certificates, and every such line is listed in `new_lines.txt` so you can prepare for the interview;
 3. clicks through to the application form (Apply / Jetzt bewerben, new tabs, several pages with Next / Weiter),
    fills every field it can from your profile, your saved answers and Claude, and attaches the CV and cover letter.
    Personal questions (salary, visa, gender, ...) come from your own `personal_information.json` and are never sent
@@ -135,7 +139,8 @@ their forms risks your account and runs only with `applier.fill_job_boards: true
 [humanizer](https://github.com/blader/humanizer) skill (MIT).
 
 Files, one folder per company: `Applications/<Company>/<Job title> <date>/` with `<First>_<Last>_CV.pdf`,
-`<First>_<Last>_Cover_Letter.pdf`, `job_ad.txt`, `form_answers.txt` and `content.json` (git-ignored; set
+`<First>_<Last>_Cover_Letter.pdf`, `job_ad.txt`, `form_answers.txt`, `new_lines.txt` (lines not from your
+profile, when there are any) and `content.json` (git-ignored; set
 `applier.output_dir` to keep them elsewhere).
 
 Setup:

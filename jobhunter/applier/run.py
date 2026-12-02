@@ -18,6 +18,7 @@ DEFAULTS = {
     "engine": "claude", "model": "sonnet", "effort": "medium", "timeout_seconds": 300,
     "latex_cmd": ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"],
     "output_dir": "Applications", "fill_job_boards": False, "agent": True,
+    "new_lines": False,
 }
 _UNSAFE = re.compile(r'[/\\:*?"<>|]+')
 
@@ -129,6 +130,11 @@ def _build(record, facts, out_dir, cfg, compile, signature):
         if (Path(out_dir) / built).is_file():
             (Path(out_dir) / built).replace(Path(out_dir) / final)
     record.update(cv_pages=result["cv_pages"], letter_pages=result["letter_pages"], dropped=result["dropped"])
+    listing = new_lines_text(record)  # after the decisions above: only lines the CV prints
+    if listing:
+        (Path(out_dir) / "new_lines.txt").write_text(listing, encoding="utf-8")
+    else:
+        (Path(out_dir) / "new_lines.txt").unlink(missing_ok=True)
     return {"cv_pages": result["cv_pages"], "letter_pages": result["letter_pages"], "dropped": result["dropped"]}
 
 
@@ -151,7 +157,8 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
     root.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".building_", dir=root))
     try:
-        answer = claude_run(claude.request_text(facts, job, lang, bank.select(entries, job.get("description"))),
+        answer = claude_run(claude.request_text(facts, job, lang, bank.select(entries, job.get("description")),
+                                                new_lines=s["new_lines"]),
                             model=model, effort=s["effort"], timeout=int(s["timeout_seconds"]),
                             workdir=tmp / "claude")
         shutil.rmtree(tmp / "claude", ignore_errors=True)
@@ -159,7 +166,8 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
             "job": {k: job.get(k) for k in ("id", "title", "company", "location", "url", "language")},
             "model": model, "lang": lang, "created": datetime.now().isoformat(timespec="seconds"),
             "usage": answer.get("usage") or {}, "cost_usd": answer.get("cost_usd") or 0.0,
-            "content": validate.auto_resolve(validate.check(answer["content"], facts, entries, lang), facts),
+            "content": validate.auto_resolve(validate.check(answer["content"], facts, entries, lang,
+                                                            new_lines=s["new_lines"]), facts, new_lines=s["new_lines"]),
             "labels": {**{w["id"]: f'{w["company_name"]} · {w["job_title"]}' for w in facts["work"]},
                        **{p["id"]: p["name"] for p in facts["projects"]}},
         }
@@ -180,6 +188,24 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
     idx[str(job.get("id"))] = str(final)
     _save_index(data_dir, idx)
     return final
+
+
+def new_lines_text(record):
+    """What the printed CV says that is not in the applicant's profile (new bullets, added skills), to read before an
+    interview. "" when there is nothing."""
+    content, labels = _printable(record["content"]), record.get("labels") or {}
+    parts = []
+    for key in ("work", "projects"):
+        for entry in content.get(key) or []:
+            new = [b["text"] for b in entry.get("bullets") or [] if b.get("status") == "new"]
+            if new:
+                parts.append(labels.get(entry["id"], entry["id"]) + "\n" + "\n".join(f"- {t}" for t in new))
+    if content.get("added_skills"):
+        parts.append("Skills added for this job: " + ", ".join(content["added_skills"]))
+    if not parts:
+        return ""
+    return ("Lines in this CV that are not from your profile. Be ready to talk about each one in an interview.\n\n"
+            + "\n\n".join(parts) + "\n")
 
 
 def rebuild(job_id, *, cfg, profile_dir, data_dir, compile=build.compile_tex):

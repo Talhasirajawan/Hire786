@@ -136,8 +136,18 @@ class HiretronBrowser:
             return {"url": p.url, "title": p.title(), "text": best_text(blocks)}
 
     def stop(self):
-        """End the Edge this object started (tests); the user's own window is closed by the user."""
-        if self._proc and self._proc.poll() is None:
+        """End the Edge this object started (tests); the user's own window is closed by the user. Edge's launcher
+        process can exit right after starting the browser, so the browser is closed over its debugging port."""
+        if not self._proc:
+            return
+        if self.is_running():
+            try:
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as p:
+                    p.chromium.connect_over_cdp(self.endpoint).new_browser_cdp_session().send("Browser.close")
+            except Exception:  # the connection drops as the browser closes
+                pass
+        if self._proc.poll() is None:
             self._proc.terminate()
             try:
                 self._proc.wait(timeout=10)
