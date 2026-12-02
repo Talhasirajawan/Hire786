@@ -85,7 +85,10 @@ profile editor:
 - `personal_information.work_permit` and `work_permit_de`: one line each, written by the user, printed in the CV
   header and the cover letter's closing paragraph (non-EU applicants should state it). Format:
   "Work permit: <title> – no sponsorship required" / "Arbeitserlaubnis: <Titel> – kein Sponsoring erforderlich".
-  Empty means not printed. Never written or reworded by Claude.
+  Empty means not printed (the user's choice for now: left empty). Never written or reworded by Claude.
+- `personal_information.availability` and `availability_de`: fixed text printed in bold at the end of the profile
+  paragraph, never reworded by Claude. Set to "Available immediately for full-time work (40h/week)." /
+  "Ab sofort in Vollzeit verfügbar (40 Std./Woche)."
 
 Job titles, employers, dates, education and certificates are printed **from the profile only**, never from Claude's
 output. In the German version, job titles stay as written in the profile (they must match contracts and
@@ -259,4 +262,4 @@ Manual: one English and one German job end to end; `/usage` before and after to 
 
 ## Open for the user
 
-- The residence title for the work permit line (the user's actual permit, in English and German).
+Nothing. (Work permit line: left empty by the user's choice; can be added later in the profile editor.)
