@@ -1251,6 +1251,7 @@ function applyAiButtonState(btn, st){
   const [text, disabled] =
     st && st.agentError ? [st.agentError, true] :
     st && st.phase === "preparing" ? ["Preparing…", true] :
+    st && st.phase === "running" && st.ready ? ["Stop waiting for Submit", false] :
     st && st.phase === "running" ? ["Stop generating", false] :
     st && st.phase === "stopping" ? ["Stopping…", true] :
     ["Generate application", false];
@@ -1327,6 +1328,16 @@ function startAiAppPolling(j){
       const status = await api("/api/job/generate/status?id=" + j.id);
       const latest = aiAppStates.get(j.id);
       if(!latest || latest.phase !== "running") return;
+      if(status.running && status.ready && !latest.ready){
+        latest.ready = status.ready;
+        latest.message = "Application filled – ready to submit";
+        toast(status.ready.message || "Application filled – ready to submit");
+        renderReadySlot(j.id);
+        syncAiAppCardUI(j.id);
+      } else if(status.running && status.stage && !latest.ready){
+        latest.message = status.stage + "…";
+        syncAiAppCardUI(j.id);
+      }
       if(!status.running){
         clearAiAppTimers(latest);
         latest.finishedAt = Date.now();
@@ -1336,12 +1347,18 @@ function startAiAppPolling(j){
           toast("Application generation stopped unexpectedly", true);
         } else if(status.exit_code === 0){
           latest.phase = "finished";
-          latest.message = "Résumé and cover letter ready";
-          toast("Application ready: résumé and cover letter saved");
-          // show the review (Claude applier) in the opened card
-          openCards.add(j.id);
-          const shown = document.querySelector(`.job-card[data-job-card-id="${j.id}"]`);
-          if(shown) shown.replaceWith(createJobCard(j));
+          if(status.applied){
+            latest.message = "Submitted: marked as applied";
+            toast("Submitted: the job is marked as applied");
+            j.status = "applied";
+          } else if(status.ready){
+            latest.ready = status.ready;
+            latest.message = "Application filled – ready to submit";
+          } else {
+            latest.message = "Résumé and cover letter ready";
+            toast("Application ready: résumé and cover letter saved");
+          }
+          renderReadySlot(j.id);
         } else {
           // the last line the script printed usually says why (agent not reachable, API error ...)
           const lines = String(status.output || "").split("\n").filter(Boolean);
@@ -1515,7 +1532,7 @@ function createJobCard(j){
       phase: "preparing",
       startedAt: Date.now(),
       finishedAt: null,
-      message: "Preparing…",
+      message: "Starting…",
       pollTimer: null,
       tickTimer: null,
       agentError: "",
@@ -1525,22 +1542,11 @@ function createJobCard(j){
 
     try {
       const detail = await api("/api/job?id=" + j.id);
-      let description = String(detail.description || "").trim();
-      if(!description){
-        description = window.prompt("This job has no description. Paste the job description to generate the application:");
-        description = description ? description.trim() : "";
-        if(!description){
-          aiAppStates.delete(j.id);
-          syncAiAppCardUI(j.id);
-          toast("A job description is required.", true);
-          return;
-        }
-        await api("/api/job/description", {id: j.id, description});
-      }
-      await api("/api/job/generate", {id: j.id, description, model: modelSel.value, lang: langSel.value});
+      const description = String(detail.description || "").trim();  // the flow reads the full ad from the job page
+      await api("/api/job/generate", {id: j.id, description, model: modelSel.value});
       st.phase = "running";
       st.startedAt = Date.now();
-      st.message = "Generating tailored résumé and cover letter…";
+      st.message = "Reading the job ad…";
       syncAiAppCardUI(j.id);
       toast("Generating application…");
       startAiAppPolling(j);
@@ -1559,13 +1565,7 @@ function createJobCard(j){
   for(const [v, t] of [["sonnet", "Sonnet"], ["opus", "Opus"]]){
     const o = el("option", "", t); o.value = v; modelSel.appendChild(o);
   }
-  const langSel = el("select", "ai-app-lang");
-  langSel.title = "Language of the CV and cover letter (Auto = the job ad's language)";
-  for(const [v, t] of [["", "Auto language"], ["en", "English"], ["de", "German"]]){
-    const o = el("option", "", t); o.value = v; langSel.appendChild(o);
-  }
   actLeft.appendChild(modelSel);
-  actLeft.appendChild(langSel);
   actLeft.appendChild(generateBtn);
 
   // Status buttons: only the next steps from the current status (bulk bar and Reset cover the rest)
@@ -1590,27 +1590,11 @@ function createJobCard(j){
 
   card.appendChild(actBar);
 
-  // Claude applier part 2: the HIRETRON browser (you browse, HIRETRON reads the page and fills the form)
-  const applyRow = el("div", "apply-row");
-  const fillSlot = el("div", "fill-report-slot");
-  const rowBtn = (label, title, fn) => {
-    const b = el("button", "btn sm ghost", label);
-    b.title = title;
-    b.onclick = () => fn(b);
-    applyRow.appendChild(b);
-    return b;
-  };
-  rowBtn("Open in HIRETRON browser", "Opens the job link in HIRETRON's own Edge window; click through to the full ad or the application form there",
-    () => browserOpen(j));
-  rowBtn("Use this page for CV", "Reads the full job ad from the page open in the HIRETRON browser, then generates the CV and cover letter",
-    () => usePageForCv(j, modelSel, langSel));
-  rowBtn("Fill form", "Fills the application form open in the HIRETRON browser. Never submits: you check and submit",
-    b => fillForm(j, fillSlot, b));
-  rowBtn("Remember answers", "Saves your answers to the questions on the open form for the next application",
-    () => rememberAnswers(j));
-  rowBtn("Open folder", "Opens the folder with this job's CV and cover letter", () => openFolder(j));
-  card.appendChild(applyRow);
-  card.appendChild(fillSlot);
+  // Claude applier: "Application filled – ready to submit" report of the last run
+  const readySlot = el("div", "fill-report-slot");
+  const lastRun = aiAppStates.get(j.id);
+  if(lastRun && lastRun.ready) renderReady(readySlot, j.id, lastRun.ready);
+  card.appendChild(readySlot);
 
   const aiProgressSlot = el("div", "ai-app-progress-slot");
   const existingAiState = aiAppStates.get(j.id);
@@ -1635,39 +1619,6 @@ const LEFT_REASON = {sensitive: "personal question: answer it yourself", consent
   choice: "choice: pick it yourself", "no answer": "no answer", file: "other file: upload it yourself",
   "could not fill": "could not fill"};
 
-async function browserOpen(j){
-  try {
-    await api("/api/browser/open", {id: j.id});
-    toast("Opened in the HIRETRON browser. Click through to the full ad or the application form there.");
-  } catch(e){ toast(e.message, true); }
-}
-
-async function usePageForCv(j, modelSel, langSel){
-  let page;
-  try { page = await api("/api/browser/page"); } catch(e){ toast(e.message, true); return; }
-  if(!window.confirm(`Use this page for "${j.title}" (${j.company || "?"})?\n\n${page.title}\n${page.url}`)) return;
-  const st = {phase: "preparing", startedAt: Date.now(), finishedAt: null, message: "Reading the page…",
-              pollTimer: null, tickTimer: null, agentError: ""};
-  aiAppStates.set(j.id, st);
-  syncAiAppCardUI(j.id);
-  try {
-    await api("/api/job/use-page", {id: j.id, model: modelSel.value, lang: langSel.value});
-    st.phase = "running";
-    st.startedAt = Date.now();
-    st.message = "Generating from the full job ad…";
-    syncAiAppCardUI(j.id);
-    toast("Generating from the full job ad…");
-    startAiAppPolling(j);
-  } catch(e){
-    clearAiAppTimers(st);
-    st.phase = "failed";
-    st.finishedAt = Date.now();
-    st.message = "Failed: " + e.message;
-    syncAiAppCardUI(j.id);
-    toast(e.message, true);
-  }
-}
-
 function renderFillReport(slot, r){
   slot.innerHTML = "";
   const box = el("section", "fill-report");
@@ -1686,25 +1637,19 @@ function renderFillReport(slot, r){
   slot.appendChild(box);
 }
 
-async function fillForm(j, slot, btn){
-  btn.disabled = true;
-  btn.textContent = "Filling…";
-  try {
-    const r = await api("/api/application/fill", {id: j.id});
-    renderFillReport(slot, r);
-    toast(r.message);
-  } catch(e){ toast(e.message, true); }
-  btn.disabled = false;
-  btn.textContent = "Fill form";
+function renderReady(slot, jobId, r){
+  renderFillReport(slot, {...r, message: "Application filled – ready to submit. " + (r.message || "")});
+  const box = slot.querySelector(".fill-report");
+  const folder = el("button", "btn sm ghost", "Open folder");
+  folder.onclick = () => openFolder({id: jobId});
+  if(box) box.appendChild(folder);
 }
 
-async function rememberAnswers(j){
-  const sensitive = window.confirm("Also remember your answers to salary, visa or other personal questions on this page?\n\n" +
-    "OK = yes, remember those too\nCancel = only the normal questions");
-  try {
-    const r = await api("/api/application/remember", {id: j.id, include_sensitive: sensitive});
-    toast(`Remembered ${r.saved} answer(s) for next time`);
-  } catch(e){ toast(e.message, true); }
+function renderReadySlot(jobId){
+  const card = document.querySelector(`.job-card[data-job-card-id="${jobId}"]`);
+  const st = aiAppStates.get(jobId);
+  const slot = card && card.querySelector(".fill-report-slot");
+  if(slot && st && st.ready) renderReady(slot, jobId, st.ready);
 }
 
 async function openFolder(j){
@@ -1714,158 +1659,10 @@ async function openFolder(j){
   } catch(e){ toast(e.message === "no application for this job" ? "No CV yet: generate one first" : e.message, true); }
 }
 
-/* ================================================================ APPLICATION REVIEW (Claude applier) */
-const REVIEW_STATUS = {edited: "Edited", new: "New line", translated: "Translated", unchanged: "From your profile"};
-
-// Load the generated application of a job (if any) into `slot`.
-async function loadApplicationReview(slot, jobId){
-  let app;
-  try {
-    app = await api("/api/application?id=" + jobId);
-  } catch(e){
-    slot.innerHTML = "";  // no application for this job yet
-    return;
-  }
-  renderApplicationReview(slot, jobId, app);
-}
-
-async function reviewDecide(slot, jobId, key, action, text){
-  try {
-    await api("/api/application/decide", {id: jobId, key, action, text});
-  } catch(e){
-    toast(e.message, true);
-  }
-  loadApplicationReview(slot, jobId);
-}
-
-// One reviewable line: what it was, what it is now, flags, and Approve / Edit / Remove.
-function reviewLine(slot, jobId, item){
-  const row = el("div", "review-line" + (item.decision ? " decided" : ""));
-  const head = el("div", "review-line-head");
-  head.appendChild(el("span", "review-chip " + (item.status || "text"), item.label));
-  if(item.decision) head.appendChild(el("span", "review-decision", item.decision === "dropped"
-    ? "left out to fit 2 pages" : item.decision === "remove" ? "removed" : item.decision + "d"));
-  row.appendChild(head);
-  if(item.original && item.original !== item.text){
-    row.appendChild(el("div", "review-was", "was: " + item.original));
-  }
-  const now = el("div", "review-now", item.text);
-  row.appendChild(now);
-  for(const f of item.flags || []) row.appendChild(el("div", "review-flag", "⚠ " + f));
-
-  const actions = el("div", "review-actions");
-  const approve = el("button", "btn sm ghost", "Approve");
-  approve.onclick = () => reviewDecide(slot, jobId, item.key, "approve");
-  const edit = el("button", "btn sm ghost", "Edit");
-  edit.onclick = () => {
-    const box = document.createElement("textarea");
-    box.className = "review-edit";
-    box.value = item.text;
-    now.replaceWith(box);
-    actions.innerHTML = "";
-    const save = el("button", "btn sm", "Save");
-    save.onclick = () => reviewDecide(slot, jobId, item.key, "edit", box.value);
-    const cancel = el("button", "btn sm ghost", "Cancel");
-    cancel.onclick = () => loadApplicationReview(slot, jobId);
-    actions.append(save, cancel);
-    box.focus();
-  };
-  actions.append(approve, edit);
-  if(item.removable){
-    const remove = el("button", "btn sm ghost", "Remove");
-    remove.onclick = () => reviewDecide(slot, jobId, item.key, "remove");
-    actions.appendChild(remove);
-  }
-  row.appendChild(actions);
-  return row;
-}
-
-function renderApplicationReview(slot, jobId, app){
-  slot.innerHTML = "";
-  const c = app.content || {};
-  const labels = app.labels || {};
-  const box = el("section", "review-box");
-  const head = el("div", "review-head");
-  head.appendChild(el("h4", "", "Application"));
-  head.appendChild(el("span", "review-meta", [
-    app.model === "opus" ? "Opus" : "Sonnet", (app.lang || "en").toUpperCase(),
-    `CV ${app.cv_pages} page${app.cv_pages === 1 ? "" : "s"}`, `cover letter ${app.letter_pages} page`,
-    app.usage && app.usage.output_tokens ? `${app.usage.output_tokens} output tokens` : "",
-  ].filter(Boolean).join(" · ")));
-  const links = el("div", "review-links");
-  for(const [key, label] of [["cv", "Open CV"], ["letter", "Open cover letter"]]){
-    if(!(app.files || {})[key]) continue;
-    const a = el("a", "btn sm", label);
-    a.href = app.files[key] + "&t=" + Date.now();  // a rebuilt PDF is never served from the browser cache
-    a.target = "_blank";
-    a.rel = "noopener";
-    links.appendChild(a);
-  }
-  const rebuild = el("button", "btn sm ghost", "Rebuild PDFs");
-  rebuild.title = "Build the PDFs again with your decisions (no Claude call)";
-  rebuild.onclick = async () => {
-    rebuild.disabled = true;
-    rebuild.textContent = "Rebuilding…";
-    try {
-      const r = await api("/api/application/rebuild", {id: jobId});
-      toast(`PDFs rebuilt: CV ${r.cv_pages} page(s), cover letter ${r.letter_pages} page`);
-    } catch(e){
-      toast(e.message, true);
-    }
-    loadApplicationReview(slot, jobId);
-  };
-  links.appendChild(rebuild);
-  head.appendChild(links);
-  box.appendChild(head);
-  box.appendChild(el("p", "review-hint", "Check every line below, then Rebuild PDFs. Unreviewed lines stay in the " +
-    "PDFs. You submit the application yourself."));
-  if(app.folder) box.appendChild(el("p", "review-hint", "Saved in " + app.folder));
-
-  for(const n of c.notes || []) box.appendChild(el("div", "review-note", "Note: " + n));
-
-  // profile paragraph and cover letter: written for this job, always shown
-  box.appendChild(reviewLine(slot, jobId, {key: "profile", label: "Profile paragraph", text: c.profile || "",
-    flags: c.profile_flags, decision: c.profile_decision, status: "text"}));
-
-  const changed = [], translated = [];
-  for(const kind of ["work", "projects"]){
-    for(const entry of c[kind] || []){
-      for(const b of entry.bullets || []){
-        const item = {...b, label: `${labels[entry.id] || entry.id} · ${REVIEW_STATUS[b.status] || b.status}`,
-                      removable: true};
-        if(b.status === "translated" && !(b.flags || []).length) translated.push(item);
-        else if(b.status !== "unchanged" || (b.flags || []).length || b.decision === "dropped") changed.push(item);
-      }
-    }
-  }
-  if(changed.length){
-    box.appendChild(el("h5", "", `CV lines to review (${changed.length})`));
-    for(const item of changed) box.appendChild(reviewLine(slot, jobId, item));
-  }
-  if(translated.length){
-    const det = el("details", "review-translated");
-    det.appendChild(el("summary", "", `${translated.length} translated lines (no numbers changed)`));
-    for(const item of translated) det.appendChild(reviewLine(slot, jobId, item));
-    box.appendChild(det);
-  }
-
-  const letter = c.cover_letter || {};
-  box.appendChild(el("h5", "", "Cover letter"));
-  box.appendChild(el("div", "review-meta", `${letter.subject || ""} · ${letter.salutation || ""}`));
-  (letter.paragraphs || []).forEach((p, i) => {
-    box.appendChild(reviewLine(slot, jobId, {key: "letter." + i, label: `Paragraph ${i + 1}`, text: p,
-      flags: (letter.paragraph_flags || [])[i], status: "text", removable: true}));
-  });
-  slot.appendChild(box);
-}
-
 async function renderJobDetails(c, j){
   const d = el("div", "job-details-drawer");
   d.appendChild(el("div", "card-desc", "Loading details…"));
   c.appendChild(d);
-  const review = el("div", "applier-review");
-  c.appendChild(review);
-  loadApplicationReview(review, j.id);
 
   try {
     const r = await api("/api/job?id=" + j.id);

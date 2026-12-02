@@ -249,6 +249,7 @@ def plan(fields, values, saved, claude_answers=None, personal=None):
 # Every visible field of one document, in page order. Each field (a radio group counts as one) is tagged with
 # data-hiretron-id so the fill step can find it again in the same connection.
 _SCAN_JS = r"""(start) => {
+  document.querySelectorAll('[data-hiretron-id]').forEach(e => e.removeAttribute('data-hiretron-id'));
   const out = [];
   let n = start;
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
@@ -349,8 +350,11 @@ def _check_radio(frame, loc, wanted):
 
 def apply(page, actions):
     """Fill the planned values, mark each filled field with an outline. Returns the ids that could not be filled."""
+    import random
+    import time
     failed = []
     for a in actions:
+        time.sleep(random.uniform(0.15, 0.4))  # a human pace; job boards watch for instant form filling
         fi, hid = a["id"].split(":", 1)
         frame = page.frames[int(fi)]
         loc = frame.locator(f'[data-hiretron-id="{hid}"]')
@@ -399,7 +403,8 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
     claude_run = claude_run or claude.run
     with browser.page() as page:
         url = page.url
-        for u in [url] + [f.url for f in getattr(page, "frames", [])]:
+        boards_ok = applications.settings(cfg).get("fill_job_boards")
+        for u in [] if boards_ok else [url] + [f.url for f in getattr(page, "frames", [])]:
             refused = refused_domain(u)
             if refused:
                 return {"url": url, "filled": [], "left": [], "message": REFUSED_MESSAGE.format(refused)}
@@ -428,8 +433,9 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
         failed = set(apply(page, result["actions"]))
         mark_left(page, [x["id"] for x in result["left"]] + sorted(failed))
         labels = {f["id"]: f["label"] for f in fields}
-        filled = [{"label": labels[a["id"]], "source": a["source"]} for a in result["actions"]
-                  if a["id"] not in failed]
+        filled = [{"label": labels[a["id"]], "source": a["source"],
+                   "value": Path(a["value"]).name if a["kind"] == "file" else a["value"]}
+                  for a in result["actions"] if a["id"] not in failed]
         left = result["left"] + [{"label": labels[i], "reason": "could not fill"} for i in sorted(failed)]
         return {"url": url, "filled": filled, "left": left,
                 "message": f"Filled {len(filled)} field(s); {len(left)} left for you. Check everything, then "

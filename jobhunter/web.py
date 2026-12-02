@@ -30,6 +30,7 @@ from .pipeline import SIZES
 from .sources import SOURCES, ats
 from .agent import stop_process_tree
 from .applier import build as applier_build
+from .applier import flow as applier_flow
 from .applier import forms as applier_forms
 from .applier import run as applier
 from .applier.browser import BrowserError
@@ -518,6 +519,30 @@ class AutoRun(threading.Thread):
 
 
 # --------------------------------------------------------------------------- HTTP
+def _progress(process):
+    """STAGE / READY / APPLIED lines of a Claude applier run (empty for other runs)."""
+    path = getattr(process, "log_path", None)
+    if getattr(process, "engine", "") != "claude" or not path:
+        return {}
+    try:
+        return applier_flow.last_stage(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return {}
+
+
+def _stop_tree(process):
+    """End main.py apply and its children (Claude, the watcher); the HIRETRON window stays open."""
+    try:
+        if os.name == "nt":
+            stop_process_tree(process.pid)
+        else:
+            process.terminate()
+        process.wait(timeout=5)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        process.kill()
+        process.wait(timeout=5)
+
+
 def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
                 agent_restart=None, application_profile_dir=None, browser_actions=None):
     store = ConfigStore(cfg, cfg_path)
@@ -579,22 +604,28 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
             data_dir = Path(c["db_path"]).resolve().parent
             desc_path = data_dir / "applier" / f"description_{job_id}.txt"
-            desc_path.parent.mkdir(parents=True, exist_ok=True)
-            desc_path.write_text(description, encoding="utf-8")
+            if description:
+                desc_path.parent.mkdir(parents=True, exist_ok=True)
+                desc_path.write_text(description, encoding="utf-8")
             settings = applier.settings(c)
             model = body.get("model") if body.get("model") in ("sonnet", "opus") else settings["model"]
             args = [sys.executable, "-u", str(project_root / "main.py"),
                     "--config", str(Path(cfg_path).resolve()) if cfg_path else "config.yaml",
-                    "apply", str(job_id), "--model", model, "--profile-dir", str(profile_dir)]
+                    "apply", str(job_id), "--model", model, "--profile-dir", str(profile_dir), "--auto"]
             if body.get("lang") in ("en", "de"):
                 args += ["--lang", body["lang"]]
-            args += ["--description-file", str(desc_path)]
+            if description:
+                args += ["--description-file", str(desc_path)]
             log_path = project_root / "data" / f"ai_application_{job_id}.log"
             log_path.parent.mkdir(parents=True, exist_ok=True)
             kwargs = {"stderr": subprocess.STDOUT}
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             with ai_requests_lock:
+                for jid, p in list(ai_requests.items()):  # runs that only wait for a Submit make room
+                    if getattr(p, "engine", "") == "claude" and p.poll() is None and _progress(p).get("ready"):
+                        _stop_tree(p)
+                        ai_requests.pop(jid, None)
                 if any(getattr(p, "engine", "") == "claude" and p.poll() is None for p in ai_requests.values()):
                     return self._json({"error": "Another application is being generated"}, 409)
                 with open(log_path, "w", encoding="utf-8") as out:
@@ -687,11 +718,12 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     if process.poll() is not None:
                         with ai_requests_lock:
                             ai_requests.pop(job_id, None)
-                        done = {"running": False, "found": True, "exit_code": process.returncode}
+                        done = {"running": False, "found": True, "exit_code": process.returncode,
+                                **_progress(process)}
                         if process.returncode:
                             done["output"] = _output_tail(getattr(process, "log_path", None))
                         return self._json(done)
-                    return self._json({"running": True, "found": True})
+                    return self._json({"running": True, "found": True, **_progress(process)})
                 if u.path == "/api/config":
                     env = read_env(env_path)
                     keys = {k: bool(env.get(k) or os.environ.get(k)) for k in ENV_KEYS}
@@ -782,6 +814,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     description = str(body.get("description") or "").strip()
                     if job_id <= 0:
                         return self._json({"error": "job id must be positive"}, 400)
+                    if applier.settings(c)["engine"] == "claude" and len(description) <= 12000:
+                        return self._start_claude_application(c, job_id, description, body)
                     if not description:
                         return self._json({"error": "description is required"}, 400)
                     if len(description) > 12000:
@@ -901,15 +935,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                             "agent_ready": bool(agent_restart),
                         })
                     if getattr(process, "engine", "") == "claude":  # main.py apply and its claude child
-                        try:
-                            if os.name == "nt":
-                                stop_process_tree(process.pid)
-                            else:
-                                process.terminate()
-                            process.wait(timeout=5)
-                        except (RuntimeError, subprocess.TimeoutExpired):
-                            process.kill()
-                            process.wait(timeout=5)
+                        _stop_tree(process)
                         return self._json({"cancelled": True, "running": False, "agent_ready": False,
                                            "engine": "claude"})
                     process.terminate()

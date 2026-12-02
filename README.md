@@ -109,18 +109,30 @@ dashboard: new jobs are merged into your local `data/jobs.db`, and your statuses
 Only the fetching runs in the cloud. Never put the dashboard online: it has no login. LinkedIn, StepStone and XING
 may refuse GitHub's servers; a source that fails never stops a run, and they still work from the dashboard.
 
-## Claude applier (tailored CV and cover letter)
-**Generate application** (job card) makes a CV and cover letter PDF for that job with Claude Code (`claude -p`) on
-this computer's own Claude login (Pro or Max): no API key, nothing billed per call; it uses the plan's 5-hour and
-weekly limits. Pick Sonnet (default, uses less of the limit) or Opus, and the language (Auto = the ad's language).
+## Claude applier: one button from job to filled application
+**Generate application** on a job card does the whole application, on this computer's own Claude login (Pro or
+Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly limits):
 
-How it works: Claude gets the job ad and your profile facts and returns text only; a program checks every line
-against your profile, prints it into a fixed LaTeX layout and builds the PDFs with Tectonic. Job titles, employers,
-dates, education and certificates always come from your profile, never from Claude. The writing rules include the
-[humanizer](https://github.com/blader/humanizer) skill (MIT). The card then shows a review: every edited, new or
-translated line next to its original, flags for numbers that are not in your profile and for words that sound
-machine-written, Approve / Edit / Remove, **Rebuild PDFs** (no Claude call), Open CV / Open cover letter. Approved
-and edited lines are reused in later applications. You submit every application yourself.
+1. opens the job link in the HIRETRON browser (a separate Edge window with its own profile; your logins stay
+   there) and reads the full ad;
+2. Claude writes the CV and cover letter from your profile; a program checks every line against your profile
+   (job titles, employers, dates, education and certificates always come from your profile; a line whose numbers
+   are not in your profile goes back to your own wording) and builds the PDFs with Tectonic in your LaTeX layout;
+3. clicks through to the application form (Apply / Jetzt bewerben, new tabs, several pages with Next / Weiter),
+   fills every field it can from your profile, your saved answers and Claude, and attaches the CV and cover letter.
+   Personal questions (salary, visa, gender, ...) come from your own `personal_information.json` and are never sent
+   to Claude. Fields it could not answer get a red outline; consent boxes stay for you. Email applications: the
+   email is prepared in Gmail (or as a draft in your mail program) with both PDFs attached;
+4. stops. The card says **Application filled – ready to submit** and lists what needs you. Change anything in the
+   window yourself, then submit. When the site shows its thank-you page, HIRETRON marks the job Applied.
+
+It never submits or sends anything. LinkedIn, XING and StepStone forbid automated tools in their terms: filling
+their forms risks your account and runs only with `applier.fill_job_boards: true`. The writing rules include the
+[humanizer](https://github.com/blader/humanizer) skill (MIT).
+
+Files, one folder per company: `Applications/<Company>/<Job title> <date>/` with `<First>_<Last>_CV.pdf`,
+`<First>_<Last>_Cover_Letter.pdf`, `job_ad.txt`, `form_answers.txt` and `content.json` (git-ignored; set
+`applier.output_dir` to keep them elsewhere).
 
 Setup:
 1. Install [Claude Code](https://code.claude.com) and log in once in a terminal (`claude`).
@@ -132,34 +144,14 @@ Setup:
    `work_permit` / `work_permit_de` (printed in the header and the letter when set).
 4. Optional: your signature as `data/applier/signature.png`.
 
-Without the dashboard: `python main.py apply <job id> [--model opus] [--lang de]`, then
-`python main.py apply-review <job id> <key> approve|remove|edit "<text>"` and `python main.py apply-rebuild <job id>`,
-or `/apply-job <job id>` inside Claude Code in this folder (`.claude/skills/apply-job`).
+Without the dashboard: `python main.py apply <job id> --auto` runs the same flow; without `--auto` it only makes
+the documents, which `apply-review` / `apply-rebuild` (or `/apply-job <job id>` inside Claude Code,
+`.claude/skills/apply-job`) let you review line by line.
 
-Files stay on your computer, all git-ignored: profiles in `AI Agent Frontend/`, applications in
-`data/applications/<date>_<company>_<title>/`, approved lines and signature in `data/applier/`. Claude never receives
+Files stay on your computer, all git-ignored: profiles in `AI Agent Frontend/`, applications in `Applications/`,
+approved lines, saved form answers, the HIRETRON browser profile and your signature in `data/applier/`. Claude never receives
 your portal password, date of birth, gender, address, salary or contact details. `applier.engine: workyai` brings
 back the old WorkyAI exe.
-
-### Apply with the HIRETRON browser (part 2)
-Job boards usually store only a snippet of the ad, and the application form sits behind a click or two. The job card's
-second row works with HIRETRON's own Edge window (separate profile in `data/applier/browser/`, so your portal
-logins stay there):
-
-1. **Open in HIRETRON browser** opens the job link. Click through to the full ad, then **Use this page for CV**:
-   HIRETRON reads the page (also ads inside frames), saves it as the job description and generates the CV and
-   cover letter from it. Review as usual.
-2. Click through to the application form, then **Fill form**: name, email, phone, city, LinkedIn / GitHub /
-   website, the CV and cover letter PDFs, your saved answers, and Claude's answers to new free-text questions
-   (one small `claude -p` call). Filled fields get a blue outline (amber: Claude wrote it, check it). Salary, visa,
-   gender, disability, date of birth and consent boxes stay empty for you unless you saved an answer for exactly
-   that question. It only fills empty fields, never clicks a button and never submits. A form with several pages:
-   go to the next page and click Fill form again.
-3. **Remember answers** stores your final answers for the next form (`data/applier/answers.json`); it asks before
-   storing answers to personal questions. **Open folder** opens the job's application folder.
-
-HIRETRON refuses to fill forms on LinkedIn, XING, StepStone, Indeed and Glassdoor: their terms forbid automation.
-Command line: `python main.py apply-fill <job id>` fills the form open in the HIRETRON browser.
 
 Security: while the HIRETRON browser is open, programs on this computer can control it through its local debugging
 port (127.0.0.1, `applier.browser_port`, default 9333). It is a separate profile, so your normal browser is not

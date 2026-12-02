@@ -1,14 +1,17 @@
 """Claude applier part 2: HIRETRON browser window, form logic, filling. Browser tests run only when Microsoft Edge
 and Playwright are installed (headless, temporary profile, port 9339); everything else is offline."""
+import email
+import email.policy
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from jobhunter.applier import answers, browser, flow, forms
-from tests.test_applier import profile_dir
+from tests.test_applier import FakeCompile, claude_content, profile_dir
 
 EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
               r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
@@ -242,6 +245,18 @@ class FlowLogic(unittest.TestCase):
         self.assertTrue(flow.last_stage('READY: {"filled": 1}\nAPPLIED\n')["applied"])
 
 
+class EmailDraft(unittest.TestCase):
+    def test_build_eml_has_attachments_and_is_unsent(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "A_CV.pdf").write_bytes(b"%PDF cv")
+        (d / "A_Cover_Letter.pdf").write_bytes(b"%PDF letter")
+        raw = flow.build_eml("jobs@acme.de", "Bewerbung als QA Engineer", "Sehr geehrte Damen und Herren, ...",
+                             [d / "A_CV.pdf", d / "A_Cover_Letter.pdf"])
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        self.assertEqual((msg["To"], msg["X-Unsent"]), ("jobs@acme.de", "1"))
+        self.assertEqual([part.get_filename() for part in msg.iter_attachments()], ["A_CV.pdf", "A_Cover_Letter.pdf"])
+
+
 @unittest.skipUnless(HAVE_BROWSER, "Edge and Playwright not installed")
 class BrowserLive(unittest.TestCase):
     def setUp(self):
@@ -344,6 +359,71 @@ class BrowserLive(unittest.TestCase):
         saved = {e["question"]: e["answer"] for e in answers.load(data_dir / "applier" / "answers.json")}
         self.assertEqual(saved, {"Why do you want to work with us?": "I like testing payment flows.",
                                  "How did you hear about us?": "Friend"})
+
+
+    def flow_fixture(self):
+        return write_pages(self.dir, {
+            "ad.html": "<html><head><title>QA Engineer at Acme</title></head><body><main><h1>QA Engineer</h1>"
+                       + "<p>We need Playwright and Python test automation for our payment platform.</p>" * 15
+                       + "<a href='form.html'>Apply now</a></main></body></html>",
+            "form.html": """<html><body><form id="f" onsubmit="window.__submitted = true; return false;">
+<div id="s1"><label for="fn">First name</label><input id="fn"><label for="em">Email</label><input id="em" type="email">
+<button type="button" onclick="document.getElementById('s1').style.display='none';
+document.getElementById('s2').style.display='block'">Next</button></div>
+<div id="s2" style="display:none"><label for="cv">Resume</label><input type="file" id="cv">
+<label for="why">Why Acme?</label><textarea id="why"></textarea>
+<label><input type="checkbox" id="privacy"> I accept the privacy policy</label>
+<button type="submit">Submit application</button></div>
+</form></body></html>""",
+            "thanks.html": "<html><body><h1>Thank you for applying!</h1></body></html>",
+        })
+
+    def test_one_button_flow_fills_every_page_and_never_submits(self):
+        url = self.flow_fixture()
+        lines, descriptions = [], []
+        out_dir = Path(self.dir) / "Applications"
+        cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(out_dir)}}
+
+        class WritingCompile(FakeCompile):
+            def __call__(self, tex, out_dir_, name, cmd, signature=None):
+                (Path(out_dir_) / f"{name}.pdf").write_bytes(b"%PDF")
+                return super().__call__(tex, out_dir_, name, cmd, signature)
+
+        def fake_claude(stdin, **kw):
+            request = json.loads(stdin)
+            if "questions" in request:
+                return {"content": {"answers": [{"id": q["id"], "answer": "Your payment platform."}
+                                                for q in request["questions"]]}, "usage": {}, "cost_usd": 0}
+            content = claude_content()
+            content["application"] = {"method": "form", "email": "", "subject": "", "body": ""}
+            return {"content": content, "usage": {}, "cost_usd": 0}
+
+        job = {"id": 7, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
+               "description": "short", "url": url, "apply_url": ""}
+        report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=Path(self.dir) / "data",
+                               browser=self.b, claude_run=fake_claude, compile=WritingCompile([2]),
+                               out=lines.append, watch_seconds=0, on_description=descriptions.append)
+        self.assertIn("Playwright and Python", descriptions[0])
+        self.assertEqual([l for l in lines if l.startswith("STAGE: ")],
+                         ["STAGE: Reading the job ad", "STAGE: Writing CV and cover letter",
+                          "STAGE: Opening the application form", "STAGE: Filling the form"])
+        self.assertTrue(lines[-1].startswith("READY: "))
+        with self.b.page() as page:
+            self.assertTrue(page.url.endswith("form.html"))
+            self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Alex")
+            self.assertEqual(page.evaluate("document.getElementById('em').value"), "alex@example.com")
+            self.assertEqual(page.evaluate("document.getElementById('cv').files[0].name"), "Alex_Muster_CV.pdf")
+            self.assertEqual(page.evaluate("document.getElementById('why').value"), "Your payment platform.")
+            self.assertFalse(page.evaluate("document.getElementById('privacy').checked"))
+            self.assertIsNone(page.evaluate("window.__submitted || null"))
+        self.assertIn("ready to submit", report["message"])
+        folder = out_dir / "Acme" / f"QA Engineer {__import__('datetime').date.today().isoformat()}"
+        self.assertIn("Your payment platform.", (folder / "form_answers.txt").read_text(encoding="utf-8"))
+
+    def test_watch_sees_the_thank_you_page(self):
+        url = self.flow_fixture()
+        self.b.open_url(url.replace("ad.html", "thanks.html"))
+        self.assertTrue(flow.watch_for_thank_you(self.b, seconds=5))
 
 
 

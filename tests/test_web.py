@@ -298,6 +298,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
         log = open(os.path.join(self.dir, "data", f"ai_application_{jid}.log"), encoding="utf-8").read()
         self.assertIn(f"apply {jid} --model opus --profile-dir", log)
+        self.assertIn("--auto", log)
         self.assertIn("--lang de", log)
         desc_file = log.split("--description-file ")[1].splitlines()[0].strip()
         self.assertEqual(open(desc_file, encoding="utf-8").read(), "Pasted ad")
@@ -344,11 +345,33 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(pdf.headers["Content-Type"].split(";")[0], "application/pdf")
         self.assertTrue(pdf.read().startswith(b"%PDF"))
 
-    def test_app_js_has_applier_review(self):
+    def test_app_js_is_one_button(self):
         app_js = self.raw("/static/app.js").read()
-        for part in (b"/api/application/decide", b"/api/application/rebuild", b"Rebuild PDFs", b"ai-app-model",
-                     b"ai-app-lang", b'"/api/application?id="'):
+        for part in (b"ai-app-model", b"Application filled", b"/api/application/open-folder", b"status.ready"):
             self.assertIn(part, app_js)
+        for gone in (b"Rebuild PDFs", b"Use this page for CV", b"Remember answers", b"ai-app-lang"):
+            self.assertNotIn(gone, app_js)
+
+    def test_status_shows_steps_and_ready_report(self):
+        self.use_claude("import json, sys, time\n"
+                        "print('STAGE: Reading the job ad', flush=True)\n"
+                        "print('STAGE: Filling the form', flush=True)\n"
+                        "print('READY: ' + json.dumps({'message': 'Application filled', 'filled': [], 'left': [],"
+                        " 'folder': 'x'}), flush=True)\n"
+                        "time.sleep(30)\n")
+        jobs = self.get("/api/jobs?min_score=0")["jobs"]
+        self.assertTrue(self.post("/api/job/generate", {"id": jobs[0]["id"], "description": ""})["started"])
+        for _ in range(100):
+            status = self.get(f"/api/job/generate/status?id={jobs[0]['id']}")
+            if status.get("ready"):
+                break
+            time.sleep(0.05)
+        self.assertTrue(status["running"])
+        self.assertEqual(status["stage"], "Filling the form")
+        self.assertEqual(status["ready"]["message"], "Application filled")
+        # a run that only waits for the user's Submit does not block the next one
+        self.assertTrue(self.post("/api/job/generate", {"id": jobs[1]["id"], "description": "B"})["started"])
+        self.assertFalse(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
 
     def test_application_file_rejects_other_names(self):
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
@@ -403,11 +426,6 @@ class DashboardTest(unittest.TestCase):
         self.actions.page_error = None
         self.assertEqual(self.get("/api/browser/page")["title"], "QA Engineer - Acme")
 
-    def test_app_js_has_part2_buttons(self):
-        app_js = self.raw("/static/app.js").read()
-        for part in (b"Open in HIRETRON browser", b"Use this page for CV", b"Fill form", b"Remember answers",
-                     b"Open folder", b"/api/application/fill", b"/api/job/use-page"):
-            self.assertIn(part, app_js)
 
     def test_run_button_fetches_and_records_history(self):
         self.assertTrue(self.post("/api/run", {"sources": ["arbeitnow"], "force": True})["started"])

@@ -132,11 +132,35 @@ def cmd_apply(a, cfg):
     job["url"] = job.pop("apply_url") or job["url"]
     if a.description_file:
         job["description"] = Path(a.description_file).read_text(encoding="utf-8")
+    if getattr(a, "auto", False):
+        return _apply_auto(a, cfg, job, profile_dir, data_dir)
     try:
         folder = run.generate(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model, lang=a.lang)
     except Exception as e:  # every failure becomes one line the dashboard can show
         _apply_fail(str(e) or type(e).__name__)
     print(f"application: {folder}")
+
+
+def _apply_auto(a, cfg, job, profile_dir, data_dir):
+    """The one-button flow: full ad, CV and cover letter, form or email filled, then wait for the user's Submit."""
+    from jobhunter.applier import flow
+    db = DB(cfg["db_path"])
+
+    def save_description(text):
+        db.con.execute("UPDATE jobs SET description=? WHERE id=?", (text, job["id"]))
+        db.commit()
+
+    try:
+        report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model, lang=a.lang,
+                               out=lambda line: print(line, flush=True), on_description=save_description)
+    except Exception as e:  # every failure becomes one line the dashboard can show
+        _apply_fail(str(e) or type(e).__name__)
+    if report.get("applied"):
+        notes = (db.con.execute("SELECT notes FROM jobs WHERE id=?", (job["id"],)).fetchone()[0] or "").strip()
+        line = f"Applied {__import__('datetime').date.today().isoformat()} via HIRETRON. Files: {report['folder']}"
+        db.con.execute("UPDATE jobs SET status='applied', notes=? WHERE id=?",
+                       ((notes + "\n" + line).strip(), job["id"]))
+        db.commit()
 
 
 def cmd_apply_review(a, cfg):
@@ -240,6 +264,8 @@ def parse_args():
     ap.add_argument("--lang", choices=["en", "de"], help="default: the job ad's language")
     ap.add_argument("--description-file", help="use this job description instead of the stored one")
     ap.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
+    ap.add_argument("--auto", action="store_true",
+                    help="the whole flow: read the full ad, fill the form in the HIRETRON browser, wait for Submit")
     ar = sub.add_parser("apply-review", help="approve, edit or remove one line of a generated application")
     ar.add_argument("job_id", type=int)
     ar.add_argument("key", help='line key from content.json, e.g. w0.2, profile, letter.1')
