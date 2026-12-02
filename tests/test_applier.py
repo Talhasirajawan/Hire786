@@ -12,7 +12,7 @@ from pathlib import Path
 
 import sys
 
-from jobhunter.applier import bank, build, latex, profile, style, validate
+from jobhunter.applier import bank, build, claude, latex, profile, style, validate
 
 TECTONIC = os.path.expandvars(r"%LOCALAPPDATA%\Programs\tectonic\tectonic.exe")
 TODAY = date(2026, 12, 2)
@@ -395,6 +395,99 @@ class Validate(unittest.TestCase):
         self.assertTrue(any("passionate" in f for f in out["profile_flags"]))
         self.assertTrue(any('"9"' in f for f in out["profile_flags"]))
         self.assertEqual(len(out["cover_letter"]["paragraph_flags"]), 2)
+
+
+
+class FakeRunner:
+    """Stands in for subprocess.run: records the call, returns a scripted result or raises."""
+    def __init__(self, stdout="", returncode=0, stderr="", raises=None):
+        self.stdout, self.returncode, self.stderr, self.raises, self.calls = stdout, returncode, stderr, raises, []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append((cmd, kw))
+        if self.raises:
+            raise self.raises
+        return subprocess.CompletedProcess(cmd, self.returncode, self.stdout, self.stderr)
+
+
+class Claude(unittest.TestCase):
+    def run_claude(self, runner):
+        return claude.run("{}", model="sonnet", effort="medium", timeout=5, workdir=Path(tempfile.mkdtemp()),
+                          runner=runner)
+
+    def test_command_flags(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "schema.json").write_text(json.dumps(claude.OUTPUT_SCHEMA), encoding="utf-8")
+        cmd = claude.command("sonnet", "medium", d / "schema.json", d / "system.md")
+        self.assertEqual(cmd[:2], ["claude", "-p"])
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "sonnet")
+        self.assertEqual(cmd[cmd.index("--system-prompt-file") + 1], str(d / "system.md"))
+        self.assertEqual(json.loads(cmd[cmd.index("--json-schema") + 1]), claude.OUTPUT_SCHEMA)
+        for flag in ("--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"):
+            self.assertIn(flag, cmd)
+        self.assertNotIn("--bare", cmd)
+
+    def test_env_scrubbed(self):
+        names = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+        old = {n: os.environ.get(n) for n in names}
+        os.environ.update({n: "set" for n in names})
+        try:
+            runner = FakeRunner(stdout=json.dumps({"is_error": False, "structured_output": {"a": 1}}))
+            self.run_claude(runner)
+        finally:
+            for n, v in old.items():
+                if v is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = v
+        env = runner.calls[0][1]["env"]
+        self.assertFalse(set(names) & set(env))
+        self.assertEqual(runner.calls[0][1]["input"], "{}")
+        self.assertEqual(list(Path(runner.calls[0][1]["cwd"]).iterdir()), [])
+
+    def test_sensitive_fields_not_in_request(self):
+        text = claude.request_text(sample_facts(), {"title": "QA", "company": "Zeta", "location": "Berlin",
+                                                    "description": "x" * 20000}, "en", [])
+        for value in ("NEVER", "alex@example.com", "+49 100 0000", "linkedin.com"):
+            self.assertNotIn(value, text)
+        request = json.loads(text)
+        self.assertEqual(len(request["job"]["description"]), 12000)
+        self.assertEqual(request["language"], "en")
+
+    def test_usage_limit_message_surfaces(self):
+        runner = FakeRunner(returncode=1, stdout=json.dumps({"is_error": True,
+                                                             "result": "Claude usage limit reached, resets 5pm"}))
+        with self.assertRaises(claude.ClaudeError) as err:
+            self.run_claude(runner)
+        self.assertIn("usage limit reached", str(err.exception))
+
+    def test_timeout_and_missing_cli(self):
+        with self.assertRaises(claude.ClaudeError) as err:
+            self.run_claude(FakeRunner(raises=subprocess.TimeoutExpired("claude", 5)))
+        self.assertIn("longer than 5 s", str(err.exception))
+        with self.assertRaises(claude.ClaudeError) as err:
+            self.run_claude(FakeRunner(raises=FileNotFoundError()))
+        self.assertIn("not found", str(err.exception))
+        with self.assertRaises(claude.ClaudeError) as err:
+            self.run_claude(FakeRunner(stdout="not json", stderr="boom"))
+        self.assertIn("boom", str(err.exception))
+        with self.assertRaises(claude.ClaudeError) as err:
+            self.run_claude(FakeRunner(stdout=json.dumps({"is_error": False, "result": "text only"})))
+        self.assertIn("no structured output", str(err.exception))
+
+    def test_structured_output_returned(self):
+        out = self.run_claude(FakeRunner(stdout=json.dumps({
+            "is_error": False, "structured_output": {"headline": "QA"}, "usage": {"output_tokens": 9},
+            "total_cost_usd": 0.02})))
+        self.assertEqual(out, {"content": {"headline": "QA"}, "usage": {"output_tokens": 9}, "cost_usd": 0.02})
+
+    def test_system_prompt_has_rules_and_humanizer(self):
+        text = claude.system_prompt()
+        self.assertIn("Never invent employers", text)
+        self.assertIn(style.humanizer_text(), text)
+        self.assertIn("MIT", text)
 
 
 if __name__ == "__main__":
