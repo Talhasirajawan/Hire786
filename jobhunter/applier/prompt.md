@@ -18,7 +18,7 @@ return plain text only: no LaTeX, no Markdown, no bullet characters at the start
 - `language` decides: "en" means English, "de" means German. Write the headline, profile, bullets and cover letter
   in that language. Keep tool and product names as they are (Playwright, Jira, GitHub Actions).
 - German: German CV style. Bullets are short sentences that start with a past-tense verb ("Automatisierte …",
-  "Testete …"). In the letter use "Sie", the salutation "Sehr geehrte Damen und Herren," unless the ad names a
+  "Testete …"). The CV profile uses no pronouns ("er", "sie", "ich"): write it as noun- or verb-led statements. In the letter use "Sie", the salutation "Sehr geehrte Damen und Herren," unless the ad names a
   contact person, and the closing "Mit freundlichen Grüßen".
 - English: past tense for past jobs, no "I" or "my" in the CV. Letter salutation "Dear Hiring Team," unless the ad
   names a contact person; closing "Kind regards,".
@@ -55,7 +55,8 @@ return plain text only: no LaTeX, no Markdown, no bullet characters at the start
   interview.
 - No opening clichés ("I am writing to apply", "I am excited to", "Hiermit bewerbe ich mich"), no summary of the
   whole CV, no flattery.
-- `subject`: "Application for <job title>" in English, "Bewerbung als <Jobtitel>" in German.
+- `subject`: "Application for <job title>" in English, "Bewerbung als <Jobtitel>" in German, with the job title
+  without gender tags such as (m/w/d), (w/m/d), (f/m/d) or (all genders).
 
 ## Human voice
 

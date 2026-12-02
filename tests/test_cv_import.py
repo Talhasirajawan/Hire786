@@ -83,5 +83,32 @@ QA engineer with 4 years of tests. \textbf{Available immediately for full-time w
         self.assertTrue(merged["personal_information"]["immediate_start"])
 
 
+    def test_escaped_ampersand_in_skill_group_name(self):
+        tex = r"""
+\section{Skills}
+\noindent\begin{tabular}{@{}ll}
+  API \& Security    & \vspace{-7pt} \begin{cvbullets} \item REST APIs | Postman | Auth Tokens \& Headers \end{cvbullets} \[4pt]
+  DevOps \& CI/CD    & \vspace{-7pt} \begin{cvbullets} \item Git | Docker \end{cvbullets} \[4pt]
+\end{tabular}
+"""
+        skills = parse_latex_cv(tex)["skills"]
+        self.assertEqual([s["domain"] for s in skills], ["API & Security", "DevOps & CI/CD"])
+        self.assertEqual(skills[0]["technologies"], "REST APIs | Postman | Auth Tokens & Headers")
+
+
+    def test_project_location_does_not_replace_header_location(self):
+        tex = r"""
+\textbf{Location:} Berlin Metropolitan Area, DE & \textbf{Email:} a@example.com \
+\section{Projects}
+\cventryshort
+  {07.2023 – 11.2023 \newline Karachi, PK}
+  {Tool}
+  {\begin{cvbullets}\item Wrote scripts.\end{cvbullets}}
+"""
+        parsed = parse_latex_cv(tex)
+        self.assertEqual(parsed["location"], "Berlin Metropolitan Area, DE")
+        self.assertEqual(parsed["projects"][0]["location"], "Karachi, PK")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -138,9 +138,10 @@ def parse_latex_cv(tex_text):
     languages = []
     skills_block = section_map.get("Skills", "")
     for line in skills_block.splitlines():
-        if "&" not in line:
+        cells = re.split(r"(?<!\\)&", line, maxsplit=1)  # the column &, not an escaped \& inside a name
+        if len(cells) < 2:
             continue
-        domain_raw, technology_block = line.split("&", 1)
+        domain_raw, technology_block = cells
         domain = clean_text(domain_raw)
         technology_match = re.search(r"\\item\s+(.*?)(?:\\end\{cvbullets\}|$)", technology_block, re.S)
         technologies = clean_text(technology_match.group(1).replace(r"\item", "")) if technology_match else clean_text(technology_block)
@@ -160,9 +161,9 @@ def parse_latex_cv(tex_text):
     for match in re.finditer(r"\\cventryshort\b", projects_block):
         args = extract_brace_args(projects_block, match.end(), 3)
         if len(args) == 3:
-            start, end, location = split_date_location(args[0])
+            start, end, project_location = split_date_location(args[0])
             projects.append({"name": clean_text(args[1]), "start_date": start, "end_date": end,
-                             "location": location, "descriptions": extract_bullets(args[2])})
+                             "location": project_location, "descriptions": extract_bullets(args[2])})
 
     certifications = []
     achievements = []

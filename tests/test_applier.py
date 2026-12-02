@@ -487,6 +487,8 @@ class Claude(unittest.TestCase):
     def test_system_prompt_has_rules_and_humanizer(self):
         text = claude.system_prompt()
         self.assertIn("Never invent employers", text)
+        self.assertIn('no pronouns ("er", "sie", "ich")', text)
+        self.assertIn("without gender tags", text)
         self.assertIn(style.humanizer_text(), text)
         self.assertIn("MIT", text)
 
