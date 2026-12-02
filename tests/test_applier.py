@@ -12,7 +12,7 @@ from pathlib import Path
 
 import sys
 
-from jobhunter.applier import build, latex, profile, style
+from jobhunter.applier import bank, build, latex, profile, style
 
 TECTONIC = os.path.expandvars(r"%LOCALAPPDATA%\Programs\tectonic\tectonic.exe")
 TODAY = date(2026, 12, 2)
@@ -292,6 +292,33 @@ class Build(unittest.TestCase):
         with self.assertRaises(build.BuildError) as err:
             build.compile_tex("BROKEN", out, "letter", [sys.executable, str(script)])
         self.assertIn("Undefined control sequence", str(err.exception))
+
+
+
+class Bank(unittest.TestCase):
+    def test_load_missing_file_is_empty(self):
+        self.assertEqual(bank.load(Path(tempfile.mkdtemp()) / "none.json"), [])
+
+    def test_add_dedupes(self):
+        entries = bank.add([], entry_id="w0", base=0, lang="en", text="Wrote tests.", keywords={"playwright"})
+        entries = bank.add(entries, entry_id="w0", base=0, lang="en", text="Wrote tests.", keywords={"pytest"})
+        self.assertEqual(len(entries), 1)
+        entries = bank.add(entries, entry_id="w0", base=0, lang="de", text="Schrieb Tests.", keywords=set())
+        self.assertEqual(len(entries), 2)
+        path = Path(tempfile.mkdtemp()) / "sub" / "bank.json"
+        bank.save(path, entries)
+        self.assertEqual(bank.load(path), entries)
+
+    def test_keywords(self):
+        self.assertEqual(bank.keywords("We test the Playwright and Cypress suites with Python"),
+                         {"playwright", "cypress", "suites", "python"})
+
+    def test_select_ranks_by_overlap_and_limits(self):
+        entries = []
+        for i, kws in enumerate(({"java"}, {"playwright", "python"}, {"playwright"})):
+            entries = bank.add(entries, entry_id=f"w{i}", base=0, lang="en", text=f"line {i}", keywords=kws)
+        chosen = bank.select(entries, "Playwright and Python test automation", limit=2)
+        self.assertEqual([e["text"] for e in chosen], ["line 1", "line 2"])
 
 
 if __name__ == "__main__":
