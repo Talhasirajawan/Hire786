@@ -1,0 +1,220 @@
+"""One application from start to finish, plus the review steps that follow it.
+
+generate(): profile facts + job ad -> Claude -> truth check -> PDFs, in data/applications/<date>_<company>_<title>/
+(built in a temporary folder and moved into place only when everything succeeded). decide(): the user's verdict on
+one line (approve / edit / remove; approved and edited lines go into the bank). rebuild(): PDFs again from the
+stored content and decisions, without calling Claude."""
+import copy
+import json
+import re
+import shutil
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
+
+from . import bank, build, claude, profile, validate
+
+DEFAULTS = {
+    "engine": "claude", "model": "sonnet", "effort": "medium", "timeout_seconds": 300,
+    "latex_cmd": ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"],
+}
+_UNSAFE = re.compile(r'[/\\:*?"<>|\s]+')
+
+
+def settings(cfg):
+    return {**DEFAULTS, **((cfg or {}).get("applier") or {})}
+
+
+def _apps(data_dir):
+    return Path(data_dir) / "applications"
+
+
+def _bank_path(data_dir):
+    return Path(data_dir) / "applier" / "approved_lines.json"
+
+
+def _signature(data_dir):
+    path = Path(data_dir) / "applier" / "signature.png"
+    return path if path.is_file() else None
+
+
+def folder_name(job, today):
+    """YYYY-MM-DD_<company>_<title>, safe as a Windows folder name, at most 80 characters."""
+    raw = f"{today.isoformat()}_{job.get('company') or 'company'}_{job.get('title') or 'job'}"
+    return re.sub(r"_+", "_", _UNSAFE.sub("_", raw)).strip("_.")[:80].rstrip("_.")
+
+
+def index(data_dir):
+    path = _apps(data_dir) / "index.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def _save_index(data_dir, idx):
+    _apps(data_dir).mkdir(parents=True, exist_ok=True)
+    (_apps(data_dir) / "index.json").write_text(json.dumps(idx, indent=1), encoding="utf-8")
+
+
+def folder(job_id, data_dir):
+    name = index(data_dir).get(str(job_id))
+    path = _apps(data_dir) / name if name else None
+    return path if path and (path / "content.json").is_file() else None
+
+
+def load(job_id, data_dir):
+    """The stored application (content.json) for a job, or None."""
+    path = folder(job_id, data_dir)
+    return json.loads((path / "content.json").read_text(encoding="utf-8")) if path else None
+
+
+def _store(path, record):
+    (Path(path) / "content.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _printable(content):
+    """The content as it should be printed: removed and auto-dropped bullets left out."""
+    out = copy.deepcopy(content)
+    for key in ("work", "projects"):
+        for entry in out.get(key) or []:
+            entry["bullets"] = [b for b in entry.get("bullets") or [] if b.get("decision") not in ("remove", "dropped")]
+    return out
+
+
+def _build(record, facts, out_dir, cfg, compile, signature):
+    """Build both PDFs from the record's content; mark bullets the page limit dropped. Updates record in place."""
+    content = record["content"]
+    for key in ("work", "projects"):  # a rebuild may have room again for bullets dropped last time
+        for entry in content.get(key) or []:
+            for b in entry.get("bullets") or []:
+                if b.get("decision") == "dropped":
+                    b["decision"] = None
+    result = build.build_documents(facts, _printable(content), record["job"], record["lang"], out_dir,
+                                   build.latex_cmd({"applier": settings(cfg)}), date.today(), signature,
+                                   compile=compile)
+    dropped = list(result["dropped"])
+    for key in ("work", "projects"):
+        for entry in content.get(key) or []:
+            for b in entry.get("bullets") or []:
+                if b.get("decision") is None and b.get("text") in dropped:
+                    b["decision"] = "dropped"
+                    dropped.remove(b["text"])
+    (Path(out_dir) / "signature.png").unlink(missing_ok=True)
+    record.update(cv_pages=result["cv_pages"], letter_pages=result["letter_pages"], dropped=result["dropped"])
+    return {"cv_pages": result["cv_pages"], "letter_pages": result["letter_pages"], "dropped": result["dropped"]}
+
+
+def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_run=claude.run,
+             compile=build.compile_tex, today=None):
+    """Make the CV and cover letter for one job. Returns the application folder. Raises ClaudeError, BuildError,
+    ValidationError or ValueError with a message for the user; nothing is left behind on failure."""
+    today = today or date.today()
+    s = settings(cfg)
+    model = model or s["model"]
+    lang = lang or ("de" if (job.get("language") or "") == "de" else "en")
+    facts = profile.facts(profile.load(profile_dir))
+    if not facts["work"]:
+        raise ValueError("Your profile has no work history: import your CV under Settings › Application profile")
+    if not (job.get("description") or "").strip():
+        raise ValueError("The job has no description: paste it first")
+    build.latex_cmd({"applier": s})  # fail before using any of the Claude limit
+    entries = bank.load(_bank_path(data_dir))
+    apps = _apps(data_dir)
+    apps.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".building_", dir=apps))
+    try:
+        answer = claude_run(claude.request_text(facts, job, lang, bank.select(entries, job.get("description"))),
+                            model=model, effort=s["effort"], timeout=int(s["timeout_seconds"]),
+                            workdir=tmp / "claude")
+        shutil.rmtree(tmp / "claude", ignore_errors=True)
+        record = {
+            "job": {k: job.get(k) for k in ("id", "title", "company", "location", "url", "language")},
+            "model": model, "lang": lang, "created": datetime.now().isoformat(timespec="seconds"),
+            "usage": answer.get("usage") or {}, "cost_usd": answer.get("cost_usd") or 0.0,
+            "content": validate.check(answer["content"], facts, entries, lang),
+        }
+        _build(record, facts, tmp, cfg, compile, _signature(data_dir))
+        (tmp / "job_description.txt").write_text(job.get("description") or "", encoding="utf-8")
+        _store(tmp, record)
+        final = apps / folder_name(job, today)
+        n = 2
+        while final.exists():
+            final = apps / f"{folder_name(job, today)}_{n}"
+            n += 1
+        tmp.rename(final)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    idx = index(data_dir)
+    idx[str(job.get("id"))] = final.name
+    _save_index(data_dir, idx)
+    return final
+
+
+def rebuild(job_id, *, cfg, profile_dir, data_dir, compile=build.compile_tex):
+    """Build the PDFs again from the stored content and the user's decisions (no Claude call)."""
+    path = folder(job_id, data_dir)
+    if not path:
+        raise ValueError(f"No application for job {job_id}")
+    record = json.loads((path / "content.json").read_text(encoding="utf-8"))
+    result = _build(record, profile.facts(profile.load(profile_dir)), path, cfg, compile, _signature(data_dir))
+    _store(path, record)
+    return result
+
+
+def _find_bullet(content, key):
+    for k in ("work", "projects"):
+        for entry in content.get(k) or []:
+            for b in entry.get("bullets") or []:
+                if b.get("key") == key:
+                    return entry, b
+    return None, None
+
+
+def decide(job_id, key, action, text=None, *, data_dir):
+    """Record the user's decision on one line: a bullet key ("w0.2"), "profile" or "letter.<n>"."""
+    if action not in ("approve", "edit", "remove"):
+        raise ValueError(f"Unknown action: {action}")
+    if action == "edit" and not (text or "").strip():
+        raise ValueError("Edit needs the new text")
+    path = folder(job_id, data_dir)
+    if not path:
+        raise ValueError(f"No application for job {job_id}")
+    record = json.loads((path / "content.json").read_text(encoding="utf-8"))
+    content, text = record["content"], (text or "").strip()
+    if key == "profile":
+        if action == "remove":
+            raise ValueError("The profile paragraph cannot be removed; edit it instead")
+        if action == "edit":
+            content["profile"], content["profile_flags"] = text, []
+        content["profile_decision"] = action
+    elif key.startswith("letter."):
+        letter = content.get("cover_letter") or {}
+        paragraphs, flags = letter.get("paragraphs") or [], letter.get("paragraph_flags") or []
+        try:
+            i = int(key.split(".", 1)[1])
+            paragraphs[i]
+        except (ValueError, IndexError):
+            raise ValueError(f"Unknown line: {key}")
+        if action == "remove":
+            del paragraphs[i]
+            if i < len(flags):
+                del flags[i]
+        elif action == "edit":
+            paragraphs[i] = text
+            if i < len(flags):
+                flags[i] = []
+    else:
+        entry, bullet = _find_bullet(content, key)
+        if bullet is None:
+            raise ValueError(f"Unknown line: {key}")
+        if action == "edit":
+            bullet["text"], bullet["flags"] = text, []
+        bullet["decision"] = action
+        if action in ("approve", "edit"):
+            path_bank = _bank_path(data_dir)
+            description = (path / "job_description.txt").read_text(encoding="utf-8") \
+                if (path / "job_description.txt").is_file() else ""
+            bank.save(path_bank, bank.add(bank.load(path_bank), entry_id=entry["id"], base=bullet.get("base"),
+                                          lang=record.get("lang", "en"), text=bullet["text"],
+                                          keywords=bank.keywords(description)))
+    _store(path, record)
+    return {"key": key, "decision": action}

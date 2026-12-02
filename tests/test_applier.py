@@ -12,7 +12,7 @@ from pathlib import Path
 
 import sys
 
-from jobhunter.applier import bank, build, claude, latex, profile, style, validate
+from jobhunter.applier import bank, build, claude, latex, profile, run, style, validate
 
 TECTONIC = os.path.expandvars(r"%LOCALAPPDATA%\Programs\tectonic\tectonic.exe")
 TODAY = date(2026, 12, 2)
@@ -488,6 +488,94 @@ class Claude(unittest.TestCase):
         self.assertIn("Never invent employers", text)
         self.assertIn(style.humanizer_text(), text)
         self.assertIn("MIT", text)
+
+
+
+JOB = {"id": 7, "title": "QA Automation Engineer", "company": "Zeta & Co", "location": "Berlin", "language": "en",
+       "description": "We need Playwright and Python test automation.", "url": "https://example.com/job/7"}
+
+
+class FakeClaude:
+    def __init__(self, content=None, error=None):
+        self.content, self.error, self.requests = content, error, []
+
+    def __call__(self, stdin, **kw):
+        self.requests.append(json.loads(stdin))
+        if self.error:
+            raise self.error
+        return {"content": self.content or claude_content(), "usage": {"output_tokens": 900}, "cost_usd": 0.05}
+
+
+class Orchestrator(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(tempfile.mkdtemp())
+        self.profiles = profile_dir()
+        self.cfg = {"applier": {"latex_cmd": [sys.executable]}}
+
+    def generate(self, job=JOB, fake=None, compile=None, **kw):
+        return run.generate(job, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data,
+                            claude_run=fake or FakeClaude(), compile=compile or FakeCompile([2]), today=TODAY, **kw)
+
+    def test_generate_writes_folder_and_index(self):
+        folder = self.generate()
+        self.assertTrue(folder.name.startswith("2026-12-02_Zeta"))
+        self.assertEqual(run.index(self.data), {"7": folder.name})
+        saved = run.load(7, self.data)
+        self.assertEqual(saved["model"], "sonnet")
+        self.assertEqual(saved["content"]["work"][0]["bullets"][2]["status"], "new")
+        self.assertEqual((folder / "job_description.txt").read_text(encoding="utf-8"), JOB["description"])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["content.json", "job_description.txt"])
+
+    def test_failed_claude_leaves_no_folder(self):
+        with self.assertRaises(claude.ClaudeError):
+            self.generate(fake=FakeClaude(error=claude.ClaudeError("Claude failed: usage limit reached")))
+        apps = self.data / "applications"
+        self.assertEqual([p for p in apps.iterdir() if p.is_dir()] if apps.exists() else [], [])
+        self.assertIsNone(run.load(7, self.data))
+
+    def test_folder_name_sanitized(self):
+        name = run.folder_name({"company": 'A/B: "C"', "title": "QA <Lead> | x?*"}, TODAY)
+        self.assertTrue(name.startswith("2026-12-02_"))
+        self.assertFalse(set('/\:*?"<>| ') & set(name))
+        self.assertLessEqual(len(run.folder_name({"company": "x" * 200, "title": "y"}, TODAY)), 80)
+
+    def test_language_from_job(self):
+        fake = FakeClaude()
+        self.generate(job={**JOB, "language": "de"}, fake=fake)
+        self.generate(job={**JOB, "language": "de"}, fake=fake, lang="en")
+        self.assertEqual([r["language"] for r in fake.requests], ["de", "en"])
+
+    def test_decide_approve_adds_to_bank_and_rebuild_uses_decisions(self):
+        self.generate()
+        run.decide(7, "w0.2", "approve", data_dir=self.data)
+        run.decide(7, "w0.1", "remove", data_dir=self.data)
+        run.decide(7, "w0.0", "edit", "Edited first line.", data_dir=self.data)
+        run.decide(7, "letter.1", "edit", "New closing paragraph.", data_dir=self.data)
+        texts = [e["text"] for e in bank.load(self.data / "applier" / "approved_lines.json")]
+        self.assertEqual(texts, ["Mentored two juniors on API testing.", "Edited first line."])
+        fake = FakeCompile([2])
+        result = run.rebuild(7, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data, compile=fake)
+        self.assertEqual(result["cv_pages"], 2)
+        tex = fake.cv_texts[-1]
+        self.assertIn("Edited first line.", tex)
+        self.assertNotIn("Set up CI runs in GitHub Actions for every pull request.", tex)
+        self.assertEqual(run.load(7, self.data)["content"]["cover_letter"]["paragraphs"][1], "New closing paragraph.")
+        with self.assertRaises(ValueError):
+            run.decide(7, "w9.9", "approve", data_dir=self.data)
+
+    def test_cli_apply_reports_failure(self):
+        import io
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+
+        import main
+        cfg = {"db_path": str(self.data / "jobs.db"), "applier": self.cfg["applier"]}
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as code:
+            main.cmd_apply(SimpleNamespace(job_id=999, model=None, lang=None, description_file=None,
+                                           profile_dir=str(self.profiles)), cfg)
+        self.assertEqual(code.exception.code, 1)
+        self.assertIn("application failed: job 999 not found", out.getvalue())
 
 
 if __name__ == "__main__":

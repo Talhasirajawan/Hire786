@@ -244,6 +244,15 @@ dashboard:
 sync:
   url: https://raw.githubusercontent.com/Talhasirajawan/hire786/data/jobs.db.gz
 
+# Generate application: tailored CV + cover letter via Claude Code (`claude -p`) on this computer's own Claude
+# login (Pro/Max). Your profile: Settings › Application profile. Output: data/applications/ (git-ignored).
+applier:
+  engine: claude          # claude | workyai (the old exe, kept until the Claude path is proven)
+  model: sonnet           # sonnet | opus (the dashboard can pick per job)
+  effort: medium
+  timeout_seconds: 300
+  latex_cmd: ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"]
+
 notion:
   enabled: false
   min_score: 40

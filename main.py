@@ -106,6 +106,61 @@ def cmd_snapshot(a, cfg):
     print(f"snapshot written to {a.out}")
 
 
+PROJECT = Path(__file__).resolve().parent
+PROFILE_DIR = PROJECT / "AI Agent Frontend"  # the three application profile JSONs (git-ignored)
+
+
+def _applier_paths(a, cfg):
+    return Path(getattr(a, "profile_dir", None) or PROFILE_DIR), Path(cfg["db_path"]).resolve().parent
+
+
+def _apply_fail(message):
+    print(f"application failed: {message}")
+    sys.exit(1)
+
+
+def cmd_apply(a, cfg):
+    """Tailored CV + cover letter for one job via Claude Code (`claude -p`) on this computer's Claude login."""
+    from jobhunter.applier import run
+    profile_dir, data_dir = _applier_paths(a, cfg)
+    row = DB(cfg["db_path"]).con.execute(
+        "SELECT id, title, company, location, description, language, url, apply_url FROM jobs WHERE id=?",
+        (a.job_id,)).fetchone()
+    if not row:
+        _apply_fail(f"job {a.job_id} not found")
+    job = dict(row)
+    job["url"] = job.pop("apply_url") or job["url"]
+    if a.description_file:
+        job["description"] = Path(a.description_file).read_text(encoding="utf-8")
+    try:
+        folder = run.generate(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model, lang=a.lang)
+    except Exception as e:  # every failure becomes one line the dashboard can show
+        _apply_fail(str(e) or type(e).__name__)
+    print(f"application: {folder}")
+
+
+def cmd_apply_review(a, cfg):
+    """Approve, edit or remove one line of a generated application (then run apply-rebuild)."""
+    from jobhunter.applier import run
+    try:
+        run.decide(a.job_id, a.key, a.action, a.text, data_dir=_applier_paths(a, cfg)[1])
+    except ValueError as e:
+        _apply_fail(str(e))
+    print(f"{a.key}: {a.action}")
+
+
+def cmd_apply_rebuild(a, cfg):
+    """Build the PDFs again from the reviewed lines, without calling Claude."""
+    from jobhunter.applier import run
+    profile_dir, data_dir = _applier_paths(a, cfg)
+    try:
+        r = run.rebuild(a.job_id, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir)
+    except Exception as e:
+        _apply_fail(str(e) or type(e).__name__)
+    print(f"rebuilt: CV {r['cv_pages']} page(s), cover letter {r['letter_pages']} page(s)"
+          + (f", dropped {len(r['dropped'])} line(s) to fit" if r["dropped"] else ""))
+
+
 def cmd_serve(a, cfg):
     from jobhunter.web import serve
     proc = agent.start()
@@ -158,6 +213,20 @@ def parse_args():
     y = sub.add_parser("sync", help="merge the jobs the cloud run fetched into the local database")
     y.add_argument("--source", help="URL or path of jobs.db.gz (default: sync.url in config.yaml)")
     sub.add_parser("snapshot", help="write a gzip copy of the database (used by the cloud run)").add_argument("out")
+    ap = sub.add_parser("apply", help="tailored CV + cover letter for one job via Claude Code (your own login)")
+    ap.add_argument("job_id", type=int)
+    ap.add_argument("--model", choices=["sonnet", "opus"], help="default: applier.model in config.yaml")
+    ap.add_argument("--lang", choices=["en", "de"], help="default: the job ad's language")
+    ap.add_argument("--description-file", help="use this job description instead of the stored one")
+    ap.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
+    ar = sub.add_parser("apply-review", help="approve, edit or remove one line of a generated application")
+    ar.add_argument("job_id", type=int)
+    ar.add_argument("key", help='line key from content.json, e.g. w0.2, profile, letter.1')
+    ar.add_argument("action", choices=["approve", "edit", "remove"])
+    ar.add_argument("text", nargs="?", help="new text for edit")
+    ab = sub.add_parser("apply-rebuild", help="rebuild the PDFs of a generated application after review")
+    ab.add_argument("job_id", type=int)
+    ab.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
     return p.parse_args()
 
 
@@ -180,7 +249,8 @@ def main():
 
 COMMANDS = {"run": cmd_run, "inspect": cmd_inspect, "check-slugs": cmd_check_slugs, "top": cmd_top,
             "export": cmd_export, "status": cmd_status, "rescore": cmd_rescore, "backfill": cmd_backfill,
-            "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot}
+            "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot,
+            "apply": cmd_apply, "apply-review": cmd_apply_review, "apply-rebuild": cmd_apply_rebuild}
 
 
 if __name__ == "__main__":
