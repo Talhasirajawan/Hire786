@@ -82,8 +82,10 @@ profile editor:
 - `experience_data.projects[]`: add optional `start_date`, `end_date`, `location` (the importer drops them today).
 - `profile_data.achievements[]` (`date`, `text`), separate from `certifications[]`. The importer currently files
   everything under "Certifications & Achievements" as a certificate.
-- `personal_information.work_permit`: one line written by the user, printed in the CV header (non-EU applicants
-  should state it). Empty means not printed.
+- `personal_information.work_permit` and `work_permit_de`: one line each, written by the user, printed in the CV
+  header and the cover letter's closing paragraph (non-EU applicants should state it). Format:
+  "Work permit: <title> – no sponsorship required" / "Arbeitserlaubnis: <Titel> – kein Sponsoring erforderlich".
+  Empty means not printed. Never written or reworded by Claude.
 
 Job titles, employers, dates, education and certificates are printed **from the profile only**, never from Claude's
 output. In the German version, job titles stay as written in the profile (they must match contracts and
@@ -133,9 +135,21 @@ work permit line, immediate-start flag; the job's title, company, location, desc
 detected language; up to 30 approved lines from the bank that share keywords with the ad. Never: password, date of
 birth, age, gender, race, veteran or disability status, street, house number, salary.
 
-Writing rules in the prompt: CV written without "I", German CV conventions when the ad is German, plain verbs, no
-stock phrases ("spearheaded", "leveraged", "passionate", "dynamic"), no invented facts, numbers only as they appear in
-the profile, keywords from the ad used only where the profile supports them.
+Writing rules in the prompt: CV written without "I", German CV conventions when the ad is German, no invented
+facts, numbers only as they appear in the profile, keywords from the ad used only where the profile supports them.
+
+**Human voice ("humanizer")**, part of the same call, not a second one (a second rewrite pass would use more of the
+limit and could change facts after validation):
+- Concrete over grand: say what was tested, with which tool, and what came of it.
+- Plain verbs (built, wrote, tested, found, cut, set up); vary how bullets start; mix bullet lengths.
+- Banned words and patterns, kept as one list in `jobhunter/applier/style.py` (shared with the lint in 6). English:
+  spearheaded, leveraged, delve, seamless(ly), robust, cutting-edge, passionate, dynamic, synergy, fast-paced,
+  "proven track record", "results-driven", "not only … but also", rule-of-three adjective lists, more than one dash
+  aside per paragraph. German: nahtlos, versiert, fundiert, ausgeprägt, lösungsorientiert, zielorientiert,
+  "hohe Systemqualitätsstandards", stacked noun chains (three or more nouns joined), more than one of these per
+  paragraph: strukturiert, nachhaltig, umfassend.
+- Cover letter: short paragraphs, one specific reason for this company taken from the ad, no clichés in the opening
+  ("I am writing to apply", "Hiermit bewerbe ich mich"), no summary of the whole CV.
 
 Output schema (JSON):
 
@@ -177,6 +191,9 @@ Python classifies every line in Claude's output before anything is built:
   to your profile if true").
 - **profile paragraph and cover letter**: written fresh for each job, so always shown for review as whole
   paragraphs (editable), with the number check applied.
+- **style lint** (no Claude call): every line and paragraph is checked against the banned list in `style.py`, plus
+  repeated bullet openings and identical bullet shapes. Hits are marked in the review list ("sounds generated:
+  'seamless'") for the user to edit; they do not block the build.
 - Unknown work or project ids, or a schema violation, fail the run with the reason shown.
 
 Bank entries store: work or project id, base bullet index, language, text, keywords of the job it was approved for,
@@ -235,4 +252,4 @@ Manual: one English and one German job end to end; `/usage` before and after to 
 
 ## Open for the user
 
-- The work permit line text.
+- The residence title for the work permit line (the user's actual permit, in English and German).
