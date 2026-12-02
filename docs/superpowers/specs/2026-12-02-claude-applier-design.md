@@ -139,13 +139,14 @@ Writing rules in the prompt: CV written without "I", German CV conventions when 
 facts, numbers only as they appear in the profile, keywords from the ad used only where the profile supports them.
 
 **Human voice ("humanizer")**, part of the same call, not a second one (a second rewrite pass would use more of the
-limit and could change facts after validation). The English rules come from the MIT-licensed
-[humanizer](https://github.com/blader/humanizer) skill (26 patterns based on Wikipedia's "Signs of AI writing"),
-copied into the applier prompt and `style.py` with its license notice: installing it as a Claude Code skill would
-not help, because the isolated `claude -p` call loads no skills. The patterns that apply to CVs and cover letters:
-staging instead of stating, rhythm by rule (triads, repeated openings, dashes, stacked qualifiers), inflation and
-borrowed authority (AI vocabulary, inflated significance, sales language, "-ing" filler), and wrong reader. The
-skill covers English only; the German rules below are ours. Plus:
+limit and could change facts after validation). The MIT-licensed
+[humanizer](https://github.com/blader/humanizer) skill (26 patterns based on Wikipedia's "Signs of AI writing") is
+included **verbatim** in every run's prompt: its `SKILL.md` is stored at a pinned commit in
+`jobhunter/applier/vendor/humanizer/` with its license file. A skill is a file of instructions, so this gives Claude
+exactly what `/humanizer` would, applied every time (the isolated `claude -p` call loads no installed skills). Its
+banned vocabulary also feeds the style lint in `style.py`. The skill is written for English; for German documents
+its language-neutral patterns still apply (triads, dashes, inflated significance, sales language), and the German
+word list below is ours. CV-specific additions:
 - Concrete over grand: say what was tested, with which tool, and what came of it.
 - Plain verbs (built, wrote, tested, found, cut, set up); vary how bullets start; mix bullet lengths.
 - Banned words and patterns, kept as one list in `jobhunter/applier/style.py` (shared with the lint in 6). English:
