@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +18,9 @@ import yaml
 from jobhunter import pipeline, scoring
 from jobhunter.core import Job
 from jobhunter.db import DB
+from jobhunter.applier import run as applier_run
 from jobhunter.web import make_server
+from tests.test_applier import EXPERIENCE, FAKE_COMPILER, PERSONAL, PROFILE_DATA, FakeClaude
 
 
 def fake(jobs):
@@ -36,6 +39,7 @@ class DashboardTest(unittest.TestCase):
         cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
         cfg["db_path"] = os.path.join(self.dir, "t.db")
         cfg["digest"]["write_file"] = False
+        cfg["applier"]["engine"] = "workyai"  # the WorkyAI tests below; Claude tests switch it with use_claude()
         for v in cfg["sources"].values():
             v["enabled"] = False
         cfg["sources"]["arbeitnow"]["enabled"] = True
@@ -225,6 +229,95 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(result["agent_ready"])
         self.assertEqual(self.agent_restart_calls, 1)
         self.assertFalse(self.get(f"/api/job/generate/status?id={jid}")["running"])
+
+    # ------------------------------------------------------------------ Claude applier
+    def use_claude(self, main_py=None):
+        """Switch the config to the Claude engine with a fake LaTeX compiler, real-looking profiles, and
+        optionally a fake main.py next to the config (the dashboard runs `main.py apply`)."""
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        compiler = os.path.join(self.dir, "fakelatex.py")
+        with open(compiler, "w", encoding="utf-8") as f:
+            f.write(FAKE_COMPILER)
+        cfg["applier"].update(engine="claude", latex_cmd=[sys.executable, compiler])
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+        for name, data in (("personal_information", PERSONAL), ("profile_data", PROFILE_DATA),
+                           ("experience_data", EXPERIENCE)):
+            with open(os.path.join(self.application_profile_dir, name + ".json"), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        if main_py:
+            with open(os.path.join(self.dir, "main.py"), "w", encoding="utf-8") as f:
+                f.write(main_py)
+        return cfg
+
+    def wait_generate(self, jid):
+        for _ in range(200):
+            status = self.get(f"/api/job/generate/status?id={jid}")
+            if not status["running"]:
+                return status
+            time.sleep(0.05)
+        self.fail("generate did not finish")
+
+    def test_claude_engine_spawns_apply_command(self):
+        self.use_claude("import sys\nprint(' '.join(sys.argv[1:]))\nprint('application: done')\n")
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "Pasted ad", "model": "opus",
+                                                        "lang": "de"})["started"])
+        self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
+        log = open(os.path.join(self.dir, "data", f"ai_application_{jid}.log"), encoding="utf-8").read()
+        self.assertIn(f"apply {jid} --model opus --profile-dir", log)
+        self.assertIn("--lang de", log)
+        desc_file = log.split("--description-file ")[1].splitlines()[0].strip()
+        self.assertEqual(open(desc_file, encoding="utf-8").read(), "Pasted ad")
+
+    def test_second_claude_run_refused(self):
+        self.use_claude("import time\ntime.sleep(30)\n")
+        jobs = self.get("/api/jobs?min_score=0")["jobs"]
+        self.assertTrue(self.post("/api/job/generate", {"id": jobs[0]["id"], "description": "A"})["started"])
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post("/api/job/generate", {"id": jobs[1]["id"], "description": "B"})
+        self.assertEqual(err.exception.code, 409)
+        result = self.post("/api/job/generate/cancel", {"id": jobs[0]["id"]})
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(self.agent_restart_calls, 0)
+        self.assertFalse(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
+
+    def make_application(self, jid):
+        cfg = self.use_claude()
+        data_dir = os.path.dirname(cfg["db_path"])
+        job = {"id": jid, "title": "QA Engineer", "company": "Zeta", "location": "Berlin", "language": "en",
+               "description": "Playwright and Python."}
+        applier_run.generate(job, cfg=cfg, profile_dir=self.application_profile_dir, data_dir=data_dir,
+                             claude_run=FakeClaude())
+
+    def test_application_review_endpoints(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.get(f"/api/application?id={jid}")
+        self.assertEqual(err.exception.code, 404)
+        self.make_application(jid)
+        app = self.get(f"/api/application?id={jid}")
+        self.assertEqual(app["content"]["work"][0]["bullets"][2]["status"], "new")
+        self.assertEqual(app["files"]["cv"], f"/api/application/file?id={jid}&name=cv")
+        self.assertEqual(self.post("/api/application/decide", {"id": jid, "key": "w0.1", "action": "remove"}),
+                         {"key": "w0.1", "decision": "remove"})
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post("/api/application/decide", {"id": jid, "key": "w9.9", "action": "approve"})
+        self.assertEqual(err.exception.code, 400)
+        self.assertEqual(self.post("/api/application/rebuild", {"id": jid})["cv_pages"], 2)
+        self.assertEqual(self.get(f"/api/application?id={jid}")["content"]["work"][0]["bullets"][1]["decision"],
+                         "remove")
+        pdf = self.raw(f"/api/application/file?id={jid}&name=cv")
+        self.assertEqual(pdf.headers["Content-Type"].split(";")[0], "application/pdf")
+        self.assertTrue(pdf.read().startswith(b"%PDF"))
+
+    def test_application_file_rejects_other_names(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.make_application(jid)
+        for name in ("content", "../config", "cv.pdf", ""):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.raw(f"/api/application/file?id={jid}&name={name}")
+            self.assertEqual(err.exception.code, 404)
 
     def test_run_button_fetches_and_records_history(self):
         self.assertTrue(self.post("/api/run", {"sources": ["arbeitnow"], "force": True})["started"])

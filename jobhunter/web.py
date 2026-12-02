@@ -28,6 +28,9 @@ from .core import Http, Job
 from .db import DB
 from .pipeline import SIZES
 from .sources import SOURCES, ats
+from .agent import stop_process_tree
+from .applier import build as applier_build
+from .applier import run as applier
 
 log = logging.getLogger("jobhunter")
 STATUSES = ["new", "interested", "applied", "interview", "rejected", "offer"]
@@ -563,6 +566,41 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         def _db(self, c=None):
             return DB((c or store.load())["db_path"])
 
+        # ---------------------------------------------------------------- Claude applier
+        def _start_claude_application(self, c, job_id, description, body):
+            """Run `main.py apply` in the background (same status/cancel/log handling as the WorkyAI path)."""
+            if not self._db(c).con.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
+                return self._json({"error": "job not found"}, 404)
+            project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
+            data_dir = Path(c["db_path"]).resolve().parent
+            desc_path = data_dir / "applier" / f"description_{job_id}.txt"
+            desc_path.parent.mkdir(parents=True, exist_ok=True)
+            desc_path.write_text(description, encoding="utf-8")
+            settings = applier.settings(c)
+            model = body.get("model") if body.get("model") in ("sonnet", "opus") else settings["model"]
+            args = [sys.executable, "-u", str(project_root / "main.py"),
+                    "--config", str(Path(cfg_path).resolve()) if cfg_path else "config.yaml",
+                    "apply", str(job_id), "--model", model, "--profile-dir", str(profile_dir)]
+            if body.get("lang") in ("en", "de"):
+                args += ["--lang", body["lang"]]
+            args += ["--description-file", str(desc_path)]
+            log_path = project_root / "data" / f"ai_application_{job_id}.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            kwargs = {"stderr": subprocess.STDOUT}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            with ai_requests_lock:
+                if any(getattr(p, "engine", "") == "claude" and p.poll() is None for p in ai_requests.values()):
+                    return self._json({"error": "Another application is being generated"}, 409)
+                with open(log_path, "w", encoding="utf-8") as out:
+                    process = subprocess.Popen(args, cwd=str(project_root), stdout=out, **kwargs)
+                process.log_path, process.engine = log_path, "claude"
+                ai_requests[job_id] = process
+            return self._json({"started": True, "job_id": job_id, "engine": "claude"})
+
+        def _application_data_dir(self, c):
+            return Path(c["db_path"]).resolve().parent
+
         def do_GET(self):
             if not self._host_ok():
                 return self._send(403, '{"error":"forbidden host"}')
@@ -598,6 +636,26 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 if u.path == "/api/job":
                     d = job_detail(self._db(c), c, int(qs.get("id", 0)))
                     return self._json(d or {"error": "not found"}, 200 if d else 404)
+                if u.path == "/api/application":
+                    job_id = int(qs.get("id", 0) or 0)
+                    record = applier.load(job_id, self._application_data_dir(c))
+                    if record is None:
+                        return self._json({"error": "no application for this job"}, 404)
+                    folder = applier.folder(job_id, self._application_data_dir(c))
+                    record["files"] = {key: f"/api/application/file?id={job_id}&name={key}"
+                                       for key, name in (("cv", "cv.pdf"), ("letter", "cover_letter.pdf"))
+                                       if (folder / name).is_file()}
+                    record["folder"] = str(folder)
+                    return self._json(record)
+                if u.path == "/api/application/file":
+                    name = {"cv": "cv.pdf", "letter": "cover_letter.pdf"}.get(qs.get("name", ""))
+                    folder = applier.folder(int(qs.get("id", 0) or 0), self._application_data_dir(c))
+                    path = (folder / name) if folder and name else None
+                    apps = (self._application_data_dir(c) / "applications").resolve()
+                    if not path or not path.is_file() or apps not in path.resolve().parents:
+                        return self._json({"error": "not found"}, 404)
+                    return self._send(200, path.read_bytes(), "application/pdf",
+                                      {"Content-Disposition": f'inline; filename="{name}"'})
                 if u.path == "/api/job/generate/status":
                     job_id = int(qs.get("id", 0))
                     with ai_requests_lock:
@@ -706,6 +764,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                         return self._json({"error": "description is required"}, 400)
                     if len(description) > 12000:
                         return self._json({"error": "description is too long"}, 400)
+                    if applier.settings(c)["engine"] == "claude":
+                        return self._start_claude_application(c, job_id, description, body)
                     db = self._db(c)
                     row = db.con.execute(
                         "SELECT apply_url, url FROM jobs WHERE id=?",
@@ -751,6 +811,19 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                         process.log_path = log_path
                         ai_requests[job_id] = process
                     return self._json({"started": True, "job_id": job_id, "url": url})
+                if path == "/api/application/decide":
+                    try:
+                        return self._json(applier.decide(int(body.get("id", 0)), str(body.get("key", "")),
+                                                         str(body.get("action", "")), body.get("text"),
+                                                         data_dir=self._application_data_dir(c)))
+                    except ValueError as e:
+                        return self._json({"error": str(e)}, 400)
+                if path == "/api/application/rebuild":
+                    try:
+                        return self._json(applier.rebuild(int(body.get("id", 0)), cfg=c, profile_dir=profile_dir,
+                                                          data_dir=self._application_data_dir(c)))
+                    except (ValueError, applier_build.BuildError) as e:
+                        return self._json({"error": str(e)}, 400)
                 if path == "/api/job/generate/cancel":
                     job_id = int(body.get("id", 0))
                     if job_id <= 0:
@@ -763,6 +836,17 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                             "running": False,
                             "agent_ready": bool(agent_restart),
                         })
+                    if getattr(process, "engine", "") == "claude":  # main.py apply and its claude child
+                        try:
+                            if os.name == "nt":
+                                stop_process_tree(process.pid)
+                            else:
+                                process.terminate()
+                            process.wait(timeout=5)
+                        except (RuntimeError, subprocess.TimeoutExpired):
+                            process.kill()
+                            process.wait(timeout=5)
+                        return self._json({"cancelled": True, "running": False, "agent_ready": False})
                     process.terminate()
                     try:
                         process.wait(timeout=5)

@@ -223,7 +223,8 @@ if "BROKEN" in text:
     pathlib.Path(name + ".log").write_text("! Undefined control sequence.\nl.5 \BROKEN", encoding="utf-8")
     sys.exit(1)
 pathlib.Path(name + ".pdf").write_bytes(b"%PDF-1.5 fake")
-pathlib.Path(name + ".log").write_text("Output written on %s.xdv (2 pages, 100 bytes)." % name, encoding="utf-8")
+pages = 1 if name.startswith("cover") else 2
+pathlib.Path(name + ".log").write_text("Output written on %s.xdv (%d pages, 100 bytes)." % (name, pages), encoding="utf-8")
 """
 
 
