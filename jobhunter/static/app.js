@@ -1338,6 +1338,10 @@ function startAiAppPolling(j){
           latest.phase = "finished";
           latest.message = "Résumé and cover letter ready";
           toast("Application ready: résumé and cover letter saved");
+          // show the review (Claude applier) in the opened card
+          openCards.add(j.id);
+          const shown = document.querySelector(`.job-card[data-job-card-id="${j.id}"]`);
+          if(shown) shown.replaceWith(createJobCard(j));
         } else {
           // the last line the script printed usually says why (agent not reachable, API error ...)
           const lines = String(status.output || "").split("\n").filter(Boolean);
@@ -1485,7 +1489,10 @@ function createJobCard(j){
         const result = await api("/api/job/generate/cancel", {id: j.id});
         cur.finishedAt = Date.now();
         cur.phase = "stopped";
-        if(result.agent_ready){
+        if(result.engine === "claude"){
+          cur.message = result.cancelled ? "Stopped" : "Nothing was running";
+          toast(result.cancelled ? "Generation stopped" : "Nothing was running");
+        } else if(result.agent_ready){
           cur.message = result.cancelled ? "Stopped · agent ready" : "Nothing was running · agent ready";
           toast(result.cancelled ? "Generation stopped; agent ready" : "Nothing was running; agent ready");
         } else {
@@ -1530,7 +1537,7 @@ function createJobCard(j){
         }
         await api("/api/job/description", {id: j.id, description});
       }
-      await api("/api/job/generate", {id: j.id, description});
+      await api("/api/job/generate", {id: j.id, description, model: modelSel.value, lang: langSel.value});
       st.phase = "running";
       st.startedAt = Date.now();
       st.message = "Generating tailored résumé and cover letter…";
@@ -1546,6 +1553,19 @@ function createJobCard(j){
       toast(e.message, true);
     }
   };
+  // Claude applier choices (the WorkyAI engine ignores them)
+  const modelSel = el("select", "ai-app-model");
+  modelSel.title = "Claude model: Sonnet uses less of your plan's limit, Opus writes best";
+  for(const [v, t] of [["sonnet", "Sonnet"], ["opus", "Opus"]]){
+    const o = el("option", "", t); o.value = v; modelSel.appendChild(o);
+  }
+  const langSel = el("select", "ai-app-lang");
+  langSel.title = "Language of the CV and cover letter (Auto = the job ad's language)";
+  for(const [v, t] of [["", "Auto language"], ["en", "English"], ["de", "German"]]){
+    const o = el("option", "", t); o.value = v; langSel.appendChild(o);
+  }
+  actLeft.appendChild(modelSel);
+  actLeft.appendChild(langSel);
   actLeft.appendChild(generateBtn);
 
   // Status buttons: only the next steps from the current status (bulk bar and Reset cover the rest)
@@ -1587,10 +1607,158 @@ function createJobCard(j){
   return card;
 }
 
+/* ================================================================ APPLICATION REVIEW (Claude applier) */
+const REVIEW_STATUS = {edited: "Edited", new: "New line", translated: "Translated", unchanged: "From your profile"};
+
+// Load the generated application of a job (if any) into `slot`.
+async function loadApplicationReview(slot, jobId){
+  let app;
+  try {
+    app = await api("/api/application?id=" + jobId);
+  } catch(e){
+    slot.innerHTML = "";  // no application for this job yet
+    return;
+  }
+  renderApplicationReview(slot, jobId, app);
+}
+
+async function reviewDecide(slot, jobId, key, action, text){
+  try {
+    await api("/api/application/decide", {id: jobId, key, action, text});
+  } catch(e){
+    toast(e.message, true);
+  }
+  loadApplicationReview(slot, jobId);
+}
+
+// One reviewable line: what it was, what it is now, flags, and Approve / Edit / Remove.
+function reviewLine(slot, jobId, item){
+  const row = el("div", "review-line" + (item.decision ? " decided" : ""));
+  const head = el("div", "review-line-head");
+  head.appendChild(el("span", "review-chip " + (item.status || "text"), item.label));
+  if(item.decision) head.appendChild(el("span", "review-decision", item.decision === "dropped"
+    ? "left out to fit 2 pages" : item.decision === "remove" ? "removed" : item.decision + "d"));
+  row.appendChild(head);
+  if(item.original && item.original !== item.text){
+    row.appendChild(el("div", "review-was", "was: " + item.original));
+  }
+  const now = el("div", "review-now", item.text);
+  row.appendChild(now);
+  for(const f of item.flags || []) row.appendChild(el("div", "review-flag", "⚠ " + f));
+
+  const actions = el("div", "review-actions");
+  const approve = el("button", "btn sm ghost", "Approve");
+  approve.onclick = () => reviewDecide(slot, jobId, item.key, "approve");
+  const edit = el("button", "btn sm ghost", "Edit");
+  edit.onclick = () => {
+    const box = document.createElement("textarea");
+    box.className = "review-edit";
+    box.value = item.text;
+    now.replaceWith(box);
+    actions.innerHTML = "";
+    const save = el("button", "btn sm", "Save");
+    save.onclick = () => reviewDecide(slot, jobId, item.key, "edit", box.value);
+    const cancel = el("button", "btn sm ghost", "Cancel");
+    cancel.onclick = () => loadApplicationReview(slot, jobId);
+    actions.append(save, cancel);
+    box.focus();
+  };
+  actions.append(approve, edit);
+  if(item.removable){
+    const remove = el("button", "btn sm ghost", "Remove");
+    remove.onclick = () => reviewDecide(slot, jobId, item.key, "remove");
+    actions.appendChild(remove);
+  }
+  row.appendChild(actions);
+  return row;
+}
+
+function renderApplicationReview(slot, jobId, app){
+  slot.innerHTML = "";
+  const c = app.content || {};
+  const labels = app.labels || {};
+  const box = el("section", "review-box");
+  const head = el("div", "review-head");
+  head.appendChild(el("h4", "", "Application"));
+  head.appendChild(el("span", "review-meta", [
+    app.model === "opus" ? "Opus" : "Sonnet", (app.lang || "en").toUpperCase(),
+    `CV ${app.cv_pages} page${app.cv_pages === 1 ? "" : "s"}`, `cover letter ${app.letter_pages} page`,
+    app.usage && app.usage.output_tokens ? `${app.usage.output_tokens} output tokens` : "",
+  ].filter(Boolean).join(" · ")));
+  const links = el("div", "review-links");
+  for(const [key, label] of [["cv", "Open CV"], ["letter", "Open cover letter"]]){
+    if(!(app.files || {})[key]) continue;
+    const a = el("a", "btn sm", label);
+    a.href = app.files[key] + "&t=" + Date.now();  // a rebuilt PDF is never served from the browser cache
+    a.target = "_blank";
+    a.rel = "noopener";
+    links.appendChild(a);
+  }
+  const rebuild = el("button", "btn sm ghost", "Rebuild PDFs");
+  rebuild.title = "Build the PDFs again with your decisions (no Claude call)";
+  rebuild.onclick = async () => {
+    rebuild.disabled = true;
+    rebuild.textContent = "Rebuilding…";
+    try {
+      const r = await api("/api/application/rebuild", {id: jobId});
+      toast(`PDFs rebuilt: CV ${r.cv_pages} page(s), cover letter ${r.letter_pages} page`);
+    } catch(e){
+      toast(e.message, true);
+    }
+    loadApplicationReview(slot, jobId);
+  };
+  links.appendChild(rebuild);
+  head.appendChild(links);
+  box.appendChild(head);
+  box.appendChild(el("p", "review-hint", "Check every line below, then Rebuild PDFs. Unreviewed lines stay in the " +
+    "PDFs. You submit the application yourself."));
+  if(app.folder) box.appendChild(el("p", "review-hint", "Saved in " + app.folder));
+
+  for(const n of c.notes || []) box.appendChild(el("div", "review-note", "Note: " + n));
+
+  // profile paragraph and cover letter: written for this job, always shown
+  box.appendChild(reviewLine(slot, jobId, {key: "profile", label: "Profile paragraph", text: c.profile || "",
+    flags: c.profile_flags, decision: c.profile_decision, status: "text"}));
+
+  const changed = [], translated = [];
+  for(const kind of ["work", "projects"]){
+    for(const entry of c[kind] || []){
+      for(const b of entry.bullets || []){
+        const item = {...b, label: `${labels[entry.id] || entry.id} · ${REVIEW_STATUS[b.status] || b.status}`,
+                      removable: true};
+        if(b.status === "translated" && !(b.flags || []).length) translated.push(item);
+        else if(b.status !== "unchanged" || (b.flags || []).length || b.decision === "dropped") changed.push(item);
+      }
+    }
+  }
+  if(changed.length){
+    box.appendChild(el("h5", "", `CV lines to review (${changed.length})`));
+    for(const item of changed) box.appendChild(reviewLine(slot, jobId, item));
+  }
+  if(translated.length){
+    const det = el("details", "review-translated");
+    det.appendChild(el("summary", "", `${translated.length} translated lines (no numbers changed)`));
+    for(const item of translated) det.appendChild(reviewLine(slot, jobId, item));
+    box.appendChild(det);
+  }
+
+  const letter = c.cover_letter || {};
+  box.appendChild(el("h5", "", "Cover letter"));
+  box.appendChild(el("div", "review-meta", `${letter.subject || ""} · ${letter.salutation || ""}`));
+  (letter.paragraphs || []).forEach((p, i) => {
+    box.appendChild(reviewLine(slot, jobId, {key: "letter." + i, label: `Paragraph ${i + 1}`, text: p,
+      flags: (letter.paragraph_flags || [])[i], status: "text", removable: true}));
+  });
+  slot.appendChild(box);
+}
+
 async function renderJobDetails(c, j){
   const d = el("div", "job-details-drawer");
   d.appendChild(el("div", "card-desc", "Loading details…"));
   c.appendChild(d);
+  const review = el("div", "applier-review");
+  c.appendChild(review);
+  loadApplicationReview(review, j.id);
 
   try {
     const r = await api("/api/job?id=" + j.id);

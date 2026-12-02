@@ -523,6 +523,8 @@ class Orchestrator(unittest.TestCase):
         self.assertEqual(run.index(self.data), {"7": folder.name})
         saved = run.load(7, self.data)
         self.assertEqual(saved["model"], "sonnet")
+        self.assertEqual(saved["labels"], {"w0": "Acme GmbH · QA Engineer", "w1": "Beta Inc. · Junior Tester",
+                                           "p0": "Test Library"})
         self.assertEqual(saved["content"]["work"][0]["bullets"][2]["status"], "new")
         self.assertEqual((folder / "job_description.txt").read_text(encoding="utf-8"), JOB["description"])
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["content.json", "job_description.txt"])

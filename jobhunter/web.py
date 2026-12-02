@@ -846,7 +846,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                         except (RuntimeError, subprocess.TimeoutExpired):
                             process.kill()
                             process.wait(timeout=5)
-                        return self._json({"cancelled": True, "running": False, "agent_ready": False})
+                        return self._json({"cancelled": True, "running": False, "agent_ready": False,
+                                           "engine": "claude"})
                     process.terminate()
                     try:
                         process.wait(timeout=5)

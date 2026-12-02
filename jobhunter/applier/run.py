@@ -130,6 +130,8 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
             "model": model, "lang": lang, "created": datetime.now().isoformat(timespec="seconds"),
             "usage": answer.get("usage") or {}, "cost_usd": answer.get("cost_usd") or 0.0,
             "content": validate.check(answer["content"], facts, entries, lang),
+            "labels": {**{w["id"]: f'{w["company_name"]} · {w["job_title"]}' for w in facts["work"]},
+                       **{p["id"]: p["name"] for p in facts["projects"]}},
         }
         _build(record, facts, tmp, cfg, compile, _signature(data_dir))
         (tmp / "job_description.txt").write_text(job.get("description") or "", encoding="utf-8")

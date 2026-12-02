@@ -1418,3 +1418,28 @@ pre, code { font-family: var(--font-mono); font-size: 12px; }
   50% { opacity: 1; }
 }
 
+
+/* ================================================================ Application review (Claude applier) */
+.ai-app-model, .ai-app-lang { width: auto; flex: none; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); }
+.applier-review:empty { display: none; }
+.review-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.review-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.review-head h4 { margin: 0; }
+.review-meta { color: var(--text-muted); font-size: 12px; }
+.review-links { display: flex; gap: 6px; margin-left: auto; }
+.review-hint { color: var(--text-muted); font-size: 12px; margin: 6px 0 0; }
+.review-box h5 { margin: 14px 0 6px; }
+.review-note { margin-top: 6px; font-size: 13px; }
+.review-line { padding: 8px 0; border-top: 1px solid var(--border); }
+.review-line.decided { opacity: .65; }
+.review-line-head { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+.review-chip { color: var(--text-muted); }
+.review-chip.new, .review-chip.edited { color: var(--primary); }
+.review-decision { font-weight: 600; }
+.review-was { color: var(--text-muted); font-size: 12px; margin-top: 3px; text-decoration: line-through; }
+.review-now { margin-top: 3px; }
+.review-flag { color: var(--warning-text); font-size: 12px; margin-top: 3px; }
+.review-actions { display: flex; gap: 6px; margin-top: 6px; }
+.review-edit { width: 100%; min-height: 64px; margin-top: 4px; font: inherit; }
+.review-translated summary { cursor: pointer; margin-top: 12px; }

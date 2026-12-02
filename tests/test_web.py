@@ -279,6 +279,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(err.exception.code, 409)
         result = self.post("/api/job/generate/cancel", {"id": jobs[0]["id"]})
         self.assertTrue(result["cancelled"])
+        self.assertEqual(result["engine"], "claude")
         self.assertEqual(self.agent_restart_calls, 0)
         self.assertFalse(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
 
@@ -310,6 +311,12 @@ class DashboardTest(unittest.TestCase):
         pdf = self.raw(f"/api/application/file?id={jid}&name=cv")
         self.assertEqual(pdf.headers["Content-Type"].split(";")[0], "application/pdf")
         self.assertTrue(pdf.read().startswith(b"%PDF"))
+
+    def test_app_js_has_applier_review(self):
+        app_js = self.raw("/static/app.js").read()
+        for part in (b"/api/application/decide", b"/api/application/rebuild", b"Rebuild PDFs", b"ai-app-model",
+                     b"ai-app-lang", b'"/api/application?id="'):
+            self.assertIn(part, app_js)
 
     def test_application_file_rejects_other_names(self):
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
