@@ -534,6 +534,13 @@ class Claude(unittest.TestCase):
         self.assertNotIn("--mcp-config", plain)
         self.assertNotIn("--allowedTools", plain)
 
+    def test_run_in_a_given_folder(self):
+        runner = FakeRunner(stdout=json.dumps({"is_error": False, "structured_output": {"a": 1}}))
+        folder = Path(tempfile.mkdtemp())
+        claude.run("{}", model="sonnet", effort="low", timeout=5, workdir=Path(tempfile.mkdtemp()), runner=runner,
+                   cwd=folder)
+        self.assertEqual(Path(runner.calls[0][1]["cwd"]), folder)
+
     def test_system_prompt_has_rules_and_humanizer(self):
         text = claude.system_prompt()
         self.assertIn("Never invent employers", text)

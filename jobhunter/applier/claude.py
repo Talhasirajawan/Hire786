@@ -182,7 +182,7 @@ def command(model, effort, schema_path, system_path, mcp_config=None, allowed_to
 
 
 def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system=None, schema=None,
-        mcp_config=None, allowed_tools=None):
+        mcp_config=None, allowed_tools=None, cwd=None):
     """Run Claude once (default: the CV / letter prompt and schema). Returns {"content": structured output, "usage": ..., "cost_usd": ...}; raises ClaudeError
     with Claude's own message (usage limit, login) when the call fails."""
     workdir = Path(workdir)
@@ -190,7 +190,9 @@ def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system
     system_path, schema_path = workdir / "system_prompt.md", workdir / "schema.json"
     system_path.write_text(system or system_prompt(), encoding="utf-8")
     schema_path.write_text(json.dumps(schema or OUTPUT_SCHEMA), encoding="utf-8")
-    cwd = Path(tempfile.mkdtemp(prefix="claude_cwd_", dir=workdir))
+    # an empty folder (no CLAUDE.md); the form agent gets the job's application folder instead: its browser tool may
+    # upload files only from there, so the CV and cover letter can be attached and nothing else
+    cwd = Path(cwd) if cwd else Path(tempfile.mkdtemp(prefix="claude_cwd_", dir=workdir))
     cmd = command(model, effort, schema_path, system_path, mcp_config=mcp_config, allowed_tools=allowed_tools)
     cmd[0] = shutil.which("claude") or "claude"
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}

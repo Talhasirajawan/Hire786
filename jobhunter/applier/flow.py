@@ -285,6 +285,11 @@ def claude_module():
     return claude
 
 
+def forms_module():
+    from . import forms
+    return forms
+
+
 def needs_agent(report, found, note):
     """Hand over to the Claude agent: no form was found (and no login is needed), or fields the script could not
     answer are left. Consent, personal and file fields are the user's anyway."""
@@ -317,9 +322,12 @@ def agent_finish(report, *, job, facts, files, cfg, port, claude_run=None):
         "applicant": {**contact, **{k: facts.get(k) for k in ("headline", "summary", "work", "education", "skills",
                                                               "languages", "certifications") if facts.get(k)}},
         "files": {k: str(v) for k, v in (files or {}).items() if v},
+        "found_via": forms_module().found_via(job.get("source")),
         "fields_left": [{"label": x["label"], "reason": x["reason"]} for x in report.get("left") or []
                         if x.get("reason") in AGENT_REASONS],
     }, ensure_ascii=False, indent=1)
+    paths = [Path(v) for v in (files or {}).values() if v]
+    folder = paths[0].parent if paths else None
     tmp = Path(tempfile.mkdtemp(prefix="hiretron_agent_"))
     mcp = tmp / "mcp.json"
     _mcp_config(mcp, port)
@@ -327,16 +335,18 @@ def agent_finish(report, *, job, facts, files, cfg, port, claude_run=None):
         answer = (claude_run or claude.run)(request, model=run.settings(cfg)["model"], effort="low", timeout=600,
                                             workdir=tmp / "claude", system=claude.agent_system_prompt(),
                                             schema=claude.AGENT_SCHEMA, mcp_config=mcp,
-                                            allowed_tools=["mcp__playwright"])
+                                            allowed_tools=["mcp__playwright"], cwd=folder)
     except claude.ClaudeError as e:
         return {**report, "message": f"{report.get('message', '')} Claude could not finish the form: {e}".strip()}
     finally:
         shutil.rmtree(tmp / "claude", ignore_errors=True)
     result = answer.get("content") or {}
+    norm = forms_module().answers.normalize
+    done = {norm(f["label"]) for f in report.get("filled") or []}  # the script did these; the agent re-reports them
     merged = {**report,
               "filled": list(report.get("filled") or []) + [{"label": l, "source": "claude agent", "value": ""}
-                                                            for l in result.get("filled") or []],
-              "left": list(result.get("left") or []),
+                                                            for l in result.get("filled") or [] if norm(l) not in done],
+              "left": [x for x in result.get("left") or [] if norm(x.get("label", "")) not in done],
               "agent_status": result.get("status", ""), "agent_note": result.get("note", "")}
     return merged
 

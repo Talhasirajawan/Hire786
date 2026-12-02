@@ -116,6 +116,19 @@ class FormLogic(unittest.TestCase):
                          "consent")
         self.assertEqual(forms.classify(field("Hiermit bestätige ich die Richtigkeit", kind="checkbox")), "consent")
 
+    def test_how_did_you_hear_from_the_job_source(self):
+        self.assertEqual(forms.classify(field("How did you hear about us?")), "found_via")
+        self.assertEqual(forms.classify(field("Wie sind Sie auf uns aufmerksam geworden?", kind="select")), "found_via")
+        self.assertEqual(forms.found_via("linkedin"), "LinkedIn")
+        self.assertEqual(forms.found_via("adzuna"), "Job board")
+        p = forms.plan([field("How did you hear about us?", kind="select",
+                              options=["Please select", "Friend", "Online job board", "Other"])],
+                       {"found_via": "Job board"}, [])
+        self.assertEqual([a["value"] for a in p["actions"]], ["Online job board"])
+        p = forms.plan([field("Woher kennen Sie uns?", kind="select", options=["Bitte wählen", "Messe", "Sonstiges"])],
+                       {"found_via": "Job board"}, [])
+        self.assertEqual([a["value"] for a in p["actions"]], ["Sonstiges"])
+
     def test_refused_domains(self):
         for url in ("https://www.linkedin.com/jobs/view/1", "https://www.xing.com/jobs/x", "https://www.stepstone.de/a",
                     "https://de.indeed.com/viewjob", "https://www.glassdoor.de/job"):
@@ -287,7 +300,7 @@ class FlowLogic(unittest.TestCase):
                   "left": [{"id": "0:3", "label": "How did you hear about us?", "reason": "no answer"}],
                   "message": "x"}
         facts = {"name": "Alex Muster", "email": "alex@example.com", "summary": "QA", "work": []}
-        merged = flow.agent_finish(report, job={"title": "QA", "company": "Acme"}, facts=facts,
+        merged = flow.agent_finish(report, job={"title": "QA", "company": "Acme", "source": "linkedin"}, facts=facts,
                                    files={"cv": "C:/a/Alex_Muster_CV.pdf", "letter": "C:/a/Alex_Muster_Cover_Letter.pdf"},
                                    cfg={}, port=9333, claude_run=fake_run)
         stdin, kw = calls[0]
@@ -299,6 +312,22 @@ class FlowLogic(unittest.TestCase):
                       ["mcpServers"]["playwright"]["args"])
         self.assertEqual([f["source"] for f in merged["filled"]], ["profile", "claude agent"])
         self.assertEqual(merged["left"], [{"label": "Expected salary", "reason": "personal question"}])
+        self.assertEqual(Path(kw["cwd"]), Path("C:/a"))
+        self.assertIn('"found_via"', stdin)
+
+    def test_agent_report_drops_what_the_script_did(self):
+        def fake_run(stdin, **kw):
+            return {"content": {"status": "ready", "filled": ["First name", "How did you hear about us?"],
+                                "left": [{"label": "Resume", "reason": "upload blocked"},
+                                         {"label": "Privacy", "reason": "consent"}], "note": ""},
+                    "usage": {}, "cost_usd": 0}
+        report = {"filled": [{"label": "First name *", "source": "profile", "value": "Alex"},
+                             {"label": "Resume *", "source": "file", "value": "Alex_Muster_CV.pdf"}],
+                  "left": [{"label": "How did you hear about us?", "reason": "no answer"}], "message": "x"}
+        merged = flow.agent_finish(report, job={"title": "QA", "source": "adzuna"}, facts={"name": "A"},
+                                   files={"cv": "C:/a/A_CV.pdf"}, cfg={}, port=9333, claude_run=fake_run)
+        self.assertEqual([f["label"] for f in merged["filled"]], ["First name *", "Resume *", "How did you hear about us?"])
+        self.assertEqual(merged["left"], [{"label": "Privacy", "reason": "consent"}])
 
     def test_thank_you(self):
         self.assertTrue(flow.thank_you("https://acme.jobs.personio.de/job/1/thank-you", ""))
@@ -390,11 +419,11 @@ class BrowserLive(unittest.TestCase):
     def test_fill_local_form(self):
         data_dir = self.make_application()
         self.open_form()
-        report = forms.fill_open_page(self.b, job={"id": 7, "title": "QA", "company": "Acme", "description": "Ad"},
+        report = forms.fill_open_page(self.b, job={"id": 7, "title": "QA", "company": "Acme", "description": "Ad",
+                                                   "source": "adzuna"},
                                       cfg={}, profile_dir=profile_dir(), data_dir=data_dir,
                                       claude_run=self.fake_claude)
-        self.assertEqual([q["label"] for q in self.asked],
-                         ["How did you hear about us?", "Why do you want to work with us?"])
+        self.assertEqual([q["label"] for q in self.asked], ["Why do you want to work with us?"])
         with self.b.page() as page:
             get = lambda sel: page.evaluate(f"document.querySelector('{sel}').value")
             self.assertEqual((get("#fn"), get("[name=ln]"), get("[name=c]")), ("Alex", "Muster", "Berlin"))
@@ -407,7 +436,7 @@ class BrowserLive(unittest.TestCase):
         sources = {f["label"]: f["source"] for f in report["filled"]}
         self.assertEqual(sources["Why do you want to work with us?"], "claude")
         self.assertEqual(sources["Resume"], "file")
-        self.assertEqual(sources["How did you hear about us?"], "claude")
+        self.assertEqual(sources["How did you hear about us?"], "profile")  # the job's source: a job board
         reasons = {x["label"]: x["reason"] for x in report["left"]}
         self.assertEqual(reasons["I accept the privacy policy"], "consent")
 
@@ -424,10 +453,9 @@ class BrowserLive(unittest.TestCase):
             page.frames[1].fill("#why", "I like testing payment flows.")
             page.select_option("#src", label="Friend")
             page.check("[name=privacy]")
-        self.assertEqual(forms.remember_open_page(self.b, data_dir=data_dir), 2)
+        self.assertEqual(forms.remember_open_page(self.b, data_dir=data_dir), 1)  # "how did you hear" is per job
         saved = {e["question"]: e["answer"] for e in answers.load(data_dir / "applier" / "answers.json")}
-        self.assertEqual(saved, {"Why do you want to work with us?": "I like testing payment flows.",
-                                 "How did you hear about us?": "Friend"})
+        self.assertEqual(saved, {"Why do you want to work with us?": "I like testing payment flows."})
 
 
     def flow_fixture(self):

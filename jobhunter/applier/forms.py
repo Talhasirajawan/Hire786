@@ -38,7 +38,31 @@ _RULES = [
     ("address", re.compile(r"address|adresse|straße|strasse|street|postal|\bplz\b|postleitzahl|\bzip\b", re.I)),
 ]
 PROFILE_KEYS = {"first_name", "last_name", "full_name", "email", "phone", "city", "country", "address", "linkedin",
-                "github", "website", "letter_text", "availability"}
+                "github", "website", "letter_text", "availability", "found_via"}
+_FOUND_VIA = re.compile(r"how did you (hear|find|learn|come across)|where did you (hear|find|see)|wie sind sie auf uns"
+                        r"|aufmerksam geworden|woher kennen|wo haben sie (von|die stelle|uns)|referral source"
+                        r"|source of (your )?application|\bquelle\b", re.I)
+_SOURCE_NAMES = {"linkedin": "LinkedIn", "xing": "XING", "stepstone": "StepStone", "indeed": "Indeed",
+                 "glassdoor": "Glassdoor"}
+_JOB_BOARD_OPTIONS = ("job board", "jobbörse", "jobboerse", "jobportal", "online", "internet", "website", "web",
+                      "other", "sonstige", "andere")
+
+
+def found_via(source):
+    """How the applicant found the job, from the source HIRETRON fetched it from."""
+    source = (source or "").lower()
+    return next((name for key, name in _SOURCE_NAMES.items() if key in source), "Job board" if source else "")
+
+
+def _pick_found_via(options, value):
+    hit = pick_option(options, value)
+    if hit:
+        return hit
+    for want in _JOB_BOARD_OPTIONS:
+        for o in options or []:
+            if want in answers.normalize(o):
+                return o
+    return None
 FREE_TEXT = {"text", "textarea"}
 YES = {"yes", "ja", "true", "on", "1", "x"}
 CHOICE = {"select", "radio", "checkbox"}
@@ -76,6 +100,8 @@ def classify(field):
         return "first_name"
     if norm in ("last", "family"):
         return "last_name"
+    if _FOUND_VIA.search(text):
+        return "found_via"
     if _START.search(text):
         return "availability"
     for key, rx in _RULES:
@@ -220,6 +246,11 @@ def plan(fields, values, saved, claude_answers=None, personal=None):
                 value = values[key]
                 if key == "availability" and _GERMAN_START.search(f["label"]):
                     value = "Ab sofort"
+                if key == "found_via" and f["kind"] in ("select", "radio"):
+                    value = _pick_found_via(f.get("options"), value)
+                    if not value:
+                        leave(f, "no answer")
+                        continue
                 act(f, value, "profile")
             else:
                 leave(f, "no answer")
@@ -484,6 +515,8 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
             return {"url": url, "filled": [], "left": [], "message": NO_FORM, "custom": custom}
         prof = profiles.load(profile_dir)
         values = profile_values(prof, applications.folder(job.get("id"), data_dir))
+        if found_via(job.get("source")):
+            values["found_via"] = found_via(job.get("source"))
         saved = answers.load(answers_path(data_dir))
         personal = prof.get("personal") or {}
         result = plan(fields, values, saved, personal=personal)

@@ -124,7 +124,7 @@ def cmd_apply(a, cfg):
     from jobhunter.applier import run
     profile_dir, data_dir = _applier_paths(a, cfg)
     row = DB(cfg["db_path"]).con.execute(
-        "SELECT id, title, company, location, description, language, url, apply_url FROM jobs WHERE id=?",
+        "SELECT id, title, company, location, description, language, url, apply_url, source FROM jobs WHERE id=?",
         (a.job_id,)).fetchone()
     if not row:
         _apply_fail(f"job {a.job_id} not found")
