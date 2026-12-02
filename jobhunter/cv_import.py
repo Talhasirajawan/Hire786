@@ -92,8 +92,15 @@ def parse_latex_cv(tex_text):
     section_map = {clean_text(sections[i]): sections[i + 1] for i in range(1, len(sections), 2)}
 
     summary = ""
+    availability = ""
     if "Profile" in section_map:
-        summary = clean_text(re.split(r"\\vspace", section_map["Profile"])[0])
+        profile_block = re.split(r"\\vspace", section_map["Profile"])[0]
+        # a bold availability sentence ("Available immediately ...") is kept apart so the CV prints it unchanged
+        bold = re.search(r"\\textbf\{([^{}]*(?:available|verfügbar)[^{}]*)\}", profile_block, re.I)
+        if bold:
+            availability = clean_text(bold.group(1))
+            profile_block = profile_block[:bold.start()] + profile_block[bold.end():]
+        summary = clean_text(profile_block)
 
     work_history = []
     work_block = section_map.get("Work History", "")
@@ -153,20 +160,23 @@ def parse_latex_cv(tex_text):
     for match in re.finditer(r"\\cventryshort\b", projects_block):
         args = extract_brace_args(projects_block, match.end(), 3)
         if len(args) == 3:
-            projects.append({"name": clean_text(args[1]), "descriptions": extract_bullets(args[2])})
+            start, end, location = split_date_location(args[0])
+            projects.append({"name": clean_text(args[1]), "start_date": start, "end_date": end,
+                             "location": location, "descriptions": extract_bullets(args[2])})
 
     certifications = []
+    achievements = []
     certifications_block = section_map.get("Certifications & Achievements", "")
     for year, certificate in re.findall(
         r"([0-9.]+)\s*&\s*\\(?:vspace\{[^}]*\})?\s*\\begin\{cvbullets\}\s*\\item\s*(.*?)\s*\\end\{cvbullets\}",
         certifications_block,
         re.S,
     ):
-        certifications.append({
-            "certificate": clean_text(certificate).rstrip("."),
-            "certification_provider": "",
-            "issue_year": year.strip(),
-        })
+        text = clean_text(certificate).rstrip(".")
+        if re.search(r"certif|zertifi", text, re.I):
+            certifications.append({"certificate": text, "certification_provider": "", "issue_year": year.strip()})
+        else:
+            achievements.append({"date": year.strip(), "text": text})
 
     return {
         "name": clean_text(name_match.group(1)) if name_match else "",
@@ -177,12 +187,14 @@ def parse_latex_cv(tex_text):
         "linkedin": linkedin_match.group(1).strip() if linkedin_match else "",
         "github": github_match.group(1).strip() if github_match else "",
         "summary": summary,
+        "availability": availability,
         "work_history": work_history,
         "education": education,
         "skills": skills,
         "languages": languages,
         "projects": projects,
         "certifications": certifications,
+        "achievements": achievements,
     }
 
 
@@ -199,7 +211,9 @@ def merge_application_profiles(tex_text, existing):
     for key in ("email", "phone"):
         if parsed[key]:
             personal[key] = parsed[key].replace(" ", "") if key == "phone" else parsed[key]
-    if "immediate" in parsed["summary"].lower():
+    if parsed["availability"]:
+        personal["availability"] = parsed["availability"]
+    if "immediate" in (parsed["summary"] + " " + parsed["availability"]).lower():
         personal["immediate_start"] = True
 
     profile["name"] = parsed["name"] or profile.get("name", "")
@@ -213,6 +227,8 @@ def merge_application_profiles(tex_text, existing):
         profile["education"] = parsed["education"]
     if parsed["certifications"]:
         profile["certifications"] = parsed["certifications"]
+    if parsed["achievements"]:
+        profile["achievements"] = parsed["achievements"]
     if parsed["languages"]:
         profile["languages"] = parsed["languages"]
 

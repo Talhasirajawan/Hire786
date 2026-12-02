@@ -42,6 +42,46 @@ Spoken Languages & \begin{cvbullets}\item English (C2) | German (B1)\end{cvbulle
         self.assertEqual(merged["profile_data"]["github"], "keep-existing")
         self.assertEqual(merged["experience_data"]["custom_experience"], "keep")
 
+    def test_import_project_dates_and_achievements(self):
+        tex = r"""
+\section{Projects}
+\cventryshort
+  {03.2024 – 09.2024 \newline New York, US}
+  {API Testing Library}
+  {\begin{cvbullets}\item Built a shared library.\end{cvbullets}}
+\section{Certifications \& Achievements}
+\noindent\begin{tabular}{@{}ll}
+  2024    & \vspace{-8pt} \begin{cvbullets} \item Google Project Management Professional Certificate. \end{cvbullets} \\[4pt]
+  10.2024 & \vspace{-8pt} \begin{cvbullets} \item Speaker at TestCon Europe 2024. \end{cvbullets} \\
+\end{tabular}
+"""
+        parsed = parse_latex_cv(tex)
+        project = parsed["projects"][0]
+        self.assertEqual((project["start_date"], project["end_date"], project["location"]),
+                         ("03.2024", "09.2024", "New York, US"))
+        self.assertEqual([c["certificate"] for c in parsed["certifications"]],
+                         ["Google Project Management Professional Certificate"])
+        self.assertEqual(parsed["achievements"], [{"date": "10.2024", "text": "Speaker at TestCon Europe 2024"}])
+        merged = merge_application_profiles(tex, {})
+        self.assertEqual(merged["profile_data"]["achievements"][0]["date"], "10.2024")
+        self.assertEqual(merged["experience_data"]["projects"][0]["location"], "New York, US")
+
+    def test_import_availability_split_from_summary(self):
+        tex = r"""
+\section{Profile}
+QA engineer with 4 years of tests. \textbf{Available immediately for full-time work (40h/week).}
+
+\vspace{6pt}
+\section{Work History}
+"""
+        parsed = parse_latex_cv(tex)
+        self.assertEqual(parsed["summary"], "QA engineer with 4 years of tests.")
+        self.assertEqual(parsed["availability"], "Available immediately for full-time work (40h/week).")
+        merged = merge_application_profiles(tex, {})
+        self.assertEqual(merged["personal_information"]["availability"],
+                         "Available immediately for full-time work (40h/week).")
+        self.assertTrue(merged["personal_information"]["immediate_start"])
+
 
 if __name__ == "__main__":
     unittest.main()
