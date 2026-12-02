@@ -146,3 +146,201 @@ def plan(fields, values, saved, claude_answers=None):
             else:
                 left.append({"label": f["label"], "reason": "choice" if f["kind"] in CHOICE else "no answer"})
     return {"actions": actions, "left": left, "ask_claude": ask}
+
+
+# ============================================================================ the page side (Playwright)
+# Every visible field of one document, in page order. Each field (a radio group counts as one) is tagged with
+# data-hiretron-id so the fill step can find it again in the same connection.
+_SCAN_JS = r"""(start) => {
+  const out = [];
+  let n = start;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const labelOf = (el) => {
+    const byFor = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    if (byFor && clean(byFor.innerText)) return clean(byFor.innerText);
+    const wrap = el.closest('label');
+    if (wrap && clean(wrap.innerText)) return clean(wrap.innerText);
+    if (el.getAttribute('aria-label')) return clean(el.getAttribute('aria-label'));
+    const by = el.getAttribute('aria-labelledby');
+    if (by) {
+      const t = by.split(/\s+/).map(i => (document.getElementById(i) || {}).innerText || '').join(' ');
+      if (clean(t)) return clean(t);
+    }
+    if (el.placeholder) return clean(el.placeholder);
+    const group = el.parentElement && el.parentElement.closest('div, li, p, td');
+    if (group) {
+      const l = group.querySelector('label, legend, [class*="label"]');
+      if (l && !l.contains(el) && clean(l.innerText)) return clean(l.innerText);
+    }
+    return clean(el.name || el.id);
+  };
+  const seenRadio = new Set();
+  for (const el of document.querySelectorAll('input, textarea, select')) {
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || (tag === 'textarea' ? 'textarea' : tag === 'select' ? 'select' : 'text')).toLowerCase();
+    if (['hidden', 'submit', 'button', 'reset', 'image', 'search', 'password'].includes(type)) continue;
+    if (el.disabled || el.readOnly) continue;
+    const style = getComputedStyle(el);
+    const shown = el.getClientRects().length > 0 && style.visibility !== 'hidden';
+    if (!shown && type !== 'file') continue;  // file inputs often hide behind a styled button
+    if (type === 'radio') {
+      if (!el.name || seenRadio.has(el.name)) continue;
+      seenRadio.add(el.name);
+      const group = [...document.querySelectorAll('input[type=radio][name="' + CSS.escape(el.name) + '"]')];
+      const id = String(n++);
+      group.forEach(g => g.setAttribute('data-hiretron-id', id));
+      const fieldset = el.closest('fieldset');
+      const legend = fieldset && fieldset.querySelector('legend');
+      const checked = group.find(g => g.checked);
+      out.push({hid: id, kind: 'radio', label: clean(legend ? legend.innerText : labelOf(el)), name: el.name,
+                required: el.required, value: checked ? labelOf(checked) : '', options: group.map(labelOf)});
+      continue;
+    }
+    const id = String(n++);
+    el.setAttribute('data-hiretron-id', id);
+    const kind = tag === 'select' ? 'select' : tag === 'textarea' ? 'textarea' : type === 'checkbox' ? 'checkbox'
+      : type === 'file' ? 'file' : (['email', 'tel', 'url', 'number', 'date'].includes(type) ? type : 'text');
+    const value = kind === 'checkbox' ? (el.checked ? 'on' : '')
+      : kind === 'file' ? (el.files && el.files.length ? el.files[0].name : '')
+      : kind === 'select' ? (el.selectedIndex > 0 ? clean(el.options[el.selectedIndex].text) : '')
+      : el.value;
+    out.push({hid: id, kind, label: labelOf(el), name: el.name || el.id || '',
+              required: el.required || el.getAttribute('aria-required') === 'true', value,
+              options: kind === 'select' ? [...el.options].map(o => clean(o.text)).filter(Boolean) : []});
+  }
+  return out;
+}"""
+_OPTION_LABEL_JS = r"""(el) => {
+  const byFor = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+  const wrap = el.closest('label');
+  return ((byFor && byFor.innerText) || (wrap && wrap.innerText) || el.getAttribute('aria-label') || el.value || '')
+    .replace(/\s+/g, ' ').trim();
+}"""
+_MARK_JS = "(el, colour) => { el.style.outline = '2px solid ' + colour; el.style.outlineOffset = '1px'; }"
+COLOURS = {"profile": "#1e78b4", "saved": "#1e78b4", "file": "#1e78b4", "claude": "#b7791f"}
+YES = {"yes", "ja", "true", "on", "1", "x"}
+REFUSED_MESSAGE = "HIRETRON does not fill forms on {}: their terms forbid automation. Fill this one by hand."
+NO_FORM = "No form fields found on this page"
+
+
+def answers_path(data_dir):
+    return Path(data_dir) / "applier" / "answers.json"
+
+
+def scan(page):
+    """All form fields of the page and its frames. Field ids are "<frame index>:<n>"."""
+    fields = []
+    for fi, frame in enumerate(page.frames):
+        try:
+            found = frame.evaluate(_SCAN_JS, 0)
+        except Exception:  # a frame that is gone or blocks scripts
+            continue
+        for f in found:
+            hid = f.pop("hid")
+            fields.append({"id": f"{fi}:{hid}", "frame_url": frame.url, **f})
+    return fields
+
+
+def _check_radio(frame, loc, wanted):
+    for i in range(loc.count()):
+        option = loc.nth(i)
+        if answers.normalize(option.evaluate(_OPTION_LABEL_JS)) == answers.normalize(wanted):
+            option.check()
+            return
+    raise ValueError(f"no option {wanted!r}")
+
+
+def apply(page, actions):
+    """Fill the planned values, mark each filled field with an outline. Returns the ids that could not be filled."""
+    failed = []
+    for a in actions:
+        fi, hid = a["id"].split(":", 1)
+        frame = page.frames[int(fi)]
+        loc = frame.locator(f'[data-hiretron-id="{hid}"]')
+        try:
+            if a["kind"] == "file":
+                loc.first.set_input_files(a["value"])
+            elif a["kind"] == "select":
+                loc.first.select_option(label=a["value"])
+            elif a["kind"] == "radio":
+                _check_radio(frame, loc, a["value"])
+            elif a["kind"] == "checkbox":
+                if str(a["value"]).strip().lower() in YES:
+                    loc.first.check()
+            else:
+                loc.first.fill(str(a["value"]))
+        except Exception:
+            failed.append(a["id"])
+            continue
+        try:
+            loc.first.evaluate(_MARK_JS, COLOURS.get(a["source"], "#1e78b4"))
+        except Exception:  # hidden file inputs cannot show an outline
+            pass
+    return failed
+
+
+def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None):
+    """Fill the form on the page open in the HIRETRON browser. Returns a report for the dashboard:
+    {"url", "filled": [{"label", "source"}], "left": [{"label", "reason"}], "message"}."""
+    import shutil
+    import tempfile
+
+    from . import claude
+    from . import profile as profiles
+    from . import run as applications
+
+    claude_run = claude_run or claude.run
+    with browser.page() as page:
+        url = page.url
+        for u in [url] + [f.url for f in getattr(page, "frames", [])]:
+            refused = refused_domain(u)
+            if refused:
+                return {"url": url, "filled": [], "left": [], "message": REFUSED_MESSAGE.format(refused)}
+        fields = scan(page)
+        if not fields:
+            return {"url": url, "filled": [], "left": [], "message": NO_FORM}
+        prof = profiles.load(profile_dir)
+        values = profile_values(prof, applications.folder(job.get("id"), data_dir))
+        saved = answers.load(answers_path(data_dir))
+        result = plan(fields, values, saved)
+        note = ""
+        if result["ask_claude"]:
+            workdir = Path(tempfile.mkdtemp(prefix="hiretron_answers_"))
+            try:
+                answer = claude_run(claude.answers_request(profiles.facts(prof), job, result["ask_claude"]),
+                                    model=applications.settings(cfg)["model"], effort="low", timeout=120,
+                                    workdir=workdir, system=claude.answers_system_prompt(),
+                                    schema=claude.ANSWERS_SCHEMA)
+                given = {a["id"]: a["answer"] for a in (answer.get("content") or {}).get("answers") or []}
+            except claude.ClaudeError as e:
+                given, note = {}, f" Claude could not answer the questions: {e}"
+            finally:
+                shutil.rmtree(workdir, ignore_errors=True)
+            result = plan(fields, values, saved, claude_answers=given)
+        failed = set(apply(page, result["actions"]))
+        labels = {f["id"]: f["label"] for f in fields}
+        filled = [{"label": labels[a["id"]], "source": a["source"]} for a in result["actions"]
+                  if a["id"] not in failed]
+        left = result["left"] + [{"label": labels[i], "reason": "could not fill"} for i in sorted(failed)]
+        return {"url": url, "filled": filled, "left": left,
+                "message": f"Filled {len(filled)} field(s); {len(left)} left for you. Check everything, then "
+                           f"submit it yourself.{note}"}
+
+
+def remember_open_page(browser, *, data_dir, include_sensitive=False):
+    """Save the user's answers to the questions on the open page (never files, consent boxes or profile fields;
+    sensitive questions only with include_sensitive). Returns how many answers were saved."""
+    with browser.page() as page:
+        fields = scan(page)
+    entries = answers.load(answers_path(data_dir))
+    count = 0
+    for f in fields:
+        key = classify(f)
+        if not (key == "question" or (key == "sensitive" and include_sensitive)):
+            continue
+        value = "yes" if f["kind"] == "checkbox" and f["value"] else str(f.get("value") or "").strip()
+        if value:
+            entries = answers.remember(entries, f["label"], value, f["kind"])
+            count += 1
+    answers.save(answers_path(data_dir), entries)
+    return count

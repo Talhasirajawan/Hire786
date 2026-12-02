@@ -60,6 +60,41 @@ class ClaudeError(Exception):
     pass
 
 
+# ---------------------------------------------------------------------------- form questions (part 2)
+ANSWERS_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["answers"],
+    "properties": {"answers": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["id", "answer"],
+        "properties": {"id": {"type": "string"}, "answer": {"type": "string"}},
+    }}},
+}
+ANSWERS_RULES = """You answer the free-text questions of one job application form for the applicant. The request is JSON
+with the job ad (`job`), the applicant's facts (`facts`) and the questions (`questions`: id and label).
+
+- Answer each question in the language of its label, in plain first person, in at most 120 words.
+- Use only the facts. Never invent experience, tools, numbers, employers, dates or personal circumstances.
+- If the facts do not answer a question truthfully (notice period, salary, relocation, personal plans and the
+  like), return an empty string for it; the applicant answers those.
+- No greeting, no sign-off, no clichés, no flattery.
+- Return one entry per question id.
+"""
+
+
+def answers_system_prompt():
+    return (ANSWERS_RULES + "\n---\n\n# Humanizer skill (MIT License, https://github.com/blader/humanizer, "
+            "used verbatim)\n\n" + style.humanizer_text())
+
+
+def answers_request(facts, job, questions):
+    job = job or {}
+    return json.dumps({
+        "job": {"title": job.get("title") or "", "company": job.get("company") or "",
+                "description": (job.get("description") or "")[:6000]},
+        "facts": {k: v for k, v in facts.items() if k not in NOT_SENT},
+        "questions": [{"id": q["id"], "label": q["label"]} for q in questions],
+    }, ensure_ascii=False, indent=1)
+
+
 def system_prompt():
     """The applier's writing rules followed by the humanizer skill, verbatim."""
     return (PROMPT.read_text(encoding="utf-8")
@@ -87,14 +122,14 @@ def command(model, effort, schema_path, system_path):
             "--no-session-persistence", "--system-prompt-file", str(system_path)]
 
 
-def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run):
-    """Run Claude once. Returns {"content": structured output, "usage": ..., "cost_usd": ...}; raises ClaudeError
+def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system=None, schema=None):
+    """Run Claude once (default: the CV / letter prompt and schema). Returns {"content": structured output, "usage": ..., "cost_usd": ...}; raises ClaudeError
     with Claude's own message (usage limit, login) when the call fails."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     system_path, schema_path = workdir / "system_prompt.md", workdir / "schema.json"
-    system_path.write_text(system_prompt(), encoding="utf-8")
-    schema_path.write_text(json.dumps(OUTPUT_SCHEMA), encoding="utf-8")
+    system_path.write_text(system or system_prompt(), encoding="utf-8")
+    schema_path.write_text(json.dumps(schema or OUTPUT_SCHEMA), encoding="utf-8")
     cwd = Path(tempfile.mkdtemp(prefix="claude_cwd_", dir=workdir))
     cmd = command(model, effort, schema_path, system_path)
     cmd[0] = shutil.which("claude") or "claude"

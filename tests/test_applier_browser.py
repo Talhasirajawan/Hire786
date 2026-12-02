@@ -1,5 +1,6 @@
 """Claude applier part 2: HIRETRON browser window, form logic, filling. Browser tests run only when Microsoft Edge
 and Playwright are installed (headless, temporary profile, port 9339); everything else is offline."""
+import json
 import os
 import shutil
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from jobhunter.applier import answers, browser, forms
+from tests.test_applier import profile_dir
 
 EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
               r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
@@ -149,6 +151,27 @@ class FormLogic(unittest.TestCase):
         self.assertNotIn("cv_file", forms.profile_values(prof, None))
 
 
+
+class FakePage:
+    url = "https://www.linkedin.com/jobs/view/123"
+
+
+class FakeBrowser:
+    from contextlib import contextmanager
+
+    @contextmanager
+    def page(self):
+        yield FakePage()
+
+
+class FillOffline(unittest.TestCase):
+    def test_refused_domain_page(self):
+        report = forms.fill_open_page(FakeBrowser(), job={"id": 1}, cfg={}, profile_dir=profile_dir(),
+                                      data_dir=Path(tempfile.mkdtemp()))
+        self.assertIn("HIRETRON does not fill forms on linkedin.com", report["message"])
+        self.assertEqual(report["filled"], [])
+
+
 @unittest.skipUnless(HAVE_BROWSER, "Edge and Playwright not installed")
 class BrowserLive(unittest.TestCase):
     def setUp(self):
@@ -174,6 +197,82 @@ class BrowserLive(unittest.TestCase):
         self.assertIn("QA Automation Engineer", page["text"])
         self.assertNotIn("Menu Login", page["text"])
         self.assertTrue(self.b.is_running())  # reading must not close the window
+
+    def make_application(self, job_id=7):
+        apps = Path(self.dir) / "data" / "applications"
+        folder = apps / "2026-12-02_Acme_QA"
+        folder.mkdir(parents=True)
+        (folder / "cv.pdf").write_bytes(b"%PDF-1.5 test")
+        (folder / "content.json").write_text(json.dumps({"content": {"cover_letter": {
+            "salutation": "Dear team,", "paragraphs": ["One."], "closing": "Kind regards,"}}}), encoding="utf-8")
+        (apps / "index.json").write_text(json.dumps({str(job_id): folder.name}), encoding="utf-8")
+        return Path(self.dir) / "data"
+
+    def open_form(self):
+        url = write_pages(self.dir, {
+            "form.html": """<html><body><form>
+<label for="fn">First name*</label><input id="fn" name="first_name">
+<input aria-label="Last name" name="ln">
+<input placeholder="City" name="c">
+<label>Phone <input type="tel" name="phone" value="+1 555 0100"></label>
+<label for="src">How did you hear about us?</label>
+<select id="src"><option value="">Please select</option><option>Friend</option><option>Job board</option></select>
+<label for="cv">Resume</label><input type="file" id="cv">
+<label><input type="checkbox" name="privacy"> I accept the privacy policy</label>
+<iframe src="inner.html" width="600" height="300"></iframe>
+</form></body></html>""",
+            "inner.html": """<html><body><label for="em">Email</label><input type="email" id="em">
+<label for="why">Why do you want to work with us?</label><textarea id="why"></textarea></body></html>""",
+        })
+        self.b.open_url(url)
+
+    def fake_claude(self, stdin, **kw):
+        questions = json.loads(stdin)["questions"]
+        self.asked = questions
+        return {"content": {"answers": [{"id": q["id"], "answer": "Your QA culture fits my work."}
+                                        for q in questions]}, "usage": {}, "cost_usd": 0}
+
+    def test_fill_local_form(self):
+        data_dir = self.make_application()
+        self.open_form()
+        report = forms.fill_open_page(self.b, job={"id": 7, "title": "QA", "company": "Acme", "description": "Ad"},
+                                      cfg={}, profile_dir=profile_dir(), data_dir=data_dir,
+                                      claude_run=self.fake_claude)
+        self.assertEqual([q["label"] for q in self.asked], ["Why do you want to work with us?"])
+        with self.b.page() as page:
+            get = lambda sel: page.evaluate(f"document.querySelector('{sel}').value")
+            self.assertEqual((get("#fn"), get("[name=ln]"), get("[name=c]")), ("Alex", "Muster", "Berlin"))
+            self.assertEqual(get("[name=phone]"), "+1 555 0100")
+            self.assertFalse(page.evaluate("document.querySelector('[name=privacy]').checked"))
+            self.assertEqual(page.evaluate("document.querySelector('#cv').files[0].name"), "cv.pdf")
+            inner = page.frames[1]
+            self.assertEqual(inner.evaluate("document.querySelector('#em').value"), "alex@example.com")
+            self.assertEqual(inner.evaluate("document.querySelector('#why').value"), "Your QA culture fits my work.")
+        sources = {f["label"]: f["source"] for f in report["filled"]}
+        self.assertEqual(sources["Why do you want to work with us?"], "claude")
+        self.assertEqual(sources["Resume"], "file")
+        reasons = {x["label"]: x["reason"] for x in report["left"]}
+        self.assertEqual(reasons["How did you hear about us?"], "choice")
+        self.assertEqual(reasons["I accept the privacy policy"], "consent")
+
+    def test_fill_page_without_form(self):
+        self.b.open_url(write_pages(self.dir, {"ad.html": "<html><body><p>Just a job ad.</p></body></html>"}))
+        report = forms.fill_open_page(self.b, job={"id": 7}, cfg={}, profile_dir=profile_dir(),
+                                      data_dir=Path(self.dir) / "data")
+        self.assertEqual((report["filled"], report["message"]), ([], "No form fields found on this page"))
+
+    def test_remember_saves_question_answers(self):
+        data_dir = self.make_application()
+        self.open_form()
+        with self.b.page() as page:
+            page.frames[1].fill("#why", "I like testing payment flows.")
+            page.select_option("#src", label="Friend")
+            page.check("[name=privacy]")
+        self.assertEqual(forms.remember_open_page(self.b, data_dir=data_dir), 2)
+        saved = {e["question"]: e["answer"] for e in answers.load(data_dir / "applier" / "answers.json")}
+        self.assertEqual(saved, {"Why do you want to work with us?": "I like testing payment flows.",
+                                 "How did you hear about us?": "Friend"})
+
 
 
 if __name__ == "__main__":
