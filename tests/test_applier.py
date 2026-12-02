@@ -10,7 +10,9 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from jobhunter.applier import latex, profile, style
+import sys
+
+from jobhunter.applier import build, latex, profile, style
 
 TECTONIC = os.path.expandvars(r"%LOCALAPPDATA%\Programs\tectonic\tectonic.exe")
 TODAY = date(2026, 12, 2)
@@ -210,6 +212,86 @@ class Latex(unittest.TestCase):
                     self.assertLessEqual(pages, 2 if kind == "cv" else 1, name)
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+
+FAKE_COMPILER = r"""
+import sys, pathlib
+name = pathlib.Path(sys.argv[-1]).stem
+text = pathlib.Path(sys.argv[-1]).read_text(encoding="utf-8")
+if "BROKEN" in text:
+    pathlib.Path(name + ".log").write_text("! Undefined control sequence.\nl.5 \BROKEN", encoding="utf-8")
+    sys.exit(1)
+pathlib.Path(name + ".pdf").write_bytes(b"%PDF-1.5 fake")
+pathlib.Path(name + ".log").write_text("Output written on %s.xdv (2 pages, 100 bytes)." % name, encoding="utf-8")
+"""
+
+
+def ranked_content(ranks_by_entry):
+    content = sample_content()
+    content["work"] = [{"id": wid, "bullets": [{"text": f"{wid} bullet rank {r}", "rank": r} for r in ranks]}
+                       for wid, ranks in ranks_by_entry.items()]
+    return content
+
+
+class FakeCompile:
+    """Stands in for build.compile_tex: scripted page counts for the CV, 1 page for the letter."""
+    def __init__(self, cv_pages, letter_pages=1):
+        self.cv_pages, self.letter_pages, self.cv_texts = list(cv_pages), letter_pages, []
+
+    def __call__(self, tex, out_dir, name, cmd, signature=None):
+        if name == "cv":
+            self.cv_texts.append(tex)
+            pages = self.cv_pages.pop(0) if len(self.cv_pages) > 1 else self.cv_pages[0]
+        else:
+            pages = self.letter_pages
+        return build.BuildResult(Path(out_dir) / f"{name}.pdf", pages)
+
+
+class Build(unittest.TestCase):
+    def run_build(self, content, fake):
+        return build.build_documents(sample_facts(), content, {"company": "Acme"}, "en", Path(tempfile.mkdtemp()),
+                                     ["tectonic"], TODAY, None, compile=fake)
+
+    def test_trims_lowest_ranked_until_two_pages(self):
+        fake = FakeCompile([3, 3, 2])
+        result = self.run_build(ranked_content({"w0": [1, 2, 5], "w1": [1, 2, 3, 4]}), fake)
+        self.assertEqual(result["dropped"], ["w0 bullet rank 5", "w1 bullet rank 4"])
+        self.assertEqual((result["cv_pages"], result["letter_pages"]), (2, 1))
+        self.assertNotIn("w0 bullet rank 5", fake.cv_texts[-1])
+
+    def test_never_below_two_bullets_per_entry(self):
+        with self.assertRaises(build.BuildError) as err:
+            self.run_build(ranked_content({"w0": [1, 2], "w1": [1, 2, 9]}), FakeCompile([3]))
+        self.assertIn("2 pages", str(err.exception))
+
+    def test_gives_up_after_five_rounds(self):
+        fake = FakeCompile([3])
+        with self.assertRaises(build.BuildError):
+            self.run_build(ranked_content({"w0": list(range(1, 10)), "w1": list(range(1, 10))}), fake)
+        self.assertEqual(len(fake.cv_texts), 6)
+
+    def test_letter_over_one_page_fails(self):
+        with self.assertRaises(build.BuildError) as err:
+            self.run_build(sample_content(), FakeCompile([2], letter_pages=2))
+        self.assertIn("cover letter", str(err.exception).lower())
+
+    def test_missing_compiler_message(self):
+        with self.assertRaises(build.BuildError) as err:
+            build.latex_cmd({"applier": {"latex_cmd": ["C:/nope/tectonic.exe", "-X", "compile"]}})
+        self.assertIn("not found", str(err.exception))
+
+    def test_compile_tex_runs_command_and_reads_pages(self):
+        d = Path(tempfile.mkdtemp())
+        script = d / "fakelatex.py"
+        script.write_text(FAKE_COMPILER, encoding="utf-8")
+        out = d / "out"
+        result = build.compile_tex("hello", out, "cv", [sys.executable, str(script)])
+        self.assertEqual((result.pages, result.pdf.name), (2, "cv.pdf"))
+        self.assertFalse((out / "cv.tex").exists())
+        with self.assertRaises(build.BuildError) as err:
+            build.compile_tex("BROKEN", out, "letter", [sys.executable, str(script)])
+        self.assertIn("Undefined control sequence", str(err.exception))
 
 
 if __name__ == "__main__":
