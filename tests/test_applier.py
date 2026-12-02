@@ -12,7 +12,7 @@ from pathlib import Path
 
 import sys
 
-from jobhunter.applier import bank, build, latex, profile, style
+from jobhunter.applier import bank, build, latex, profile, style, validate
 
 TECTONIC = os.path.expandvars(r"%LOCALAPPDATA%\Programs\tectonic\tectonic.exe")
 TODAY = date(2026, 12, 2)
@@ -319,6 +319,82 @@ class Bank(unittest.TestCase):
             entries = bank.add(entries, entry_id=f"w{i}", base=0, lang="en", text=f"line {i}", keywords=kws)
         chosen = bank.select(entries, "Playwright and Python test automation", limit=2)
         self.assertEqual([e["text"] for e in chosen], ["line 1", "line 2"])
+
+
+
+def claude_content(lang="en", work=None, skills=None):
+    """Claude's raw output shape (before validation)."""
+    c = sample_content(lang)
+    c["work"] = work if work is not None else [
+        {"id": "w0", "bullets": [{"text": "Wrote 200 Playwright tests for checkout.", "base": 0, "rank": 1},
+                                 {"text": "Set up CI runs in GitHub Actions for every pull request.", "base": 1,
+                                  "rank": 2},
+                                 {"text": "Mentored two juniors on API testing.", "base": None, "rank": 3}]},
+        {"id": "w1", "bullets": [{"text": "Ran manual regression checks.", "base": 0, "rank": 1}]},
+    ]
+    c["projects"] = [{"id": "p0", "bullets": [{"text": "Built a shared Playwright library.", "base": 0, "rank": 1}]}]
+    if skills is not None:
+        c["skills"] = skills
+    return c
+
+
+class Validate(unittest.TestCase):
+    def check(self, content, lang="en", bank_entries=()):
+        return validate.check(content, sample_facts(), list(bank_entries), lang)
+
+    def test_statuses(self):
+        out = self.check(claude_content())
+        b = out["work"][0]["bullets"]
+        self.assertEqual([x["status"] for x in b], ["unchanged", "edited", "new"])
+        self.assertEqual(b[1]["original"], "Set up CI runs in GitHub Actions.")
+        self.assertEqual([x["key"] for x in b], ["w0.0", "w0.1", "w0.2"])
+        self.assertIsNone(b[0]["decision"])
+        de = claude_content("de", work=[{"id": "w0", "bullets": [
+            {"text": "Schrieb 200 Playwright-Tests für den Checkout.", "base": 0, "rank": 1}]}])
+        self.assertEqual(self.check(de, "de")["work"][0]["bullets"][0]["status"], "translated")
+
+    def test_number_not_in_profile_flagged(self):
+        work = [{"id": "w0", "bullets": [{"text": "Wrote 300 Playwright tests for checkout.", "base": 0, "rank": 1},
+                                         {"text": "Wrote 200 Playwright UI tests for checkout.", "base": 0,
+                                          "rank": 2}]}]
+        b = self.check(claude_content(work=work))["work"][0]["bullets"]
+        self.assertTrue(any('"300"' in f for f in b[0]["flags"]))
+        self.assertFalse(any("number" in f for f in b[1]["flags"]))
+        self.assertEqual(validate.numbers("Cut 4 days to 3,5 h for 100+ tests (95%)"), {"4", "3,5", "100+", "95%"})
+
+    def test_unknown_skill_removed_with_note(self):
+        out = self.check(claude_content(skills=[{"domain": "Test Automation", "items": ["Playwright", "Kubernetes"]}]))
+        self.assertEqual(out["skills"], [{"domain": "Test Automation", "items": ["Playwright"]}])
+        self.assertTrue(any("Kubernetes" in n for n in out["notes"]))
+
+    def test_unknown_id_rejected(self):
+        with self.assertRaises(validate.ValidationError):
+            self.check(claude_content(work=[{"id": "w9", "bullets": []}]))
+
+    def test_empty_entry_falls_back_to_profile(self):
+        work = claude_content()["work"]
+        work[1]["bullets"] = []
+        b = self.check(claude_content(work=work))["work"][1]["bullets"]
+        self.assertEqual([x["text"] for x in b], ["Ran manual regression checks.", "Filed bugs in Jira."])
+        self.assertEqual({x["status"] for x in b}, {"unchanged"})
+
+    def test_bank_line_counts_as_unchanged_only_same_lang(self):
+        entries = bank.add([], entry_id="w0", base=None, lang="en", text="Mentored two juniors on API testing.",
+                           keywords=set())
+        self.assertEqual(self.check(claude_content(), "en", entries)["work"][0]["bullets"][2]["status"], "unchanged")
+        de = claude_content("de")
+        self.assertEqual(self.check(de, "de", entries)["work"][0]["bullets"][2]["status"], "new")
+
+    def test_style_hits_become_flags(self):
+        work = [{"id": "w0", "bullets": [{"text": "Spearheaded a seamless rollout.", "base": None, "rank": 1}]}]
+        out = self.check(claude_content(work=work))
+        self.assertIn("sounds generated: 'spearheaded'", out["work"][0]["bullets"][0]["flags"])
+        content = claude_content()
+        content["profile"] = "A passionate tester with 9 years."
+        out = self.check(content)
+        self.assertTrue(any("passionate" in f for f in out["profile_flags"]))
+        self.assertTrue(any('"9"' in f for f in out["profile_flags"]))
+        self.assertEqual(len(out["cover_letter"]["paragraph_flags"]), 2)
 
 
 if __name__ == "__main__":
