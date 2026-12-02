@@ -2,11 +2,18 @@
 All profiles here are made up; no test calls Claude or needs a LaTeX compiler (except the guarded smoke test)."""
 import json
 import os
+import re
+import shutil
+import subprocess
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
-from jobhunter.applier import profile, style
+from jobhunter.applier import latex, profile, style
+
+TECTONIC = os.path.expandvars(r"%LOCALAPPDATA%\Programs\tectonic\tectonic.exe")
+TODAY = date(2026, 12, 2)
 
 # A made-up applicant (never a real person's data).
 PERSONAL = {
@@ -91,6 +98,118 @@ class Style(unittest.TestCase):
 
     def test_humanizer_vendored_verbatim(self):
         self.assertIn("humanizer", style.humanizer_text().lower())
+
+
+
+
+def sample_content(lang="en"):
+    return {
+        "language": lang,
+        "headline": "QA Engineer",
+        "profile": "QA engineer with 3 years of Playwright and API tests.",
+        "work": [
+            {"id": "w0", "bullets": [{"text": "Wrote 200 Playwright tests for checkout.", "rank": 1},
+                                     {"text": "Tested 40 REST endpoints in Postman.", "rank": 2}]},
+            {"id": "w1", "bullets": [{"text": "Ran manual regression checks.", "rank": 1}]},
+        ],
+        "skills": [{"domain": "Test Automation", "items": ["Pytest", "Playwright"]}],
+        "projects": [{"id": "p0", "bullets": [{"text": "Built a shared Playwright library.", "rank": 1}]}],
+        "cover_letter": {"subject": "Application for QA Engineer", "salutation": "Dear hiring team,",
+                         "paragraphs": ["I cut test time by 100% & more.", "Second paragraph."],
+                         "closing": "Kind regards,"},
+        "notes": [],
+    }
+
+
+class Latex(unittest.TestCase):
+    def test_escape_specials_and_emoji(self):
+        self.assertEqual(latex.escape("100% C# a_b & {x} ~ ^ \ $ \U0001F600"),
+                         r"100\% C\# a\_b \& \{x\} \textasciitilde{} \textasciicircum{} \textbackslash{} \$ ")
+        self.assertEqual(latex.escape('say "hi"'), r"say \textquotedbl{}hi\textquotedbl{}")
+
+    def test_render_cv_en_and_de_headings(self):
+        f = sample_facts()
+        en = latex.render_cv(f, sample_content("en"), "en", TODAY, None)
+        de = latex.render_cv(f, sample_content("de"), "de", TODAY, None)
+        self.assertIn("Work History", en)
+        self.assertIn("Berufserfahrung", de)
+        for tex in (en, de):
+            self.assertIn("QA Engineer", tex)
+            self.assertIn("Acme GmbH", tex)
+            self.assertIn("01.2023 – 12.2025", tex)
+        self.assertIn(r"\usepackage[ngerman]{babel}", de)
+        self.assertIn("Berlin, 02.12.2026", en)
+
+    def test_titles_dates_from_profile_not_content(self):
+        content = sample_content()
+        content["work"][0].update({"job_title": "CEO", "start_date": "01.1999"})
+        tex = latex.render_cv(sample_facts(), content, "en", TODAY, None)
+        self.assertNotIn("CEO", tex)
+        self.assertNotIn("1999", tex)
+
+    def test_entry_missing_from_content_prints_profile_bullets(self):
+        content = sample_content()
+        content["work"] = content["work"][:1]
+        tex = latex.render_cv(sample_facts(), content, "en", TODAY, None)
+        self.assertIn("Junior Tester", tex)
+        self.assertIn("Filed bugs in Jira.", tex)
+
+    def test_leading_dash_in_saved_bullets_removed(self):
+        p = profile.load(profile_dir())
+        p["experience"]["projects"][0]["descriptions"] = ["– Built a library.", "- Skills used: Git"]
+        self.assertEqual(profile.facts(p)["projects"][0]["bullets"], ["Built a library.", "Skills used: Git"])
+
+    def test_language_level_with_brackets_not_doubled(self):
+        f = sample_facts()
+        f["languages"] = [{"language": "English", "proficiency": "C2 (Proficient)"},
+                          {"language": "German", "proficiency": "B1"}]
+        tex = latex.render_cv(f, sample_content(), "en", TODAY, None)
+        self.assertIn("English – C2 (Proficient) | German (B1)", tex)
+
+    def test_optional_sections_omitted(self):
+        f = sample_facts()
+        f.update(projects=[], certifications=[], achievements=[])
+        content = sample_content()
+        content["projects"] = []
+        tex = latex.render_cv(f, content, "en", TODAY, None)
+        for absent in ("Projects", "Certifications", r"\includegraphics"):
+            self.assertNotIn(absent, tex)
+        self.assertIn(r"\includegraphics", latex.render_cv(f, content, "en", TODAY, Path("signature.png")))
+
+    def test_availability_and_permit_lines(self):
+        f = sample_facts()
+        self.assertIn(r"\textbf{Available immediately.}", latex.render_cv(f, sample_content(), "en", TODAY, None))
+        self.assertIn(r"\textbf{Ab sofort verfügbar.}", latex.render_cv(f, sample_content("de"), "de", TODAY, None))
+        self.assertNotIn("Work permit", latex.render_cv(f, sample_content(), "en", TODAY, None))
+        f["work_permit"] = "Work permit: EU Blue Card – no sponsorship required"
+        self.assertIn("EU Blue Card", latex.render_cv(f, sample_content(), "en", TODAY, None))
+        self.assertIn("EU Blue Card", latex.render_letter(f, sample_content(), {"company": "Acme"}, "en", TODAY, None))
+
+    def test_letter_render(self):
+        tex = latex.render_letter(sample_facts(), sample_content(), {"company": "Zeta & Co", "location": "Berlin"},
+                                  "en", TODAY, None)
+        for part in ("Application for QA Engineer", "Dear hiring team,", r"100\% \& more.", "Second paragraph.",
+                     "Kind regards,", r"Zeta \& Co", "Alex Muster"):
+            self.assertIn(part, tex)
+
+    @unittest.skipUnless(os.path.isfile(TECTONIC), "Tectonic not installed")
+    def test_real_compile_smoke(self):
+        d = tempfile.mkdtemp()
+        try:
+            for lang in ("en", "de"):
+                for kind, tex in (("cv", latex.render_cv(sample_facts(), sample_content(lang), lang, TODAY, None)),
+                                  ("letter", latex.render_letter(sample_facts(), sample_content(lang),
+                                                                 {"company": "Acme"}, lang, TODAY, None))):
+                    name = f"{kind}_{lang}"
+                    Path(d, name + ".tex").write_text(tex, encoding="utf-8")
+                    r = subprocess.run([TECTONIC, "-X", "compile", "--keep-logs", name + ".tex"], cwd=d,
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                    self.assertEqual(r.returncode, 0, r.stderr[-800:])
+                    log = Path(d, name + ".log").read_text(encoding="utf-8", errors="replace")
+                    pages = int(re.search(r"Output written on .*?\((\d+) pages?", log).group(1))
+                    self.assertLessEqual(pages, 2 if kind == "cv" else 1, name)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

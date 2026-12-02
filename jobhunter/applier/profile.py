@@ -22,6 +22,14 @@ def load(profile_dir):
     return out
 
 
+_LEADING_DASH = re.compile(r"^\s*[-–—•]\s*")
+
+
+def _bullets(items):
+    """Saved bullet texts without a leading dash (older imports kept the "– " of the PDF)."""
+    return [t for t in (_LEADING_DASH.sub("", b or "").strip() for b in items or []) if t]
+
+
 def _items(technologies):
     return [t.strip() for t in re.split(r"[|,]", technologies or "") if t.strip()]
 
@@ -54,7 +62,7 @@ def facts(p):
             "company_location": w.get("company_location") or "",
             "start_date": w.get("start_date") or "",
             "end_date": w.get("end_date") or "",
-            "bullets": [b for b in w.get("responsibilities") or [] if b],
+            "bullets": _bullets(w.get("responsibilities")),
         } for i, w in enumerate(exp.get("professional_experience") or [])],
         "education": [dict(e) for e in prof.get("education") or []],
         "skills": [{"domain": s.get("domain") or "", "items": _items(s.get("technologies"))}
@@ -66,7 +74,7 @@ def facts(p):
             "start_date": pr.get("start_date") or "",
             "end_date": pr.get("end_date") or "",
             "location": pr.get("location") or "",
-            "bullets": [b for b in pr.get("descriptions") or [] if b],
+            "bullets": _bullets(pr.get("descriptions")),
         } for i, pr in enumerate(exp.get("projects") or [])],
         "certifications": [dict(c) for c in prof.get("certifications") or []],
         "achievements": [dict(a) for a in prof.get("achievements") or []],

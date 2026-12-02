@@ -1,0 +1,86 @@
+% Shared preamble for the CV and the cover letter: the user's layout (blue accent, date column, dash bullets).
+% Built with Tectonic (XeTeX): fontspec + TeX Gyre Heros (a Helvetica clone). Ligatures are off so job sites can
+% search the PDF text ("Artificial", not a single "fi" glyph). Do not load fontenc/inputenc/helvet here: under XeTeX
+% they drop typed characters such as ’ – —.
+\documentclass[10pt, a4paper]{article}
+
+\usepackage{fontspec}
+\setmainfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic, Ligatures={NoCommon}]
+\setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic, Ligatures={NoCommon}]
+\renewcommand{\familydefault}{\sfdefault}
+%%BABEL%%
+\usepackage[top=1.6cm, bottom=1.6cm, left=2cm, right=2cm]{geometry}
+\usepackage[dvipsnames,svgnames,table]{xcolor}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{calc}
+\usepackage{titlesec}
+\usepackage{needspace}
+\usepackage{etoolbox}
+
+\definecolor{accentblue}{RGB}{30,120,180}
+\usepackage[colorlinks=true, urlcolor=accentblue, linkcolor=accentblue]{hyperref}
+
+\newlength{\datecolwidth}
+\setlength{\datecolwidth}{3.1cm}
+\newlength{\bodycolwidth}
+\AtBeginDocument{\setlength{\bodycolwidth}{\textwidth - \datecolwidth - 6pt}}
+
+\setlength{\parskip}{0pt}
+\setlength{\parindent}{0pt}
+
+\titleformat{\section}
+  {\large\bfseries\color{black}}{}{0em}{}
+  [\vspace{-6pt}{\color{accentblue}\rule{\linewidth}{1.2pt}}]
+\titlespacing*{\section}{0pt}{12pt}{7pt}
+% keep a heading together with the first lines of its section (replaces the hand-placed \vspace page break)
+\pretocmd{\section}{\needspace{6\baselineskip}}{}{}
+
+\pagestyle{empty}
+
+\newcommand{\jobtitle}[1]{\textcolor{accentblue}{\textbf{#1}}}
+
+\newenvironment{cvbullets}{%
+  \begin{itemize}[
+      leftmargin=1.2em,
+      rightmargin=0pt,
+      label={\color{accentblue}\textendash},
+      topsep=0pt,
+      partopsep=0pt,
+      parsep=0pt,
+      itemsep=2pt
+    ]}{\end{itemize}}
+
+% Date & location | title, company, bullets
+\newcommand{\cventryfull}[4]{%
+  \noindent\begin{tabular}{@{}%
+    >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
+    >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}%
+    #1 & \jobtitle{#3} \newline \textbf{#2} \vspace{2pt} #4%
+  \end{tabular}}
+
+% Date & location | title, bullets (projects)
+\newcommand{\cventryshort}[3]{%
+  \noindent\begin{tabular}{@{}%
+    >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
+    >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}%
+    #1 & \jobtitle{#2} \vspace{2pt} #3%
+  \end{tabular}}
+
+% Date & location | degree, bullets (education)
+\newcommand{\cventryedu}[3]{%
+  \noindent\begin{tabular}{@{}%
+    >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
+    >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}%
+    #1 & \textbf{#2} \vspace{2pt} #3%
+  \end{tabular}}
+
+% label column | bullet text (skills, certifications)
+\newcommand{\cvrow}[2]{#1 & \vspace{-7pt} \begin{cvbullets} \item #2 \end{cvbullets} \\[4pt]}
+\newcommand{\cvtable}[1]{%
+  \noindent\begin{tabular}{@{}%
+    >{\small\raggedright\arraybackslash}p{\datecolwidth}@{\hspace{6pt}}%
+    >{\raggedright\arraybackslash}p{\bodycolwidth}@{}}
+  #1
+  \end{tabular}}
