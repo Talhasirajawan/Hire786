@@ -141,6 +141,30 @@ Files stay on your computer, all git-ignored: profiles in `AI Agent Frontend/`, 
 your portal password, date of birth, gender, address, salary or contact details. `applier.engine: workyai` brings
 back the old WorkyAI exe.
 
+### Apply with the HIRETRON browser (part 2)
+Job boards usually store only a snippet of the ad, and the application form sits behind a click or two. The job card's
+second row works with HIRETRON's own Edge window (separate profile in `data/applier/browser/`, so your portal
+logins stay there):
+
+1. **Open in HIRETRON browser** opens the job link. Click through to the full ad, then **Use this page for CV**:
+   HIRETRON reads the page (also ads inside frames), saves it as the job description and generates the CV and
+   cover letter from it. Review as usual.
+2. Click through to the application form, then **Fill form**: name, email, phone, city, LinkedIn / GitHub /
+   website, the CV and cover letter PDFs, your saved answers, and Claude's answers to new free-text questions
+   (one small `claude -p` call). Filled fields get a blue outline (amber: Claude wrote it, check it). Salary, visa,
+   gender, disability, date of birth and consent boxes stay empty for you unless you saved an answer for exactly
+   that question. It only fills empty fields, never clicks a button and never submits. A form with several pages:
+   go to the next page and click Fill form again.
+3. **Remember answers** stores your final answers for the next form (`data/applier/answers.json`); it asks before
+   storing answers to personal questions. **Open folder** opens the job's application folder.
+
+HIRETRON refuses to fill forms on LinkedIn, XING, StepStone, Indeed and Glassdoor: their terms forbid automation.
+Command line: `python main.py apply-fill <job id>` fills the form open in the HIRETRON browser.
+
+Security: while the HIRETRON browser is open, programs on this computer can control it through its local debugging
+port (127.0.0.1, `applier.browser_port`, default 9333). It is a separate profile, so your normal browser is not
+affected; close the window when you are done applying.
+
 ### Use it with your own Claude subscription
 Anyone can run this with their own account: clone the repo, do the setup above with **your own** Claude Code login
 and **your own** CV. Nothing personal is in the repo. One Claude account per person: never share a login, and do

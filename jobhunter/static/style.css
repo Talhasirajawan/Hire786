@@ -1443,3 +1443,13 @@ pre, code { font-family: var(--font-mono); font-size: 12px; }
 .review-actions { display: flex; gap: 6px; margin-top: 6px; }
 .review-edit { width: 100%; min-height: 64px; margin-top: 4px; font: inherit; }
 .review-translated summary { cursor: pointer; margin-top: 12px; }
+
+/* ================================================================ HIRETRON browser (Claude applier part 2) */
+.apply-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.fill-report-slot:empty { display: none; }
+.fill-report { margin-top: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+.fill-report h5 { margin: 10px 0 4px; }
+.fill-report-msg { font-weight: 600; }
+.fill-line { padding: 2px 0; color: var(--text-muted); }
+.fill-line.claude { color: var(--warning-text); }
+.fill-line.left { color: var(--text); }

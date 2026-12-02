@@ -1590,6 +1590,28 @@ function createJobCard(j){
 
   card.appendChild(actBar);
 
+  // Claude applier part 2: the HIRETRON browser (you browse, HIRETRON reads the page and fills the form)
+  const applyRow = el("div", "apply-row");
+  const fillSlot = el("div", "fill-report-slot");
+  const rowBtn = (label, title, fn) => {
+    const b = el("button", "btn sm ghost", label);
+    b.title = title;
+    b.onclick = () => fn(b);
+    applyRow.appendChild(b);
+    return b;
+  };
+  rowBtn("Open in HIRETRON browser", "Opens the job link in HIRETRON's own Edge window; click through to the full ad or the application form there",
+    () => browserOpen(j));
+  rowBtn("Use this page for CV", "Reads the full job ad from the page open in the HIRETRON browser, then generates the CV and cover letter",
+    () => usePageForCv(j, modelSel, langSel));
+  rowBtn("Fill form", "Fills the application form open in the HIRETRON browser. Never submits: you check and submit",
+    b => fillForm(j, fillSlot, b));
+  rowBtn("Remember answers", "Saves your answers to the questions on the open form for the next application",
+    () => rememberAnswers(j));
+  rowBtn("Open folder", "Opens the folder with this job's CV and cover letter", () => openFolder(j));
+  card.appendChild(applyRow);
+  card.appendChild(fillSlot);
+
   const aiProgressSlot = el("div", "ai-app-progress-slot");
   const existingAiState = aiAppStates.get(j.id);
   applyAiButtonState(generateBtn, existingAiState);
@@ -1605,6 +1627,91 @@ function createJobCard(j){
   }
 
   return card;
+}
+
+/* ================================================================ HIRETRON BROWSER (Claude applier part 2) */
+const FILL_SOURCE = {profile: "your profile", saved: "saved answer", file: "file", claude: "Claude: check it"};
+const LEFT_REASON = {sensitive: "personal question: answer it yourself", consent: "consent: tick it yourself",
+  choice: "choice: pick it yourself", "no answer": "no answer", file: "other file: upload it yourself",
+  "could not fill": "could not fill"};
+
+async function browserOpen(j){
+  try {
+    await api("/api/browser/open", {id: j.id});
+    toast("Opened in the HIRETRON browser. Click through to the full ad or the application form there.");
+  } catch(e){ toast(e.message, true); }
+}
+
+async function usePageForCv(j, modelSel, langSel){
+  let page;
+  try { page = await api("/api/browser/page"); } catch(e){ toast(e.message, true); return; }
+  if(!window.confirm(`Use this page for "${j.title}" (${j.company || "?"})?\n\n${page.title}\n${page.url}`)) return;
+  const st = {phase: "preparing", startedAt: Date.now(), finishedAt: null, message: "Reading the page…",
+              pollTimer: null, tickTimer: null, agentError: ""};
+  aiAppStates.set(j.id, st);
+  syncAiAppCardUI(j.id);
+  try {
+    await api("/api/job/use-page", {id: j.id, model: modelSel.value, lang: langSel.value});
+    st.phase = "running";
+    st.startedAt = Date.now();
+    st.message = "Generating from the full job ad…";
+    syncAiAppCardUI(j.id);
+    toast("Generating from the full job ad…");
+    startAiAppPolling(j);
+  } catch(e){
+    clearAiAppTimers(st);
+    st.phase = "failed";
+    st.finishedAt = Date.now();
+    st.message = "Failed: " + e.message;
+    syncAiAppCardUI(j.id);
+    toast(e.message, true);
+  }
+}
+
+function renderFillReport(slot, r){
+  slot.innerHTML = "";
+  const box = el("section", "fill-report");
+  box.appendChild(el("div", "fill-report-msg", r.message || ""));
+  if((r.filled || []).length){
+    box.appendChild(el("h5", "", `Filled (${r.filled.length})`));
+    for(const f of r.filled){
+      box.appendChild(el("div", "fill-line " + (f.source === "claude" ? "claude" : ""),
+        `${f.label} · ${FILL_SOURCE[f.source] || f.source}`));
+    }
+  }
+  if((r.left || []).length){
+    box.appendChild(el("h5", "", `Left for you (${r.left.length})`));
+    for(const f of r.left) box.appendChild(el("div", "fill-line left", `${f.label} · ${LEFT_REASON[f.reason] || f.reason}`));
+  }
+  slot.appendChild(box);
+}
+
+async function fillForm(j, slot, btn){
+  btn.disabled = true;
+  btn.textContent = "Filling…";
+  try {
+    const r = await api("/api/application/fill", {id: j.id});
+    renderFillReport(slot, r);
+    toast(r.message);
+  } catch(e){ toast(e.message, true); }
+  btn.disabled = false;
+  btn.textContent = "Fill form";
+}
+
+async function rememberAnswers(j){
+  const sensitive = window.confirm("Also remember your answers to salary, visa or other personal questions on this page?\n\n" +
+    "OK = yes, remember those too\nCancel = only the normal questions");
+  try {
+    const r = await api("/api/application/remember", {id: j.id, include_sensitive: sensitive});
+    toast(`Remembered ${r.saved} answer(s) for next time`);
+  } catch(e){ toast(e.message, true); }
+}
+
+async function openFolder(j){
+  try {
+    const r = await api("/api/application/open-folder", {id: j.id});
+    toast("Opened " + r.opened);
+  } catch(e){ toast(e.message === "no application for this job" ? "No CV yet: generate one first" : e.message, true); }
 }
 
 /* ================================================================ APPLICATION REVIEW (Claude applier) */

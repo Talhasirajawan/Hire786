@@ -58,3 +58,16 @@ python main.py apply-rebuild <job id>
 
 Report the page counts and the two files: `<folder>/cv.pdf` and `<folder>/cover_letter.pdf`. Remind the user to
 read both PDFs before applying. They submit the application themselves.
+
+## 5. Optional: fill the application form
+
+Only when the user asks. They open the job in the HIRETRON browser (dashboard: Open in HIRETRON browser) and click
+through to the employer's application form. Then:
+
+```
+python main.py apply-fill <job id>
+```
+
+Show the report: what was filled (Claude-written answers must be checked) and what is left for the user. Never
+submit, never click buttons. LinkedIn, XING, StepStone, Indeed and Glassdoor are refused: the user fills those by
+hand.

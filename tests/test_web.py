@@ -19,6 +19,7 @@ from jobhunter import pipeline, scoring
 from jobhunter.core import Job
 from jobhunter.db import DB
 from jobhunter.applier import run as applier_run
+from jobhunter.applier.browser import BrowserError
 from jobhunter.web import make_server
 from tests.test_applier import EXPERIENCE, FAKE_COMPILER, PERSONAL, PROFILE_DATA, FakeClaude
 
@@ -29,6 +30,34 @@ def fake(jobs):
             time.sleep(0.01)
             yield copy.deepcopy(j)
     return SimpleNamespace(fetch=fetch)
+
+
+class FakeActions:
+    """Stands in for the HIRETRON browser in dashboard tests."""
+    def __init__(self):
+        self.opened, self.text, self.page_error, self.calls = [], "", None, []
+
+    def open(self, url):
+        self.opened.append(url)
+
+    def page(self):
+        if self.page_error:
+            raise BrowserError(self.page_error)
+        return {"url": "https://acme.jobs.personio.de/job/1", "title": "QA Engineer - Acme"}
+
+    def read(self):
+        return {"url": "https://acme.jobs.personio.de/job/1", "title": "QA Engineer - Acme", "text": self.text}
+
+    def fill(self, job, cfg, profile_dir, data_dir):
+        self.calls.append(("fill", job["id"], job["title"]))
+        return {"url": "u", "filled": [{"label": "First name", "source": "profile"}], "left": [], "message": "ok"}
+
+    def remember(self, data_dir, include_sensitive=False):
+        self.calls.append(("remember", include_sensitive))
+        return 2
+
+    def open_folder(self, path):
+        self.calls.append(("folder", str(path)))
 
 
 class DashboardTest(unittest.TestCase):
@@ -71,9 +100,11 @@ class DashboardTest(unittest.TestCase):
             Job(source="arbeitnow", title="Bäcker", company="Brot", url="https://x/2"),
         ])}
         self.agent_restart_calls = 0
+        self.actions = FakeActions()
         self.srv = make_server(cfg, 0, cfg_path=self.cfg_path, env_path=self.env,
                                agent_restart=self._restart_agent,
-                               application_profile_dir=self.application_profile_dir)
+                               application_profile_dir=self.application_profile_dir,
+                               browser_actions=lambda c, d: self.actions)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -325,6 +356,57 @@ class DashboardTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as err:
                 self.raw(f"/api/application/file?id={jid}&name={name}")
             self.assertEqual(err.exception.code, 404)
+
+    # ------------------------------------------------------------------ part 2: HIRETRON browser
+    def test_browser_open_uses_apply_url(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        detail = self.get(f"/api/job?id={jid}")
+        self.assertEqual(self.post("/api/browser/open", {"id": jid})["opened"],
+                         detail.get("apply_url") or detail["url"])
+        self.assertEqual(self.actions.opened, [detail.get("apply_url") or detail["url"]])
+
+    def test_use_page_saves_and_starts(self):
+        self.use_claude("print('application: done')\n")
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.actions.text = "Too short."
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post("/api/job/use-page", {"id": jid})
+        self.assertEqual(err.exception.code, 400)
+        self.assertIn("This page has little text: open the full job ad first",
+                      json.loads(err.exception.read())["error"])
+        self.actions.text = "Full ad. " * 100
+        self.assertTrue(self.post("/api/job/use-page", {"id": jid, "model": "opus"})["started"])
+        self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
+        self.assertEqual(self.get(f"/api/job?id={jid}")["description"], ("Full ad. " * 100).strip())
+
+    def test_fill_and_remember_endpoints(self):
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.assertEqual(self.post("/api/application/fill", {"id": jid})["filled"][0]["label"], "First name")
+        self.assertEqual(self.post("/api/application/remember", {"id": jid, "include_sensitive": True}),
+                         {"saved": 2})
+        self.assertEqual([c[0] for c in self.actions.calls], ["fill", "remember"])
+        self.assertTrue(self.actions.calls[1][1])
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post("/api/application/open-folder", {"id": jid})
+        self.assertEqual(err.exception.code, 404)
+        self.make_application(jid)
+        self.assertTrue(self.post("/api/application/open-folder", {"id": jid})["opened"])
+        self.assertEqual(self.actions.calls[-1][0], "folder")
+
+    def test_browser_error_is_400(self):
+        self.actions.page_error = "Open the HIRETRON browser first"
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.get("/api/browser/page")
+        self.assertEqual(err.exception.code, 400)
+        self.assertIn("Open the HIRETRON browser first", json.loads(err.exception.read())["error"])
+        self.actions.page_error = None
+        self.assertEqual(self.get("/api/browser/page")["title"], "QA Engineer - Acme")
+
+    def test_app_js_has_part2_buttons(self):
+        app_js = self.raw("/static/app.js").read()
+        for part in (b"Open in HIRETRON browser", b"Use this page for CV", b"Fill form", b"Remember answers",
+                     b"Open folder", b"/api/application/fill", b"/api/job/use-page"):
+            self.assertIn(part, app_js)
 
     def test_run_button_fetches_and_records_history(self):
         self.assertTrue(self.post("/api/run", {"sources": ["arbeitnow"], "force": True})["started"])

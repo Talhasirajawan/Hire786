@@ -161,6 +161,27 @@ def cmd_apply_rebuild(a, cfg):
           + (f", dropped {len(r['dropped'])} line(s) to fit" if r["dropped"] else ""))
 
 
+def cmd_apply_fill(a, cfg):
+    """Fill the application form open in the HIRETRON browser for one job (never submits)."""
+    from jobhunter.applier import forms
+    from jobhunter.applier.browser import BrowserError, HiretronBrowser
+    profile_dir, data_dir = _applier_paths(a, cfg)
+    row = DB(cfg["db_path"]).con.execute("SELECT id, title, company, description FROM jobs WHERE id=?",
+                                         (a.job_id,)).fetchone()
+    if not row:
+        _apply_fail(f"job {a.job_id} not found")
+    try:
+        r = forms.fill_open_page(HiretronBrowser(cfg, data_dir), job=dict(row), cfg=cfg, profile_dir=profile_dir,
+                                 data_dir=data_dir)
+    except BrowserError as e:
+        _apply_fail(str(e))
+    print(r["message"])
+    for f in r["filled"]:
+        print(f"  filled: {f['label']} ({f['source']})")
+    for f in r["left"]:
+        print(f"  left for you: {f['label']} ({f['reason']})")
+
+
 def cmd_serve(a, cfg):
     from jobhunter.web import serve
     proc = agent.start()
@@ -227,6 +248,9 @@ def parse_args():
     ab = sub.add_parser("apply-rebuild", help="rebuild the PDFs of a generated application after review")
     ab.add_argument("job_id", type=int)
     ab.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
+    af = sub.add_parser("apply-fill", help="fill the form open in the HIRETRON browser for a job (never submits)")
+    af.add_argument("job_id", type=int)
+    af.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
     return p.parse_args()
 
 
@@ -250,7 +274,8 @@ def main():
 COMMANDS = {"run": cmd_run, "inspect": cmd_inspect, "check-slugs": cmd_check_slugs, "top": cmd_top,
             "export": cmd_export, "status": cmd_status, "rescore": cmd_rescore, "backfill": cmd_backfill,
             "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot,
-            "apply": cmd_apply, "apply-review": cmd_apply_review, "apply-rebuild": cmd_apply_rebuild}
+            "apply": cmd_apply, "apply-review": cmd_apply_review, "apply-rebuild": cmd_apply_rebuild,
+            "apply-fill": cmd_apply_fill}
 
 
 if __name__ == "__main__":

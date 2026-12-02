@@ -344,3 +344,35 @@ def remember_open_page(browser, *, data_dir, include_sensitive=False):
             count += 1
     answers.save(answers_path(data_dir), entries)
     return count
+
+
+class BrowserActions:
+    """What the dashboard does with the HIRETRON browser (dashboard tests replace this object)."""
+
+    def __init__(self, cfg, data_dir):
+        from .browser import HiretronBrowser
+        self.browser = HiretronBrowser(cfg, data_dir)
+
+    def open(self, url):
+        self.browser.open_url(url)
+
+    def page(self):
+        return self.browser.page_info()
+
+    def read(self):
+        return self.browser.read_page()
+
+    def fill(self, job, cfg, profile_dir, data_dir):
+        return fill_open_page(self.browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir)
+
+    def remember(self, data_dir, include_sensitive=False):
+        return remember_open_page(self.browser, data_dir=data_dir, include_sensitive=include_sensitive)
+
+    def open_folder(self, path):
+        import os
+        import subprocess
+        import sys
+        if os.name == "nt":
+            os.startfile(str(path))  # noqa: S606 (a local folder the user asked to open)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])

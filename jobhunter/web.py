@@ -30,7 +30,9 @@ from .pipeline import SIZES
 from .sources import SOURCES, ats
 from .agent import stop_process_tree
 from .applier import build as applier_build
+from .applier import forms as applier_forms
 from .applier import run as applier
+from .applier.browser import BrowserError
 
 log = logging.getLogger("jobhunter")
 STATUSES = ["new", "interested", "applied", "interview", "rejected", "offer"]
@@ -517,7 +519,7 @@ class AutoRun(threading.Thread):
 
 # --------------------------------------------------------------------------- HTTP
 def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
-                agent_restart=None, application_profile_dir=None):
+                agent_restart=None, application_profile_dir=None, browser_actions=None):
     store = ConfigStore(cfg, cfg_path)
     runner = Runner(store, http_factory)
     sched = AutoRun(store, runner)
@@ -535,6 +537,9 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 shutil.copyfile(source, default)
     ai_requests = {}
     ai_requests_lock = threading.Lock()
+    # the HIRETRON browser (Claude applier part 2): one action at a time; tests pass their own actions
+    browser_actions = browser_actions or (lambda c, data_dir: applier_forms.BrowserActions(c, data_dir))
+    browser_lock = threading.Lock()
     if auto_run:
         sched.start()
 
@@ -601,6 +606,23 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         def _application_data_dir(self, c):
             return Path(c["db_path"]).resolve().parent
 
+        def _browser(self, c, action):
+            """Run one HIRETRON-browser action; its BrowserError becomes a 400 with the message."""
+            if not browser_lock.acquire(blocking=False):
+                return self._json({"error": "Another browser action is running"}, 409)
+            try:
+                return self._json(action(browser_actions(c, self._application_data_dir(c))))
+            except BrowserError as e:
+                return self._json({"error": str(e)}, 400)
+            finally:
+                browser_lock.release()
+
+        def _job_row(self, c, job_id):
+            row = self._db(c).con.execute(
+                "SELECT id, title, company, location, description, language, url, apply_url FROM jobs WHERE id=?",
+                (job_id,)).fetchone()
+            return dict(row) if row else None
+
         def do_GET(self):
             if not self._host_ok():
                 return self._send(403, '{"error":"forbidden host"}')
@@ -636,6 +658,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 if u.path == "/api/job":
                     d = job_detail(self._db(c), c, int(qs.get("id", 0)))
                     return self._json(d or {"error": "not found"}, 200 if d else 404)
+                if u.path == "/api/browser/page":
+                    return self._browser(c, lambda a: a.page())
                 if u.path == "/api/application":
                     job_id = int(qs.get("id", 0) or 0)
                     record = applier.load(job_id, self._application_data_dir(c))
@@ -811,6 +835,48 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                         process.log_path = log_path
                         ai_requests[job_id] = process
                     return self._json({"started": True, "job_id": job_id, "url": url})
+                if path == "/api/browser/open":
+                    job = self._job_row(c, int(body.get("id", 0)))
+                    if not job:
+                        return self._json({"error": "job not found"}, 404)
+                    url = str(job.get("apply_url") or job.get("url") or "")
+                    if not url.lower().startswith(("http://", "https://")):
+                        return self._json({"error": "This job has no link"}, 400)
+                    return self._browser(c, lambda a: (a.open(url), {"opened": url})[1])
+                if path == "/api/job/use-page":
+                    job_id = int(body.get("id", 0))
+                    if not self._job_row(c, job_id):
+                        return self._json({"error": "job not found"}, 404)
+                    if not browser_lock.acquire(blocking=False):
+                        return self._json({"error": "Another browser action is running"}, 409)
+                    try:
+                        page = browser_actions(c, self._application_data_dir(c)).read()
+                    except BrowserError as e:
+                        return self._json({"error": str(e)}, 400)
+                    finally:
+                        browser_lock.release()
+                    text = str(page.get("text") or "").strip()
+                    if len(text) < 300:
+                        return self._json({"error": "This page has little text: open the full job ad first"}, 400)
+                    text = text[:12000]
+                    db = self._db(c)
+                    db.con.execute("UPDATE jobs SET description=? WHERE id=?", (text, job_id))
+                    db.commit()
+                    return self._start_claude_application(c, job_id, text, body)
+                if path == "/api/application/fill":
+                    job = self._job_row(c, int(body.get("id", 0)))
+                    if not job:
+                        return self._json({"error": "job not found"}, 404)
+                    return self._browser(c, lambda a: a.fill(job, c, profile_dir, self._application_data_dir(c)))
+                if path == "/api/application/remember":
+                    sensitive = bool(body.get("include_sensitive"))
+                    return self._browser(c, lambda a: {"saved": a.remember(self._application_data_dir(c), sensitive)})
+                if path == "/api/application/open-folder":
+                    folder = applier.folder(int(body.get("id", 0)), self._application_data_dir(c))
+                    if not folder:
+                        return self._json({"error": "no application for this job"}, 404)
+                    browser_actions(c, self._application_data_dir(c)).open_folder(folder)
+                    return self._json({"opened": str(folder)})
                 if path == "/api/application/decide":
                     try:
                         return self._json(applier.decide(int(body.get("id", 0)), str(body.get("key", "")),
