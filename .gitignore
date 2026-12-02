@@ -22,3 +22,7 @@ AI Agent Backend/
 AI Agent Frontend/*.json
 AI Agent Frontend/*.json.tmp
 AI Agent Frontend/defaults/
+
+# Claude applier: signature, approved-lines bank, master CV, generated applications (personal data)
+data/applier/
+data/applications/
