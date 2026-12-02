@@ -66,6 +66,14 @@ use: spearheaded, leveraged, seamless, seamlessly, robust, passionate, dynamic, 
 lösungsorientiert, zielorientiert, and no chains of three or more nouns. At most one dash aside per paragraph.
 Vary how bullets start.
 
+## application
+
+How the ad asks people to apply. If it asks for an email application (it names an email address to send the
+application to), set `method` to "email", `email` to that address, `subject` to "Application for <job title>" /
+"Bewerbung als <Jobtitel>" (no gender tags), and `body` to a short email in the ad's language: three to five
+sentences, the role, that the CV and cover letter are attached, a request for an interview, the applicant's name.
+Otherwise set `method` to "form" and the other three to "".
+
 ## notes
 
 Short notes for the applicant: requirements of the ad the facts do not cover, and anything you were unsure about.

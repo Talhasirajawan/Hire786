@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from jobhunter.applier import answers, browser, forms
+from jobhunter.applier import answers, browser, flow, forms
 from tests.test_applier import profile_dir
 
 EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -137,16 +137,36 @@ class FormLogic(unittest.TestCase):
         self.assertEqual([(a["value"], a["source"]) for a in p["actions"]],
                          [("C:/a/cv.pdf", "file"), ("C:/a/cover_letter.pdf", "file")])
 
-    def test_plan_free_text_goes_to_claude_choice_does_not(self):
+    def test_plan_free_text_and_choice_go_to_claude(self):
         fields = [field("Why us?", kind="textarea", fid="q1"),
-                  field("Relocate?", kind="select", fid="q2", options=["Yes", "No"])]
-        p = forms.plan(fields, VALUES, [])
-        self.assertEqual(p["ask_claude"], [{"id": "q1", "label": "Why us?"}])
-        self.assertEqual([x["reason"] for x in p["left"]], ["choice"])
-        p = forms.plan(fields, VALUES, [], claude_answers={"q1": "Because of your test culture."})
-        self.assertEqual([(a["id"], a["source"]) for a in p["actions"]], [("q1", "claude")])
-        p = forms.plan(fields, VALUES, [], claude_answers={"q1": ""})
-        self.assertEqual([x["reason"] for x in p["left"]], ["no answer", "choice"])
+                  field("Relocate?", kind="select", fid="q2", options=["Yes", "No"]),
+                  field("Start date", kind="date", fid="q3")]
+        p = forms.plan(fields, {}, [])
+        self.assertEqual(p["ask_claude"], [{"id": "q1", "label": "Why us?", "kind": "textarea", "options": []},
+                                           {"id": "q2", "label": "Relocate?", "kind": "select",
+                                            "options": ["Yes", "No"]}])
+        p = forms.plan(fields, {}, [], claude_answers={"q1": "Because of your test culture.", "q2": "no"})
+        self.assertEqual([(a["id"], a["value"], a["source"]) for a in p["actions"]],
+                         [("q1", "Because of your test culture.", "claude"), ("q2", "No", "claude")])
+        p = forms.plan(fields, {}, [], claude_answers={"q1": "", "q2": "Maybe"})
+        self.assertEqual([(x["id"], x["reason"]) for x in p["left"]],
+                         [("q1", "no answer"), ("q2", "no answer"), ("q3", "no answer")])
+
+    def test_sensitive_from_personal_file(self):
+        personal = {"expected_salary": "55000", "sponsorship_needed": False, "gender": "Male",
+                    "date_of_birth": "01.01.1990"}
+        cases = [(field("Expected salary"), "55000"),
+                 (field("Do you require visa sponsorship?", kind="select", options=["Yes", "No"]), "No"),
+                 (field("Are you authorized to work in Germany?", kind="radio", options=["Yes", "No"]), "Yes"),
+                 (field("Benötigen Sie ein Visum?", kind="radio", options=["Ja", "Nein"]), "Nein"),
+                 (field("Anrede", kind="select", options=["Frau", "Herr", "Divers"]), "Herr"),
+                 (field("Geschlecht", kind="select", options=["weiblich", "männlich", "divers"]), "männlich"),
+                 (field("Nationality"), None)]
+        for f, want in cases:
+            self.assertEqual(forms.sensitive_value(f, personal), want, f["label"])
+        p = forms.plan([field("Expected salary"), field("Nationality")], {}, [], personal=personal)
+        self.assertEqual([(a["value"], a["source"]) for a in p["actions"]], [("55000", "profile")])
+        self.assertEqual([x["reason"] for x in p["left"]], ["sensitive"])
 
     def test_profile_values(self):
         d = Path(tempfile.mkdtemp())
@@ -185,6 +205,41 @@ class FillOffline(unittest.TestCase):
                                       data_dir=Path(tempfile.mkdtemp()))
         self.assertIn("HIRETRON does not fill forms on linkedin.com", report["message"])
         self.assertEqual(report["filled"], [])
+
+
+
+class FlowLogic(unittest.TestCase):
+    def test_apply_controls(self):
+        yes = [("Apply for this job", "a", False, ""), ("Jetzt bewerben", "button", False, "button"),
+               ("Easy Apply", "button", False, "button"), ("Apply now", "a", False, ""), ("Bewerben", "a", False, "")]
+        no = [("Submit application", "button", True, "submit"), ("Apply", "button", True, "submit"),
+              ("Bewerbung absenden", "button", False, "button"), ("Apply", "button", True, "button"),
+              ("We are looking for people who apply their skills to " + "x" * 80, "a", False, "")]
+        for args in yes:
+            self.assertTrue(flow.is_apply_control(*args), args[0])
+        for args in no:
+            self.assertFalse(flow.is_apply_control(*args), args[0])
+
+    def test_next_and_submit(self):
+        for t in ("Next", "Weiter", "Continue", "Review", "Überprüfen", "Save and continue"):
+            self.assertTrue(flow.is_next(t), t)
+        for t in ("Submit application", "Bewerbung absenden", "Send", "Apply", "Absenden"):
+            self.assertTrue(flow.is_submit(t), t)
+            self.assertFalse(flow.is_next(t), t)
+        self.assertFalse(flow.is_submit("Next"))
+
+    def test_thank_you(self):
+        self.assertTrue(flow.thank_you("https://acme.jobs.personio.de/job/1/thank-you", ""))
+        self.assertTrue(flow.thank_you("https://x/apply", "Vielen Dank für Ihre Bewerbung!"))
+        self.assertTrue(flow.thank_you("https://x/apply", "Thank you for applying to Acme."))
+        self.assertFalse(flow.thank_you("https://x/apply", "Apply now. We thank our customers."))
+
+    def test_stage_lines(self):
+        self.assertEqual(flow.last_stage("x\nSTAGE: Reading the job ad\nSTAGE: Filling the form\n"),
+                         {"stage": "Filling the form"})
+        out = flow.last_stage('STAGE: a\nREADY: {"filled": 3, "left": []}\n')
+        self.assertEqual(out["ready"], {"filled": 3, "left": []})
+        self.assertTrue(flow.last_stage('READY: {"filled": 1}\nAPPLIED\n')["applied"])
 
 
 @unittest.skipUnless(HAVE_BROWSER, "Edge and Playwright not installed")
@@ -244,8 +299,9 @@ class BrowserLive(unittest.TestCase):
     def fake_claude(self, stdin, **kw):
         questions = json.loads(stdin)["questions"]
         self.asked = questions
-        return {"content": {"answers": [{"id": q["id"], "answer": "Your QA culture fits my work."}
-                                        for q in questions]}, "usage": {}, "cost_usd": 0}
+        return {"content": {"answers": [{"id": q["id"], "answer": "Job board" if q.get("options")
+                                         else "Your QA culture fits my work."} for q in questions]},
+                "usage": {}, "cost_usd": 0}
 
     def test_fill_local_form(self):
         data_dir = self.make_application()
@@ -253,7 +309,8 @@ class BrowserLive(unittest.TestCase):
         report = forms.fill_open_page(self.b, job={"id": 7, "title": "QA", "company": "Acme", "description": "Ad"},
                                       cfg={}, profile_dir=profile_dir(), data_dir=data_dir,
                                       claude_run=self.fake_claude)
-        self.assertEqual([q["label"] for q in self.asked], ["Why do you want to work with us?"])
+        self.assertEqual([q["label"] for q in self.asked],
+                         ["How did you hear about us?", "Why do you want to work with us?"])
         with self.b.page() as page:
             get = lambda sel: page.evaluate(f"document.querySelector('{sel}').value")
             self.assertEqual((get("#fn"), get("[name=ln]"), get("[name=c]")), ("Alex", "Muster", "Berlin"))
@@ -266,8 +323,8 @@ class BrowserLive(unittest.TestCase):
         sources = {f["label"]: f["source"] for f in report["filled"]}
         self.assertEqual(sources["Why do you want to work with us?"], "claude")
         self.assertEqual(sources["Resume"], "file")
+        self.assertEqual(sources["How did you hear about us?"], "claude")
         reasons = {x["label"]: x["reason"] for x in report["left"]}
-        self.assertEqual(reasons["How did you hear about us?"], "choice")
         self.assertEqual(reasons["I accept the privacy policy"], "consent")
 
     def test_fill_page_without_form(self):

@@ -40,6 +40,7 @@ _RULES = [
 PROFILE_KEYS = {"first_name", "last_name", "full_name", "email", "phone", "city", "country", "address", "linkedin",
                 "github", "website", "letter_text", "availability"}
 FREE_TEXT = {"text", "textarea"}
+YES = {"yes", "ja", "true", "on", "1", "x"}
 CHOICE = {"select", "radio", "checkbox"}
 
 
@@ -111,35 +112,109 @@ def profile_values(profile, folder):
     return {k: v for k, v in values.items() if v}
 
 
-def plan(fields, values, saved, claude_answers=None):
-    """What to fill and what to leave. claude_answers=None means Claude was not asked yet: free-text questions
-    without a saved answer are listed in ask_claude."""
+_SYNONYMS = {
+    "yes": {"yes", "ja", "y", "true"}, "no": {"no", "nein", "n", "false"},
+    "male": {"male", "männlich", "maennlich", "mann", "man", "herr", "mr", "m"},
+    "female": {"female", "weiblich", "frau", "woman", "ms", "mrs", "w", "f"},
+}
+_PERMISSION = re.compile(r"authori[sz]ed|eligible|right to work|berechtigt|have a (valid )?(work )?permit"
+                         r"|besitzen sie|haben sie eine", re.I)
+_GERMAN = re.compile(r"[äöüß]|benötig|visum|anrede|geschlecht|arbeitserlaubnis|gehalt|sind sie|haben sie", re.I)
+
+
+def pick_option(options, value):
+    """The option that means `value` (exact, then yes/ja, male/Herr and the like, then containment), or None."""
+    v = answers.normalize(str(value))
+    if not v:
+        return None
+    for o in options or []:
+        if answers.normalize(o) == v:
+            return o
+    group = next((g for k, g in _SYNONYMS.items() if v == k or v in g), None)
+    if group:
+        for o in options or []:
+            if answers.normalize(o) in group:
+                return o
+    for o in options or []:
+        n = answers.normalize(o)
+        if len(n) > 1 and (v in n or n in v):
+            return o
+    return None
+
+
+def sensitive_value(field, personal):
+    """The answer to a personal question from the user's own personal_information.json (filled locally, never
+    sent to Claude), or None when the file does not answer it."""
+    text = f"{field.get('label') or ''} {field.get('name') or ''}"
+    p = personal or {}
+    if re.search(r"salary|gehalt|vergütung|compensation", text, re.I):
+        value = p.get("expected_salary")
+    elif re.search(r"visa|visum|sponsor|permit|arbeitserlaubnis|aufenthalt|right to work|authori[sz]ed", text, re.I):
+        needs = p.get("sponsorship_needed")
+        if needs is None or needs == "":
+            return None
+        needs = needs if isinstance(needs, bool) else str(needs).strip().lower() in ("yes", "true", "ja", "1")
+        value = (not needs) if _PERMISSION.search(text) else needs
+    elif re.search(r"gender|geschlecht|anrede|pronoun", text, re.I):
+        value = p.get("gender")
+    elif re.search(r"race|ethnic|herkunft", text, re.I):
+        value = p.get("race")
+    elif re.search(r"disab|behinder", text, re.I):
+        value = p.get("disability_status")
+    elif re.search(r"veteran", text, re.I):
+        value = p.get("Veteran_status")
+    elif re.search(r"date of birth|birth ?date|geburt", text, re.I):
+        value = p.get("date_of_birth")
+    elif re.search(r"\bage\b|\balter\b", text, re.I):
+        value = p.get("age")
+    else:
+        return None
+    if isinstance(value, bool):
+        value = ("Ja" if value else "Nein") if _GERMAN.search(text) else ("Yes" if value else "No")
+    value = str(value or "").strip()
+    if not value:
+        return None
+    if field.get("kind") in CHOICE and field.get("options"):
+        return pick_option(field["options"], value)
+    return value
+
+
+def plan(fields, values, saved, claude_answers=None, personal=None):
+    """What to fill and what to leave. claude_answers=None means Claude was not asked yet: questions without a
+    saved answer (free text, numbers, choices) are listed in ask_claude. `personal` = personal_information.json
+    for the personal questions."""
     actions, left, ask = [], [], []
 
     def act(f, value, source):
         actions.append({"id": f["id"], "kind": f["kind"], "value": value, "source": source})
+
+    def leave(f, reason):
+        left.append({"id": f["id"], "label": f["label"], "reason": reason})
 
     for f in fields:
         if str(f.get("value") or "").strip():
             continue  # never overwrite what the user (or the site) already filled
         key = classify(f)
         if key == "consent":
-            left.append({"label": f["label"], "reason": "consent"})
+            leave(f, "consent")
         elif key in ("cv_file", "letter_file"):
             if values.get(key):
                 act(f, values[key], "file")
             else:
-                left.append({"label": f["label"], "reason": "no CV yet: Generate first"})
+                leave(f, "no CV yet: Generate first")
         elif key == "other_file":
-            left.append({"label": f["label"], "reason": "file"})
+            leave(f, "file")
         elif key == "sensitive":
             hit = answers.match(saved, f["label"], exact=True)
+            mine = sensitive_value(f, personal) if personal else None
             if hit:
                 act(f, hit["answer"], "saved")
+            elif mine:
+                act(f, mine, "profile")
             else:
-                left.append({"label": f["label"], "reason": "sensitive"})
+                leave(f, "sensitive")
         elif key == "letter_text" and not values.get(key):
-            left.append({"label": f["label"], "reason": "no CV yet: Generate first"})
+            leave(f, "no CV yet: Generate first")
         elif key in PROFILE_KEYS:
             if values.get(key):
                 value = values[key]
@@ -147,20 +222,26 @@ def plan(fields, values, saved, claude_answers=None):
                     value = "Ab sofort"
                 act(f, value, "profile")
             else:
-                left.append({"label": f["label"], "reason": "no answer"})
+                leave(f, "no answer")
         else:
             hit = answers.match(saved, f["label"])
             if hit:
                 act(f, hit["answer"], "saved")
-            elif f["kind"] in FREE_TEXT:
+            elif f["kind"] in FREE_TEXT | CHOICE | {"number"}:
                 if claude_answers is None:
-                    ask.append({"id": f["id"], "label": f["label"]})
-                elif (claude_answers.get(f["id"]) or "").strip():
-                    act(f, claude_answers[f["id"]].strip(), "claude")
+                    ask.append({"id": f["id"], "label": f["label"], "kind": f["kind"], "options": f.get("options") or []})
+                    continue
+                answer = str(claude_answers.get(f["id"]) or "").strip()
+                if f["kind"] in ("select", "radio"):
+                    answer = pick_option(f.get("options"), answer) or ""
+                elif f["kind"] == "checkbox":
+                    answer = "yes" if answer.lower() in YES else ""
+                if answer:
+                    act(f, answer, "claude")
                 else:
-                    left.append({"label": f["label"], "reason": "no answer"})
+                    leave(f, "no answer")
             else:
-                left.append({"label": f["label"], "reason": "choice" if f["kind"] in CHOICE else "no answer"})
+                leave(f, "no answer")
     return {"actions": actions, "left": left, "ask_claude": ask}
 
 
@@ -295,6 +376,16 @@ def apply(page, actions):
     return failed
 
 
+def mark_left(page, ids):
+    """Red outline on the fields the user still has to answer."""
+    for fid in ids:
+        fi, hid = fid.split(":", 1)
+        try:
+            page.frames[int(fi)].locator(f'[data-hiretron-id="{hid}"]').first.evaluate(_MARK_JS, "#c53030")
+        except Exception:
+            pass
+
+
 def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None):
     """Fill the form on the page open in the HIRETRON browser. Returns a report for the dashboard:
     {"url", "filled": [{"label", "source"}], "left": [{"label", "reason"}], "message"}."""
@@ -318,7 +409,8 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
         prof = profiles.load(profile_dir)
         values = profile_values(prof, applications.folder(job.get("id"), data_dir))
         saved = answers.load(answers_path(data_dir))
-        result = plan(fields, values, saved)
+        personal = prof.get("personal") or {}
+        result = plan(fields, values, saved, personal=personal)
         note = ""
         if result["ask_claude"]:
             workdir = Path(tempfile.mkdtemp(prefix="hiretron_answers_"))
@@ -332,8 +424,9 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
                 given, note = {}, f" Claude could not answer the questions: {e}"
             finally:
                 shutil.rmtree(workdir, ignore_errors=True)
-            result = plan(fields, values, saved, claude_answers=given)
+            result = plan(fields, values, saved, claude_answers=given, personal=personal)
         failed = set(apply(page, result["actions"]))
+        mark_left(page, [x["id"] for x in result["left"]] + sorted(failed))
         labels = {f["id"]: f["label"] for f in fields}
         filled = [{"label": labels[a["id"]], "source": a["source"]} for a in result["actions"]
                   if a["id"] not in failed]

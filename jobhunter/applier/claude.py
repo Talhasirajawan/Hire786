@@ -33,7 +33,8 @@ _ENTRY = {
 }
 OUTPUT_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["language", "headline", "profile", "work", "skills", "projects", "cover_letter", "notes"],
+    "required": ["language", "headline", "profile", "work", "skills", "projects", "cover_letter", "notes",
+                 "application"],
     "properties": {
         "language": {"type": "string", "enum": ["en", "de"]},
         "headline": {"type": "string"},
@@ -52,6 +53,11 @@ OUTPUT_SCHEMA = {
                            "closing": {"type": "string"}},
         },
         "notes": {"type": "array", "items": {"type": "string"}},
+        "application": {
+            "type": "object", "additionalProperties": False, "required": ["method", "email", "subject", "body"],
+            "properties": {"method": {"type": "string", "enum": ["form", "email"]}, "email": {"type": "string"},
+                           "subject": {"type": "string"}, "body": {"type": "string"}},
+        },
     },
 }
 
@@ -76,6 +82,8 @@ with the job ad (`job`), the applicant's facts (`facts`) and the questions (`que
 - If the facts do not answer a question truthfully (notice period, salary, relocation, personal plans and the
   like), return an empty string for it; the applicant answers those.
 - No greeting, no sign-off, no clichés, no flattery.
+- A question with options: answer with exactly one of the options (copy its text), or "".
+- A number question: answer with the number only (for example years of experience from the facts), or "".
 - Return one entry per question id.
 """
 
@@ -91,7 +99,8 @@ def answers_request(facts, job, questions):
         "job": {"title": job.get("title") or "", "company": job.get("company") or "",
                 "description": (job.get("description") or "")[:6000]},
         "facts": {k: v for k, v in facts.items() if k not in NOT_SENT},
-        "questions": [{"id": q["id"], "label": q["label"]} for q in questions],
+        "questions": [{"id": q["id"], "label": q["label"], "kind": q.get("kind") or "text",
+                       "options": q.get("options") or []} for q in questions],
     }, ensure_ascii=False, indent=1)
 
 

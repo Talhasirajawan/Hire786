@@ -515,7 +515,7 @@ class Claude(unittest.TestCase):
         request = json.loads(claude.answers_request(sample_facts(), {"title": "QA", "company": "Zeta",
                                                                      "description": "x" * 9000},
                                                     [{"id": "0:4", "label": "Why us?"}]))
-        self.assertEqual(request["questions"], [{"id": "0:4", "label": "Why us?"}])
+        self.assertEqual(request["questions"], [{"id": "0:4", "label": "Why us?", "kind": "text", "options": []}])
         self.assertNotIn("alex@example.com", json.dumps(request))
 
     def test_system_prompt_has_rules_and_humanizer(self):
