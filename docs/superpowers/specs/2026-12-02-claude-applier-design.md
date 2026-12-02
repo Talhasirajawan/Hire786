@@ -235,6 +235,21 @@ Keep it selectable during the switch (`applier.engine: claude | workyai`, defaul
 the user relies on disappears before the Claude path is proven on real applications. Removing it, and the agent start
 in `serve`, is a separate later step.
 
+### 8b. Use by other people (each with their own subscription)
+
+The applier calls the `claude` CLI on the machine it runs on, so it always uses that person's own Claude Code login
+(Pro or Max). Nothing personal is committed, so a fresh clone carries no one's data. For a permanent, reusable entry
+point beside the dashboard:
+
+- CLI: `main.py apply JOB_ID`, `main.py apply-review JOB_ID KEY approve|remove|edit [TEXT]`,
+  `main.py apply-rebuild JOB_ID`.
+- A project Claude Code skill `.claude/skills/apply-job/SKILL.md` (`/apply-job <job id>`): runs `main.py apply`,
+  shows the flagged lines from `content.json` in the chat, applies the user's decisions with `apply-review`, then
+  `apply-rebuild`. It never submits anything.
+- README section "Use it with your own Claude subscription": install Claude Code and log in with your own account,
+  install Tectonic, import your own CV, then the dashboard button or `/apply-job`. One account per person; never
+  share a login or run applications for other people on your subscription.
+
 ### 9. Spike before building
 
 A short throwaway check:

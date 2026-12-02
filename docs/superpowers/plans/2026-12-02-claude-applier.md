@@ -275,7 +275,9 @@ applier:
 ```
 
 - CLI: `python main.py apply JOB_ID [--model sonnet|opus] [--lang en|de] [--description-file PATH]`; prints
-  `application: <folder>` and exits 0, or `application failed: <reason>` and exits 1. Language default: job
+  `application: <folder>` and exits 0, or `application failed: <reason>` and exits 1.
+  `python main.py apply-review JOB_ID KEY approve|remove|edit [TEXT]` (calls `run.decide`) and
+  `python main.py apply-rebuild JOB_ID` (calls `run.rebuild`, prints page counts). Language default: job
   `language == "de"` → `de`, else `en`. Writes `job_description.txt`, `content.json` (validated content, job
   snapshot, model, lang, usage, cost, dropped lines), `cv.pdf`, `cover_letter.pdf`. Builds in a temp folder and
   moves it into place only on success.
@@ -327,8 +329,13 @@ like the existing `app_js` assertions)
 
 ### Task 11: Docs, real run, push
 
-**Files:** Modify `README.md` (Claude applier section: install Tectonic, how to generate and review, privacy),
-`CLAUDE.md` (code map rows for `jobhunter/applier/*`)
+**Files:** Modify `README.md` (Claude applier section: install Tectonic, how to generate and review, privacy, and
+"Use it with your own Claude subscription" per spec §8b), `CLAUDE.md` (code map rows for `jobhunter/applier/*`);
+Create `.claude/skills/apply-job/SKILL.md` (`/apply-job <job id>`: run `main.py apply`, read
+`data/applications/index.json` + `content.json`, list lines with status edited/new/translated and flags, ask the user
+per line, call `main.py apply-review` and `main.py apply-rebuild`, report the PDF paths; never submits anything).
+
+- [ ] **Step 0:** Write the skill; check it is committed (`git check-ignore` returns nothing for it).
 
 - [ ] **Step 1:** Import the user's `data/applier/master_cv.tex` into the profile via the importer; set availability
   fields.
