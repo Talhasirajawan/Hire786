@@ -8,7 +8,7 @@ name: Fetch jobs
 
 on:
   schedule:
-    - cron: "23 * * * *"     # every hour at :23 (UTC), off the full hour when GitHub's queue is busiest
+    - cron: "17 * * * *"     # every hour at :17 (UTC), off the full hour when GitHub's queue is busiest
   workflow_dispatch:          # "Run workflow" button for a manual run
     inputs:
       size:
