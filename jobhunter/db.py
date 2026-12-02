@@ -48,7 +48,10 @@ FETCH_COLUMNS = ("source", "title", "company", "location", "url", "apply_url", "
                  "german_required", "english_ok", "skills", "seniority", "visa", "score", "language", "german_reason")
 
 MIGRATIONS = [("jobs", "notes", "TEXT DEFAULT ''"), ("jobs", "language", "TEXT"), ("jobs", "german_reason", "TEXT"),
-              ("runs", "size", "TEXT DEFAULT 'auto'")]
+              ("runs", "size", "TEXT DEFAULT 'auto'"),
+              # AI ranking (jobhunter/ranking.py): local only, not fetch columns, so a sync never overwrites them
+              ("jobs", "ai_qa", "TEXT"), ("jobs", "ai_german", "TEXT"), ("jobs", "ai_fit", "INTEGER"),
+              ("jobs", "ai_reason", "TEXT"), ("jobs", "ai_at", "TEXT")]
 
 
 class DB:

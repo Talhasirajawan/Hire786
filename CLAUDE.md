@@ -13,6 +13,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `jobhunter/pipeline.py` | `Run`: runs every enabled source, `_judge()` = all filter rules for one job; backfill; `rescore_all` |
 | `jobhunter/scoring.py` | pure functions: language / German requirement / remote / seniority / skills detection, `explain()` = score parts, `software_qa_verdict()` = software QA job or hardware / factory / lab role |
 | `jobhunter/db.py` | SQLite schema + migrations, upsert/dedupe, queries; `snapshot` / `merge_from` for the cloud sync |
+| `jobhunter/ranking.py` | AI ranking: Claude (`ranking.model`, Haiku) rates open new jobs in batches (software QA yes/no/unclear, German none/nice/required, fit, reason) into `ai_*` columns; `rank_pending` loop, `Ranker` thread for the dashboard (`/api/rank`, runs after each dashboard run); `main.py rank`. Design: `docs/superpowers/specs/2026-12-02-ai-ranking-design.md` |
 | `jobhunter/outputs.py` | digest (file / Telegram / email) and Notion push |
 | `jobhunter/sources/__init__.py` | `SOURCES` registry: config key -> source object |
 | `jobhunter/sources/apis.py` | JSON APIs: Bundesagentur, Arbeitnow, Adzuna, Jooble, Remotive, Jobicy, Himalayas |
@@ -28,7 +29,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `AI Agent Frontend/test.py` | sends one job + the profile JSONs to the WorkyAI agent (`127.0.0.1:8000/apply`), unpacks the CV / cover letter zip. Profile JSONs are personal data: git-ignored |
 | `AI Agent Backend/` | `script_agent.exe` (WorkyAI agent, compiled, no source) and generated applications; git-ignored |
 | `jobhunter/static/` | dashboard page: `index.html` (markup), `style.css`, `app.js` (all UI logic, plain JS, no build step) |
-| `tests/` | `test_core.py` (helpers, scoring, parsers, DB), `test_pipeline.py`, `test_web.py` (dashboard API), `test_cv_import.py`, `test_main.py` (agent start/stop, clear), `test_sync.py` (cloud merge keeps statuses/notes), `test_applier.py` (Claude applier; no Claude call, Tectonic smoke test only when installed), `test_applier_browser.py` (part 2; live Edge tests only when Edge + Playwright are installed) |
+| `tests/` | `test_core.py` (helpers, scoring, parsers, DB), `test_pipeline.py`, `test_web.py` (dashboard API), `test_cv_import.py`, `test_main.py` (agent start/stop, clear), `test_sync.py` (cloud merge keeps statuses/notes), `test_ranking.py` (AI ranking, fake Claude), `test_applier.py` (Claude applier; no Claude call, Tectonic smoke test only when installed), `test_applier_browser.py` (part 2; live Edge tests only when Edge + Playwright are installed) |
 
 ## Conventions
 - A source = a `Source` subclass with `name` (its key under `sources:` in config.yaml), `fetch(cfg, http, ctx)`

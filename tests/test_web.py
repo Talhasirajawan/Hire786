@@ -22,6 +22,7 @@ from jobhunter.applier import run as applier_run
 from jobhunter.applier.browser import BrowserError
 from jobhunter.web import make_server
 from tests.test_applier import EXPERIENCE, FAKE_COMPILER, PERSONAL, PROFILE_DATA, FakeClaude
+from tests.test_ranking import FakeRank, add_job
 
 
 def fake(jobs):
@@ -72,6 +73,7 @@ class DashboardTest(unittest.TestCase):
         for v in cfg["sources"].values():
             v["enabled"] = False
         cfg["sources"]["arbeitnow"]["enabled"] = True
+        cfg["ranking"] = {"enabled": True, "auto_after_run": False}
         with open(self.cfg_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
         self.env = os.path.join(self.dir, ".env")
@@ -101,8 +103,9 @@ class DashboardTest(unittest.TestCase):
         ])}
         self.agent_restart_calls = 0
         self.actions = FakeActions()
+        self.fake_rank = FakeRank()
         self.srv = make_server(cfg, 0, cfg_path=self.cfg_path, env_path=self.env,
-                               agent_restart=self._restart_agent,
+                               agent_restart=self._restart_agent, rank_claude_run=self.fake_rank,
                                application_profile_dir=self.application_profile_dir,
                                browser_actions=lambda c, d: self.actions)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -426,6 +429,69 @@ class DashboardTest(unittest.TestCase):
         self.actions.page_error = None
         self.assertEqual(self.get("/api/browser/page")["title"], "QA Engineer - Acme")
 
+
+    def wait_rank(self):
+        for _ in range(200):
+            s = self.get("/api/rank")
+            if not s["running"] and s["finished"]:
+                return s
+            time.sleep(0.05)
+        self.fail("ranking did not finish")
+
+    def set_ranking(self, **values):
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        cfg["ranking"].update(values)
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+
+    def test_ai_sort_and_hide(self):
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        db = DB(cfg["db_path"])
+        ids = {}
+        for name, posted, qa, german in [("A", "2026-12-02", "yes", "required"), ("B", "2026-12-01", "yes", "none"),
+                                         ("C", "2026-12-02", "yes", "nice"), ("D", "2026-12-02", "no", "none"),
+                                         ("E", "2026-12-02", None, None)]:
+            ids[name] = add_job(db, f"Job {name}", posted)
+            if qa:
+                db.con.execute("UPDATE jobs SET ai_qa=?, ai_german=?, ai_fit=70, ai_reason='r', ai_at='x' WHERE id=?",
+                               (qa, german, ids[name]))
+        db.commit()
+        jobs = self.get("/api/jobs?status=all&sort=ai&ai_hide_nonqa=1")["jobs"]
+        self.assertEqual([j["id"] for j in jobs][:4], [ids["B"], ids["C"], ids["A"], ids["E"]])
+        self.assertNotIn(ids["D"], [j["id"] for j in jobs])
+        self.assertEqual(jobs[0]["ai_qa"], "yes")
+        self.assertEqual(jobs[0]["ai_fit"], 70)
+        jobs = self.get("/api/jobs?status=all&sort=ai")["jobs"]
+        self.assertEqual(jobs[-1]["id"], ids["D"])
+
+    def test_rank_api_start_status(self):
+        self.assertEqual(self.get("/api/rank")["pending"], 2)
+        self.assertTrue(self.post("/api/rank", {})["started"])
+        s = self.wait_rank()
+        self.assertEqual((s["ranked"], s["pending"], s["error"]), (2, 0, ""))
+        self.assertTrue(all(j["ai_qa"] == "yes" for j in self.get("/api/jobs?status=all&sort=ai")["jobs"]))
+
+    def test_rank_api_refuses_when_off(self):
+        self.set_ranking(enabled=False)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post("/api/rank", {})
+        self.assertEqual(err.exception.code, 409)
+
+    def test_ranking_starts_after_run(self):
+        self.set_ranking(auto_after_run=True)
+        self.post("/api/run", {"sources": ["arbeitnow"], "force": True})
+        self.wait_run()
+        s = self.wait_rank()
+        self.assertGreaterEqual(s["ranked"], 3)
+        self.assertEqual(s["pending"], 0)
+
+    def test_no_ranking_after_dry_run(self):
+        self.set_ranking(auto_after_run=True)
+        self.post("/api/run", {"sources": ["arbeitnow"], "force": True, "dry_run": True})
+        self.wait_run()
+        time.sleep(0.3)
+        self.assertEqual(self.fake_rank.requests, [])
+        self.assertIsNone(self.get("/api/rank")["started"])
 
     def test_run_button_fetches_and_records_history(self):
         self.assertTrue(self.post("/api/run", {"sources": ["arbeitnow"], "force": True})["started"])

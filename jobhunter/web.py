@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
-from . import scoring
+from . import ranking, scoring
 from .cv_import import merge_application_profiles
 from .core import Http, Job
 from .db import DB
@@ -48,7 +48,10 @@ AGENT_PROFILE_FILES = {
     "profile_data": "profile_data.json",
     "experience_data": "experience_data.json",
 }
-SORTS = {"score": "score DESC, COALESCE(NULLIF(posted,''), first_seen) DESC",
+SORTS = {"ai": ("CASE WHEN ai_qa='yes' AND ai_german='none' THEN 0 WHEN ai_qa='yes' AND ai_german='nice' THEN 1 "
+               "WHEN ai_qa='yes' THEN 2 WHEN ai_qa='no' THEN 4 ELSE 3 END, "
+               "substr(COALESCE(NULLIF(posted,''), first_seen), 1, 10) DESC, COALESCE(ai_fit, -1) DESC, score DESC"),
+         "score": "score DESC, COALESCE(NULLIF(posted,''), first_seen) DESC",
          "newest": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
          "posted": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
          "company": "company COLLATE NOCASE, score DESC"}
@@ -182,6 +185,7 @@ class Runner:
     def __init__(self, store, http_factory=None):
         self.store = store
         self.http_factory = http_factory
+        self.after_run = None  # called with (result, options) after a run that did not fail (AI ranking)
         self.lock = threading.Lock()
         self.thread = None
         self.run = None
@@ -251,6 +255,11 @@ class Runner:
             result["new"] = new
             result["cancelled"] = run.cancelled
             self.state["result"] = result
+            if self.after_run:
+                try:
+                    self.after_run(result, opts)
+                except Exception:
+                    log.exception("after-run step failed")
             log.info("run finished: %d new jobs", new)
         except Exception as e:
             log.exception("run failed")
@@ -294,6 +303,7 @@ def _job_dict(r):
         "score": r["score"], "status": r["status"], "sources": r["sources"],
         "first_seen": r["first_seen"] or "", "first_seen_ts": r["first_seen"] or "",
         "closed": bool(r["closed"]), "has_notes": bool(r["notes"]), "has_description": bool(r["description"]),
+        **{k: (r[k] if k in r.keys() else None) for k in ("ai_qa", "ai_german", "ai_fit", "ai_reason")},
     }
 
 
@@ -330,6 +340,8 @@ def query_jobs(db, p):
         where.append("INSTR(sources, ',') > 0")
     if p.get("visa") == "1":
         where.append("visa=1")
+    if p.get("ai_hide_nonqa") == "1":  # jobs AI ranking says are not software QA
+        where.append("COALESCE(ai_qa,'')<>'no'")
     if p.get("has_desc") == "1":
         where.append("COALESCE(description,'')<>''")
     if p.get("notes") == "1":
@@ -544,7 +556,7 @@ def _stop_tree(process):
 
 
 def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
-                agent_restart=None, application_profile_dir=None, browser_actions=None):
+                agent_restart=None, application_profile_dir=None, browser_actions=None, rank_claude_run=None):
     store = ConfigStore(cfg, cfg_path)
     runner = Runner(store, http_factory)
     sched = AutoRun(store, runner)
@@ -552,6 +564,13 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         Path(__file__).resolve().parent.parent / "AI Agent Frontend"
     )
     profile_lock = threading.Lock()
+    ranker = ranking.Ranker(store.load, profile_dir, claude_run=rank_claude_run)
+
+    def rank_after_run(result, opts):
+        s = ranking.settings(store.load())
+        if s["enabled"] and s["auto_after_run"] and not opts.get("dry_run") and not result.get("cancelled"):
+            ranker.start()
+    runner.after_run = rank_after_run
     defaults_dir = profile_dir / "defaults"
     with profile_lock:
         defaults_dir.mkdir(parents=True, exist_ok=True)
@@ -744,6 +763,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     return self._json({"profiles": profiles})
                 if u.path == "/api/run":
                     return self._json(runner.status(qs.get("after", 0)))
+                if u.path == "/api/rank":
+                    return self._json({**ranker.status(), "enabled": bool(ranking.settings(c)["enabled"])})
                 if u.path == "/api/stats":
                     return self._json(stats(self._db(c)))
                 if u.path == "/api/companies":
@@ -983,6 +1004,14 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                                       200 if ok else 409)
                 if path == "/api/run/stop":
                     return self._json({"stopping": runner.stop()})
+                if path == "/api/rank":
+                    if not ranking.settings(c)["enabled"]:
+                        return self._json({"error": "AI ranking is off (ranking.enabled in config.yaml)"}, 409)
+                    ok = ranker.start(everything=bool(body.get("all")))
+                    return self._json({"started": ok, "reason": "" if ok else "AI ranking is already running"},
+                                      200 if ok else 409)
+                if path == "/api/rank/stop":
+                    return self._json({"stopping": ranker.stop()})
                 if path == "/api/db/clear":
                     if runner.state["running"]:
                         return self._json({"error": "cannot clear database while a pipeline run is in progress"}, 409)
@@ -1101,6 +1130,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)  # localhost only
     srv.daemon_threads = True
     srv.runner = runner
+    srv.ranker = ranker
     return srv
 
 

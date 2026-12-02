@@ -135,6 +135,7 @@
     <label class="sw-line">Found on 2+ sources<span class="switch"><input type="checkbox" id="f-multi_source"><span class="track"></span></span></label>
     <label class="sw-line">Visa / relocation<span class="switch"><input type="checkbox" id="f-visa"><span class="track"></span></span></label>
     <label class="sw-line">With notes<span class="switch"><input type="checkbox" id="f-notes"><span class="track"></span></span></label>
+    <label class="sw-line" title="Hide jobs AI ranking says are not software QA">Hide non-QA (AI)<span class="switch"><input type="checkbox" id="f-ai_hide"><span class="track"></span></span></label>
     <div class="yt-filter-sep"></div>
     <!-- not an "only" filter: closed listings are shown together with open ones -->
     <label class="sw-line">Include closed listings<span class="switch"><input type="checkbox" id="f-closed"><span class="track"></span></span></label>
@@ -174,11 +175,14 @@
         <div class="results-tools">
           <label class="results-sort">Sort
             <select id="f-sort">
+              <option value="ai">AI rank</option>
               <option value="newest">Newest</option>
               <option value="score">Highest score</option>
               <option value="company">Company A–Z</option>
             </select>
           </label>
+          <span id="rank-status" class="rank-status"></span>
+          <button class="btn sm ghost" id="rank-btn" hidden title="Claude reads the unranked jobs: software QA or not, German needed, fit">Rank with AI</button>
           <button class="btn sm ghost" id="f-export" title="Download the jobs matching the current filters as CSV">Export CSV</button>
           <label class="chk" style="margin:0;font-size:12.5px;"><input type="checkbox" id="selall"> Select all</label>
         </div>

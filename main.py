@@ -206,6 +206,20 @@ def cmd_apply_fill(a, cfg):
         print(f"  left for you: {f['label']} ({f['reason']})")
 
 
+def cmd_rank(a, cfg):
+    """AI ranking of open new jobs with Claude (your own login); see jobhunter/ranking.py."""
+    from jobhunter import ranking
+    if not ranking.settings(cfg)["enabled"]:
+        return print("rank: off (set ranking.enabled in config.yaml)")
+    if a.model:
+        cfg = {**cfg, "ranking": {**(cfg.get("ranking") or {}), "model": a.model}}
+    db = DB(cfg["db_path"])
+    r = ranking.rank_pending(db, cfg, ranking.load_applicant(a.profile_dir or PROFILE_DIR), log=print, limit=a.limit,
+                             everything=a.all)
+    print(f"rank: {r['ranked']} ranked, {ranking.pending_count(db)} still unranked"
+          + (f"; stopped: {r['error']}" if r["error"] else ""))
+
+
 def cmd_serve(a, cfg):
     from jobhunter.web import serve
     proc = agent.start()
@@ -258,6 +272,11 @@ def parse_args():
     y = sub.add_parser("sync", help="merge the jobs the cloud run fetched into the local database")
     y.add_argument("--source", help="URL or path of jobs.db.gz (default: sync.url in config.yaml)")
     sub.add_parser("snapshot", help="write a gzip copy of the database (used by the cloud run)").add_argument("out")
+    rk = sub.add_parser("rank", help="AI ranking of open new jobs via Claude Code (your own login)")
+    rk.add_argument("--limit", type=int, help="rank at most this many jobs")
+    rk.add_argument("--all", action="store_true", help="rank again jobs that already have an AI rank")
+    rk.add_argument("--model", help="Claude model (default: ranking.model in config.yaml, haiku)")
+    rk.add_argument("--profile-dir", help="application profile folder (default: AI Agent Frontend)")
     ap = sub.add_parser("apply", help="tailored CV + cover letter for one job via Claude Code (your own login)")
     ap.add_argument("job_id", type=int)
     ap.add_argument("--model", choices=["sonnet", "opus"], help="default: applier.model in config.yaml")
@@ -299,7 +318,7 @@ def main():
 
 COMMANDS = {"run": cmd_run, "inspect": cmd_inspect, "check-slugs": cmd_check_slugs, "top": cmd_top,
             "export": cmd_export, "status": cmd_status, "rescore": cmd_rescore, "backfill": cmd_backfill,
-            "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot,
+            "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot, "rank": cmd_rank,
             "apply": cmd_apply, "apply-review": cmd_apply_review, "apply-rebuild": cmd_apply_rebuild,
             "apply-fill": cmd_apply_fill}
 

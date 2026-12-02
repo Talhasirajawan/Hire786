@@ -906,14 +906,21 @@ const STABS = [...Object.entries(LABELS.status), ["all", "All"]];
 const FDEF = {
   q: "", english: "any", remote: "any", seniority: "any",
   source: "any", min_score: 0, days: "0", last_run: false, multi_source: false,
-  visa: false, notes: false, closed: false, sort: "newest", skills: []
+  visa: false, notes: false, closed: false, ai_hide: true, sort: "ai", skills: []
 };
 
 let F = Object.assign({}, FDEF, store.get("filters", {})),
     jobStatus = store.get("jobStatus", "new"),
     offset = 0, shown = [], selected = new Set(), openCards = new Set(), topSkills = [];
+// AI ranking arrived after filters were saved: switch saved filters to AI rank once
+if(!store.get("aiRankDefault", false)){
+  F.sort = "ai";
+  F.ai_hide = true;
+  store.set("filters", F);
+  store.set("aiRankDefault", true);
+}
 
-const FIDS = ["q", "source", "min_score", "days", "last_run", "multi_source", "visa", "notes", "closed", "sort"];
+const FIDS = ["q", "source", "min_score", "days", "last_run", "multi_source", "visa", "notes", "closed", "ai_hide", "sort"];
 const CHOICES = {
   remote: [["any", "Any"], ["remote_hybrid", "Remote or hybrid"], ["remote", "Remote"], ["hybrid", "Hybrid"], ["onsite", "On-site"]],
   seniority: [["any", "Any"], ["unspecified", "Mid-level"], ["senior", "Senior"], ["junior", "Junior"],
@@ -1008,7 +1015,7 @@ function params(extra){
     remote: F.remote, seniority: F.seniority, source: F.source, min_score: F.min_score,
     days: F.days, last_run: F.last_run ? "1" : "0", multi_source: F.multi_source ? "1" : "0",
     visa: F.visa ? "1" : "0", notes: F.notes ? "1" : "0",
-    closed: F.closed ? "1" : "0", sort: F.sort, skills: F.skills.join(",")
+    closed: F.closed ? "1" : "0", ai_hide_nonqa: F.ai_hide ? "1" : "0", sort: F.sort, skills: F.skills.join(",")
   }, extra || {}));
 }
 
@@ -1428,6 +1435,17 @@ function createJobCard(j){
   hLeft.appendChild(el("span", "chip" + (isMulti ? " primary" : ""), srcDisplay));
 
   header.appendChild(hLeft);
+
+  // AI rank pill (jobhunter/ranking.py): fit, German need, the reason on hover
+  if(j.ai_qa){
+    const german = {none: "English OK", nice: "German a plus", required: "German required"}[j.ai_german] || "";
+    const label = j.ai_qa === "no" ? "Not QA" : j.ai_qa === "unclear" ? "QA unclear" : german;
+    const ab = el("div", `ai-badge ai-qa-${j.ai_qa} ai-de-${j.ai_german || "x"}`);
+    ab.appendChild(el("span", "", "AI " + (j.ai_fit == null ? "–" : j.ai_fit)));
+    ab.appendChild(el("span", "", label));
+    ab.title = j.ai_reason || "";
+    header.appendChild(ab);
+  }
 
   // Match Score Pill
   const sc = el("div", "score-badge " + scoreClass);
@@ -2334,5 +2352,34 @@ function setSidebar(collapsed){
 }
 $("sidebar-toggle").onclick = () => setSidebar(!$("yt-shell").classList.contains("sidebar-collapsed"));
 $("filter-fab").onclick = () => setSidebar(false);
+
+/* ================================================================ AI RANKING */
+// Status of the background ranking (/api/rank): button "Rank with AI (N)", progress while it runs, reload when done.
+let rankRunning = false, rankTimer = null;
+async function refreshRank(){
+  clearTimeout(rankTimer);
+  let s = null;
+  try { s = await api("/api/rank"); } catch(e){}
+  const btn = $("rank-btn"), st = $("rank-status");
+  if(s && s.enabled){
+    btn.hidden = !(s.running || s.pending > 0);
+    btn.textContent = s.running ? "Stop ranking" : `Rank with AI (${s.pending})`;
+    st.textContent = s.running ? (s.message || "Ranking…") : (s.error ? "AI ranking: " + s.error : "");
+    st.classList.toggle("is-error", !s.running && !!s.error);
+    if(rankRunning && !s.running && currentView === "jobs") loadJobs(true);
+    rankRunning = s.running;
+  } else {
+    btn.hidden = true;
+    st.textContent = "";
+  }
+  rankTimer = setTimeout(refreshRank, rankRunning ? 4000 : 20000);
+}
+$("rank-btn").onclick = async () => {
+  try {
+    await api(rankRunning ? "/api/rank/stop" : "/api/rank", {});
+  } catch(e){ $("rank-status").textContent = e.message; }
+  setTimeout(refreshRank, 300);
+};
+refreshRank();
 setSidebar(store.get("sidebar", window.innerWidth < 1024));
 updateFilterBadge();

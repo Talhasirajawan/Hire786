@@ -258,6 +258,19 @@ applier:
   fill_job_boards: true   # also fill LinkedIn / XING / StepStone forms: their terms forbid automated tools (account risk accepted)
   new_lines: true         # Claude may write CV bullets and add skills beyond your profile to cover the ad (listed in new_lines.txt); false = only your own lines
 
+# ----------------------------------------------------------------- AI ranking
+# Claude (your own login, like the applier) reads open new jobs in batches and says per job: software QA or not,
+# how much German it needs, fit 0-100 and a one-line reason. Each job is ranked once; the dashboard sorts by it
+# ("AI rank") and hides jobs that are not QA. Runs after each dashboard run, from the dashboard button, or with
+# `python main.py rank`. Never in the GitHub cloud run.
+ranking:
+  enabled: true
+  model: haiku            # the lightest model on your plan's usage limit
+  effort: low
+  batch_size: 25          # jobs per Claude call
+  desc_chars: 1500        # how much of each ad Claude reads
+  auto_after_run: true    # rank the new jobs when a dashboard run finishes
+
 notion:
   enabled: false
   min_score: 40

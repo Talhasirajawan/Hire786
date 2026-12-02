@@ -65,5 +65,25 @@ class ClearCommandTest(unittest.TestCase):
         self.assertEqual(DB(db_path).count(), 1)
 
 
+class RankCommandTest(unittest.TestCase):
+    def test_rank_command_ranks_pending_jobs(self):
+        from tests.test_ranking import FakeRank
+        db_path = ClearCommandTest._make_db(self)
+        fake = FakeRank()
+        cfg = {"db_path": db_path, "ranking": {"enabled": True}}
+        with patch("jobhunter.applier.claude.run", fake), patch("builtins.print") as out:
+            main.cmd_rank(SimpleNamespace(limit=None, all=False, model="sonnet", profile_dir=tempfile.mkdtemp()), cfg)
+        self.assertEqual(len(fake.requests), 1)
+        row = DB(db_path).con.execute("SELECT ai_qa, ai_fit FROM jobs").fetchone()
+        self.assertEqual((row["ai_qa"], row["ai_fit"]), ("yes", 80))
+        self.assertIn("1 ranked", " ".join(str(c.args[0]) for c in out.call_args_list))
+
+    def test_rank_command_off(self):
+        with patch("builtins.print") as out:
+            main.cmd_rank(SimpleNamespace(limit=None, all=False, model=None, profile_dir=None),
+                          {"db_path": ":memory:", "ranking": {"enabled": False}})
+        self.assertIn("off", out.call_args.args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

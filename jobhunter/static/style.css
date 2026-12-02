@@ -587,6 +587,30 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border-color: rgba(59, 130, 246, 0.3);
 }
 
+/* AI rank pill (next to the score) */
+.ai-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+  background: var(--success-soft);
+  color: var(--success-text);
+  border: 1px solid rgba(5, 150, 105, 0.25);
+  cursor: help;
+}
+.ai-badge span + span { font-weight: 500; }
+.ai-badge.ai-de-nice { background: var(--warning-soft); color: var(--warning-text); border-color: rgba(217, 119, 6, 0.25); }
+.ai-badge.ai-de-required { background: var(--danger-soft); color: var(--danger-text); border-color: rgba(220, 38, 38, 0.25); }
+.ai-badge.ai-qa-no, .ai-badge.ai-qa-unclear { background: var(--chip-bg); color: var(--text-dim); border-color: var(--border); }
+.rank-status { font-size: 12px; color: var(--text-dim); }
+.rank-status.is-error { color: var(--danger); }
+
 /* Job Title */
 .job-title-row {
   margin-bottom: 8px;

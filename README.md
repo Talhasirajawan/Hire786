@@ -76,6 +76,7 @@ a fetch on that interval while it is open.
 | `inspect SOURCE` / `check-slugs` | verify API shapes / company slugs |
 | `serve [--port 8001]` | open the local dashboard (filters, Open & apply, status buttons); also starts the WorkyAI agent on port 8000 if present |
 | `export jobs.csv` | CSV export |
+| `rank [--limit N] [--all] [--model haiku]` | AI ranking of open new jobs with your Claude login (see below); `--all` ranks again |
 
 ## How it works
 fetch (each source isolated, failures logged and skipped) -> relevance + agency filters -> enrich -> dedupe
@@ -108,6 +109,19 @@ dashboard: new jobs are merged into your local `data/jobs.db`, and your statuses
 
 Only the fetching runs in the cloud. Never put the dashboard online: it has no login. LinkedIn, StepStone and XING
 may refuse GitHub's servers; a source that fails never stops a run, and they still work from the dashboard.
+
+## AI ranking: the best software QA jobs first
+Claude (Haiku by default, your own Claude Code login, as for the applier) reads the open new jobs in batches of 25 and
+says per job: software QA or not (factory, lab and hardware quality roles are not), how much German it needs, fit
+0-100 against your profile, and a one-line reason. Each job is ranked once and the answer is kept; the cloud sync
+never overwrites it. The dashboard sorts by **AI rank** (software QA without German first, then German a plus,
+then German required, each newest first, best fit first within a day), shows an AI pill on every card (hover for
+the reason) and hides jobs that are not QA (switch "Hide non-QA (AI)" off to see them).
+
+Ranking runs after every dashboard run, from the **Rank with AI (N)** button, or with `python main.py rank`; never in
+the GitHub cloud run. It saves after every batch; a Claude usage limit stops it with a message, and the next run goes
+on. Claude gets job titles, companies, locations, the start of each ad and your profile summary (job titles, skills,
+languages, no contact details). Settings: `ranking:` in config.yaml (`enabled: false` turns it off).
 
 ## Claude applier: one button from job to filled application
 **Generate application** on a job card does the whole application, on this computer's own Claude login (Pro or
