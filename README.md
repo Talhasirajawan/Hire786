@@ -109,6 +109,43 @@ dashboard: new jobs are merged into your local `data/jobs.db`, and your statuses
 Only the fetching runs in the cloud. Never put the dashboard online: it has no login. LinkedIn, StepStone and XING
 may refuse GitHub's servers; a source that fails never stops a run, and they still work from the dashboard.
 
+## Claude applier (tailored CV and cover letter)
+**Generate application** (job card) makes a CV and cover letter PDF for that job with Claude Code (`claude -p`) on
+this computer's own Claude login (Pro or Max): no API key, nothing billed per call; it uses the plan's 5-hour and
+weekly limits. Pick Sonnet (default, uses less of the limit) or Opus, and the language (Auto = the ad's language).
+
+How it works: Claude gets the job ad and your profile facts and returns text only; a program checks every line
+against your profile, prints it into a fixed LaTeX layout and builds the PDFs with Tectonic. Job titles, employers,
+dates, education and certificates always come from your profile, never from Claude. The writing rules include the
+[humanizer](https://github.com/blader/humanizer) skill (MIT). The card then shows a review: every edited, new or
+translated line next to its original, flags for numbers that are not in your profile and for words that sound
+machine-written, Approve / Edit / Remove, **Rebuild PDFs** (no Claude call), Open CV / Open cover letter. Approved
+and edited lines are reused in later applications. You submit every application yourself.
+
+Setup:
+1. Install [Claude Code](https://code.claude.com) and log in once in a terminal (`claude`).
+2. Install Tectonic (one program, no admin rights): unzip the Windows release from
+   https://github.com/tectonic-typesetting/tectonic/releases into `%LOCALAPPDATA%\Programs\tectonic\`, or set
+   `applier.latex_cmd` in `config.yaml` to where it is. The first build downloads LaTeX packages once.
+3. Settings › Application profile: import your LaTeX CV (or fill the three profile files). Optional fields in
+   `personal_information.json`: `availability` / `availability_de` (printed in bold after the profile text),
+   `work_permit` / `work_permit_de` (printed in the header and the letter when set).
+4. Optional: your signature as `data/applier/signature.png`.
+
+Without the dashboard: `python main.py apply <job id> [--model opus] [--lang de]`, then
+`python main.py apply-review <job id> <key> approve|remove|edit "<text>"` and `python main.py apply-rebuild <job id>`,
+or `/apply-job <job id>` inside Claude Code in this folder (`.claude/skills/apply-job`).
+
+Files stay on your computer, all git-ignored: profiles in `AI Agent Frontend/`, applications in
+`data/applications/<date>_<company>_<title>/`, approved lines and signature in `data/applier/`. Claude never receives
+your portal password, date of birth, gender, address, salary or contact details. `applier.engine: workyai` brings
+back the old WorkyAI exe.
+
+### Use it with your own Claude subscription
+Anyone can run this with their own account: clone the repo, do the setup above with **your own** Claude Code login
+and **your own** CV. Nothing personal is in the repo. One Claude account per person: never share a login, and do
+not run applications for other people on your subscription.
+
 ## Deploying later (home server)
 Copy the folder, create the venv, copy `.env`, run `python main.py run --dry-run` once, then schedule
 `python main.py run` (cron / systemd timer with `Persistent=true` / Windows Task Scheduler) once or twice a day.

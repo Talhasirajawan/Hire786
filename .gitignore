@@ -26,3 +26,4 @@ AI Agent Frontend/defaults/
 # Claude applier: signature, approved-lines bank, master CV, generated applications (personal data)
 data/applier/
 data/applications/
+.claude/settings.local.json
