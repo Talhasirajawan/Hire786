@@ -17,8 +17,9 @@ from . import bank, build, claude, profile, validate
 DEFAULTS = {
     "engine": "claude", "model": "sonnet", "effort": "medium", "timeout_seconds": 300,
     "latex_cmd": ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"],
+    "output_dir": "Applications", "fill_job_boards": False,
 }
-_UNSAFE = re.compile(r'[/\\:*?"<>|\s]+')
+_UNSAFE = re.compile(r'[/\\:*?"<>|]+')
 
 
 def settings(cfg):
@@ -38,10 +39,36 @@ def _signature(data_dir):
     return path if path.is_file() else None
 
 
+def _safe(text, limit):
+    text = re.sub(r"\s+", " ", _UNSAFE.sub(" ", text or "")).strip(" .")
+    return text[:limit].rstrip(" .")
+
+
 def folder_name(job, today):
-    """YYYY-MM-DD_<company>_<title>, safe as a Windows folder name, at most 80 characters."""
-    raw = f"{today.isoformat()}_{job.get('company') or 'company'}_{job.get('title') or 'job'}"
-    return re.sub(r"_+", "_", _UNSAFE.sub("_", raw)).strip("_.")[:80].rstrip("_.")
+    """(company folder, job folder): "<Company>" and "<Job title> <YYYY-MM-DD>", safe Windows folder names."""
+    return _safe(job.get("company") or "Company", 60) or "Company", \
+        f"{_safe(job.get('title') or 'Job', 69) or 'Job'} {today.isoformat()}"
+
+
+def output_root(cfg, data_dir):
+    """Where application folders go: applier.output_dir; a relative path is next to the data folder."""
+    root = Path(settings(cfg)["output_dir"])
+    return root if root.is_absolute() else Path(data_dir).resolve().parent / root
+
+
+def pdf_names(facts):
+    stem = re.sub(r"[^\w]+", "_", facts.get("name") or "").strip("_")
+    return (f"{stem}_CV.pdf", f"{stem}_Cover_Letter.pdf") if stem else ("CV.pdf", "Cover_Letter.pdf")
+
+
+def pdf_paths(folder):
+    """{"cv": path, "letter": path} for the PDFs in an application folder (None when missing)."""
+    folder = Path(folder)
+    out = {"cv": None, "letter": None}
+    for key, pattern, old in (("cv", "*_CV.pdf", "cv.pdf"), ("letter", "*_Cover_Letter.pdf", "cover_letter.pdf")):
+        found = sorted(folder.glob(pattern)) or [folder / n for n in (old, pattern[2:]) if (folder / n).is_file()]
+        out[key] = found[0] if found else None
+    return out
 
 
 def index(data_dir):
@@ -56,7 +83,7 @@ def _save_index(data_dir, idx):
 
 def folder(job_id, data_dir):
     name = index(data_dir).get(str(job_id))
-    path = _apps(data_dir) / name if name else None
+    path = (Path(name) if Path(name).is_absolute() else _apps(data_dir) / name) if name else None
     return path if path and (path / "content.json").is_file() else None
 
 
@@ -98,6 +125,9 @@ def _build(record, facts, out_dir, cfg, compile, signature):
                     b["decision"] = "dropped"
                     dropped.remove(b["text"])
     (Path(out_dir) / "signature.png").unlink(missing_ok=True)
+    for built, final in zip(("cv.pdf", "cover_letter.pdf"), pdf_names(facts)):  # named for uploads and records
+        if (Path(out_dir) / built).is_file():
+            (Path(out_dir) / built).replace(Path(out_dir) / final)
     record.update(cv_pages=result["cv_pages"], letter_pages=result["letter_pages"], dropped=result["dropped"])
     return {"cv_pages": result["cv_pages"], "letter_pages": result["letter_pages"], "dropped": result["dropped"]}
 
@@ -117,9 +147,9 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
         raise ValueError("The job has no description: paste it first")
     build.latex_cmd({"applier": s})  # fail before using any of the Claude limit
     entries = bank.load(_bank_path(data_dir))
-    apps = _apps(data_dir)
-    apps.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=".building_", dir=apps))
+    root = output_root(cfg, data_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".building_", dir=root))
     try:
         answer = claude_run(claude.request_text(facts, job, lang, bank.select(entries, job.get("description"))),
                             model=model, effort=s["effort"], timeout=int(s["timeout_seconds"]),
@@ -129,24 +159,25 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
             "job": {k: job.get(k) for k in ("id", "title", "company", "location", "url", "language")},
             "model": model, "lang": lang, "created": datetime.now().isoformat(timespec="seconds"),
             "usage": answer.get("usage") or {}, "cost_usd": answer.get("cost_usd") or 0.0,
-            "content": validate.check(answer["content"], facts, entries, lang),
+            "content": validate.auto_resolve(validate.check(answer["content"], facts, entries, lang), facts),
             "labels": {**{w["id"]: f'{w["company_name"]} · {w["job_title"]}' for w in facts["work"]},
                        **{p["id"]: p["name"] for p in facts["projects"]}},
         }
         _build(record, facts, tmp, cfg, compile, _signature(data_dir))
-        (tmp / "job_description.txt").write_text(job.get("description") or "", encoding="utf-8")
+        (tmp / "job_ad.txt").write_text(job.get("description") or "", encoding="utf-8")
         _store(tmp, record)
-        final = apps / folder_name(job, today)
-        n = 2
+        company, job_dir = folder_name(job, today)
+        (root / company).mkdir(parents=True, exist_ok=True)
+        final, n = root / company / job_dir, 2
         while final.exists():
-            final = apps / f"{folder_name(job, today)}_{n}"
+            final = root / company / f"{job_dir} ({n})"
             n += 1
         tmp.rename(final)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     idx = index(data_dir)
-    idx[str(job.get("id"))] = final.name
+    idx[str(job.get("id"))] = str(final)
     _save_index(data_dir, idx)
     return final
 
@@ -213,8 +244,8 @@ def decide(job_id, key, action, text=None, *, data_dir):
         bullet["decision"] = action
         if action in ("approve", "edit"):
             path_bank = _bank_path(data_dir)
-            description = (path / "job_description.txt").read_text(encoding="utf-8") \
-                if (path / "job_description.txt").is_file() else ""
+            ad = next((path / n for n in ("job_ad.txt", "job_description.txt") if (path / n).is_file()), None)
+            description = ad.read_text(encoding="utf-8") if ad else ""
             bank.save(path_bank, bank.add(bank.load(path_bank), entry_id=entry["id"], base=bullet.get("base"),
                                           lang=record.get("lang", "en"), text=bullet["text"],
                                           keywords=bank.keywords(description)))

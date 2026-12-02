@@ -134,3 +134,39 @@ def check(content, facts, bank_entries, lang):
     out["notes"] = notes
     out["language"] = lang
     return out
+
+
+def _number_flagged(flags):
+    return any(f.startswith('number "') for f in flags or [])
+
+
+def auto_resolve(content, facts):
+    """Fix what a reviewer would have caught, for the one-button flow (no review step): a changed line whose
+    numbers are not in the profile goes back to the user's original line, a new line like that is left out, and a
+    profile paragraph like that is replaced by the profile's own summary. Each fix is noted."""
+    out = copy.deepcopy(content)
+    notes = list(out.get("notes") or [])
+    by_id = {e["id"]: e for key in ("work", "projects") for e in facts.get(key) or []}
+    for key in ("work", "projects"):
+        for entry in out.get(key) or []:
+            kept = []
+            for b in entry.get("bullets") or []:
+                if _number_flagged(b.get("flags")):
+                    if b.get("original"):
+                        notes.append(f'Kept your original line (a number had changed): "{b["original"][:70]}"')
+                        b.update(text=b["original"], status="unchanged",
+                                 flags=[f for f in b["flags"] if not f.startswith('number "')])
+                    else:
+                        notes.append(f'Left out a new line with a number that is not in your profile: "{b["text"][:70]}"')
+                        continue
+                kept.append(b)
+            if not kept and entry["id"] in by_id:  # never an empty job
+                kept = [{"key": f'{entry["id"]}.{i}', "text": t, "base": i, "rank": i + 1, "status": "unchanged",
+                         "original": t, "flags": [], "decision": None}
+                        for i, t in enumerate(by_id[entry["id"]]["bullets"][:2])]
+            entry["bullets"] = kept
+    if _number_flagged(out.get("profile_flags")) and facts.get("summary"):
+        notes.append("Used your own profile summary: Claude's profile paragraph had a number that is not in your profile")
+        out["profile"], out["profile_flags"] = facts["summary"], []
+    out["notes"] = notes
+    return out

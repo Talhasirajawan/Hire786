@@ -27,3 +27,6 @@ AI Agent Frontend/defaults/
 data/applier/
 data/applications/
 .claude/settings.local.json
+
+# Claude applier output: one folder per company with CVs, cover letters, job ads, form answers (personal data)
+Applications/

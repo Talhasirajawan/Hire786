@@ -667,19 +667,17 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                         return self._json({"error": "no application for this job"}, 404)
                     folder = applier.folder(job_id, self._application_data_dir(c))
                     record["files"] = {key: f"/api/application/file?id={job_id}&name={key}"
-                                       for key, name in (("cv", "cv.pdf"), ("letter", "cover_letter.pdf"))
-                                       if (folder / name).is_file()}
+                                       for key, pdf in applier.pdf_paths(folder).items() if pdf}
                     record["folder"] = str(folder)
                     return self._json(record)
                 if u.path == "/api/application/file":
-                    name = {"cv": "cv.pdf", "letter": "cover_letter.pdf"}.get(qs.get("name", ""))
                     folder = applier.folder(int(qs.get("id", 0) or 0), self._application_data_dir(c))
-                    path = (folder / name) if folder and name else None
-                    apps = (self._application_data_dir(c) / "applications").resolve()
-                    if not path or not path.is_file() or apps not in path.resolve().parents:
+                    key = qs.get("name", "")
+                    path = applier.pdf_paths(folder).get(key) if folder and key in ("cv", "letter") else None
+                    if not path or not path.is_file() or folder.resolve() not in path.resolve().parents:
                         return self._json({"error": "not found"}, 404)
                     return self._send(200, path.read_bytes(), "application/pdf",
-                                      {"Content-Disposition": f'inline; filename="{name}"'})
+                                      {"Content-Disposition": f'inline; filename="{path.name}"'})
                 if u.path == "/api/job/generate/status":
                     job_id = int(qs.get("id", 0))
                     with ai_requests_lock:

@@ -411,6 +411,26 @@ class FakeRunner:
         return subprocess.CompletedProcess(cmd, self.returncode, self.stdout, self.stderr)
 
 
+
+class AutoResolve(unittest.TestCase):
+    def test_numbers_not_in_profile_are_fixed_without_review(self):
+        work = [{"id": "w0", "bullets": [
+            {"text": "Wrote 300 Playwright tests for checkout.", "base": 0, "rank": 1},
+            {"text": "Set up CI runs in GitHub Actions for every pull request.", "base": 1, "rank": 2},
+            {"text": "Cut flaky runs by 75% with retries.", "base": None, "rank": 3}]}]
+        content = claude_content(work=work)
+        content["profile"] = "QA engineer with 9 years of tests."
+        checked = validate.check(content, sample_facts(), [], "en")
+        fixed = validate.auto_resolve(checked, sample_facts())
+        texts = [b["text"] for b in fixed["work"][0]["bullets"]]
+        self.assertEqual(texts, ["Wrote 200 Playwright tests for checkout.",
+                                 "Set up CI runs in GitHub Actions for every pull request."])
+        self.assertEqual(fixed["profile"], "QA engineer with 3 years of tests.")
+        self.assertEqual(fixed["profile_flags"], [])
+        self.assertEqual(len([n for n in fixed["notes"] if "number" in n]), 3)
+        self.assertFalse(any('number "' in f for b in fixed["work"][0]["bullets"] for f in b["flags"]))
+
+
 class Claude(unittest.TestCase):
     def run_claude(self, runner):
         return claude.run("{}", model="sonnet", effort="medium", timeout=5, workdir=Path(tempfile.mkdtemp()),
@@ -527,7 +547,8 @@ class Orchestrator(unittest.TestCase):
     def setUp(self):
         self.data = Path(tempfile.mkdtemp())
         self.profiles = profile_dir()
-        self.cfg = {"applier": {"latex_cmd": [sys.executable]}}
+        self.out = Path(tempfile.mkdtemp())
+        self.cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(self.out)}}
 
     def generate(self, job=JOB, fake=None, compile=None, **kw):
         return run.generate(job, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data,
@@ -535,15 +556,15 @@ class Orchestrator(unittest.TestCase):
 
     def test_generate_writes_folder_and_index(self):
         folder = self.generate()
-        self.assertTrue(folder.name.startswith("2026-12-02_Zeta"))
-        self.assertEqual(run.index(self.data), {"7": folder.name})
+        self.assertEqual(folder, self.out / "Zeta & Co" / "QA Automation Engineer 2026-12-02")
+        self.assertEqual(run.index(self.data), {"7": str(folder)})
         saved = run.load(7, self.data)
         self.assertEqual(saved["model"], "sonnet")
         self.assertEqual(saved["labels"], {"w0": "Acme GmbH · QA Engineer", "w1": "Beta Inc. · Junior Tester",
                                            "p0": "Test Library"})
         self.assertEqual(saved["content"]["work"][0]["bullets"][2]["status"], "new")
-        self.assertEqual((folder / "job_description.txt").read_text(encoding="utf-8"), JOB["description"])
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["content.json", "job_description.txt"])
+        self.assertEqual((folder / "job_ad.txt").read_text(encoding="utf-8"), JOB["description"])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["content.json", "job_ad.txt"])
 
     def test_failed_claude_leaves_no_folder(self):
         with self.assertRaises(claude.ClaudeError):
@@ -553,10 +574,26 @@ class Orchestrator(unittest.TestCase):
         self.assertIsNone(run.load(7, self.data))
 
     def test_folder_name_sanitized(self):
-        name = run.folder_name({"company": 'A/B: "C"', "title": "QA <Lead> | x?*"}, TODAY)
-        self.assertTrue(name.startswith("2026-12-02_"))
-        self.assertFalse(set('/\:*?"<>| ') & set(name))
-        self.assertLessEqual(len(run.folder_name({"company": "x" * 200, "title": "y"}, TODAY)), 80)
+        company, job = run.folder_name({"company": 'A/B: "C"', "title": "QA <Lead> | x?*"}, TODAY)
+        self.assertEqual((company, job), ("A B C", "QA Lead x 2026-12-02"))
+        company, job = run.folder_name({"company": "x" * 200, "title": "y" * 200}, TODAY)
+        self.assertLessEqual(len(company), 60)
+        self.assertTrue(job.endswith(" 2026-12-02") and len(job) <= 80)
+
+    def test_pdfs_named_after_the_applicant(self):
+        class WritingCompile(FakeCompile):
+            def __call__(self, tex, out_dir, name, cmd, signature=None):
+                (Path(out_dir) / f"{name}.pdf").write_bytes(b"%PDF")
+                return super().__call__(tex, out_dir, name, cmd, signature)
+        folder = self.generate(compile=WritingCompile([2]))
+        self.assertTrue((folder / "Alex_Muster_CV.pdf").is_file())
+        self.assertTrue((folder / "Alex_Muster_Cover_Letter.pdf").is_file())
+        self.assertFalse((folder / "cv.pdf").exists())
+        self.assertEqual(run.pdf_paths(folder), {"cv": folder / "Alex_Muster_CV.pdf",
+                                                 "letter": folder / "Alex_Muster_Cover_Letter.pdf"})
+        run.rebuild(7, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data, compile=WritingCompile([2]))
+        self.assertEqual(sorted(x.name for x in folder.glob("*.pdf")),
+                         ["Alex_Muster_CV.pdf", "Alex_Muster_Cover_Letter.pdf"])
 
     def test_language_from_job(self):
         fake = FakeClaude()

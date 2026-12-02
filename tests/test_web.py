@@ -269,7 +269,8 @@ class DashboardTest(unittest.TestCase):
         compiler = os.path.join(self.dir, "fakelatex.py")
         with open(compiler, "w", encoding="utf-8") as f:
             f.write(FAKE_COMPILER)
-        cfg["applier"].update(engine="claude", latex_cmd=[sys.executable, compiler])
+        cfg["applier"].update(engine="claude", latex_cmd=[sys.executable, compiler],
+                              output_dir=os.path.join(self.dir, "Applications"))
         with open(self.cfg_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
         for name, data in (("personal_information", PERSONAL), ("profile_data", PROFILE_DATA),

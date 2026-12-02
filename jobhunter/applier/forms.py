@@ -96,9 +96,11 @@ def profile_values(profile, folder):
     }
     if folder:
         folder = Path(folder)
-        for key, name in (("cv_file", "cv.pdf"), ("letter_file", "cover_letter.pdf")):
-            if (folder / name).is_file():
-                values[key] = str(folder / name)
+        from .run import pdf_paths
+        pdfs = pdf_paths(folder)
+        for key, pdf in (("cv_file", pdfs["cv"]), ("letter_file", pdfs["letter"])):
+            if pdf:
+                values[key] = str(pdf)
         if (folder / "content.json").is_file():
             letter = (json.loads((folder / "content.json").read_text(encoding="utf-8")).get("content") or {}) \
                 .get("cover_letter") or {}
