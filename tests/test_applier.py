@@ -521,6 +521,19 @@ class Claude(unittest.TestCase):
         self.assertEqual(request["questions"], [{"id": "0:4", "label": "Why us?", "kind": "text", "options": []}])
         self.assertNotIn("alex@example.com", json.dumps(request))
 
+    def test_agent_command_gets_the_browser_tool(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "schema.json").write_text(json.dumps(claude.AGENT_SCHEMA), encoding="utf-8")
+        cmd = claude.command("sonnet", "low", d / "schema.json", d / "system.md", mcp_config=d / "mcp.json",
+                             allowed_tools=["mcp__playwright"])
+        self.assertEqual(cmd[cmd.index("--mcp-config") + 1], str(d / "mcp.json"))
+        self.assertEqual(cmd[cmd.index("--allowedTools") + 1], "mcp__playwright")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")  # still no Bash, files or web tools
+        plain = claude.command("sonnet", "low", d / "schema.json", d / "system.md")
+        self.assertNotIn("--mcp-config", plain)
+        self.assertNotIn("--allowedTools", plain)
+
     def test_system_prompt_has_rules_and_humanizer(self):
         text = claude.system_prompt()
         self.assertIn("Never invent employers", text)

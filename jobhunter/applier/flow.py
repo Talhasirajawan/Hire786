@@ -192,11 +192,12 @@ def _signature(page):
 def fill_all_pages(browser, *, job, cfg, profile_dir, data_dir, claude_run):
     """Fill the open form; on a multi-page form click Next / Weiter and fill again. Stops before any Submit."""
     from . import forms
-    filled, left, message = [], [], ""
+    filled, left, message, custom = [], [], "", 0
     for _ in range(MAX_PAGES):
         report = forms.fill_open_page(browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
                                       claude_run=claude_run)
         filled += report["filled"]
+        custom = report.get("custom", 0)  # on the page where the script stops
         message = report["message"]
         if report["message"].startswith(("HIRETRON does not", forms.NO_FORM)):
             left += report["left"]
@@ -217,7 +218,7 @@ def fill_all_pages(browser, *, job, cfg, profile_dir, data_dir, claude_run):
             if _signature(page) == before:  # the site did not move on: something on this page needs the user
                 left += report["left"]
                 break
-    return {"filled": filled, "left": left, "message": message}
+    return {"filled": filled, "left": left, "message": message, "custom": custom}
 
 
 def build_eml(to, subject, body, attachments):
@@ -276,6 +277,70 @@ def watch_for_thank_you(browser, seconds=1800, every=3):
         time.sleep(min(every, max(0.2, deadline - time.time())))
 
 
+AGENT_REASONS = {"no answer", "choice", "could not fill"}  # what a browser agent can still do
+
+
+def claude_module():
+    from . import claude
+    return claude
+
+
+def needs_agent(report, found, note):
+    """Hand over to the Claude agent: no form was found (and no login is needed), or fields the script could not
+    answer are left. Consent, personal and file fields are the user's anyway."""
+    if note:
+        return False
+    if not found or report.get("custom"):
+        return True
+    return any(x.get("reason") in AGENT_REASONS for x in report.get("left") or [])
+
+
+def _mcp_config(path, port):
+    server = ["@playwright/mcp@latest", "--cdp-endpoint", f"http://127.0.0.1:{port}"]
+    spec = {"command": "cmd", "args": ["/c", "npx", "-y"] + server} if os.name == "nt" else \
+        {"command": "npx", "args": ["-y"] + server}
+    Path(path).write_text(json.dumps({"mcpServers": {"playwright": spec}}), encoding="utf-8")
+
+
+def agent_finish(report, *, job, facts, files, cfg, port, claude_run=None):
+    """Let Claude finish the open application as a browser agent (Playwright over the HIRETRON window's debugging
+    port). Returns the report with the agent's work merged in."""
+    import shutil
+    import tempfile
+
+    from . import run
+    claude = claude_module()
+    contact = {k: facts.get(k) for k in ("name", "email", "phone", "city", "location", "linkedin", "github",
+                                          "portfolio", "availability", "work_permit") if facts.get(k)}
+    request = json.dumps({
+        "job": {"title": job.get("title") or "", "company": job.get("company") or ""},
+        "applicant": {**contact, **{k: facts.get(k) for k in ("headline", "summary", "work", "education", "skills",
+                                                              "languages", "certifications") if facts.get(k)}},
+        "files": {k: str(v) for k, v in (files or {}).items() if v},
+        "fields_left": [{"label": x["label"], "reason": x["reason"]} for x in report.get("left") or []
+                        if x.get("reason") in AGENT_REASONS],
+    }, ensure_ascii=False, indent=1)
+    tmp = Path(tempfile.mkdtemp(prefix="hiretron_agent_"))
+    mcp = tmp / "mcp.json"
+    _mcp_config(mcp, port)
+    try:
+        answer = (claude_run or claude.run)(request, model=run.settings(cfg)["model"], effort="low", timeout=600,
+                                            workdir=tmp / "claude", system=claude.agent_system_prompt(),
+                                            schema=claude.AGENT_SCHEMA, mcp_config=mcp,
+                                            allowed_tools=["mcp__playwright"])
+    except claude.ClaudeError as e:
+        return {**report, "message": f"{report.get('message', '')} Claude could not finish the form: {e}".strip()}
+    finally:
+        shutil.rmtree(tmp / "claude", ignore_errors=True)
+    result = answer.get("content") or {}
+    merged = {**report,
+              "filled": list(report.get("filled") or []) + [{"label": l, "source": "claude agent", "value": ""}
+                                                            for l in result.get("filled") or []],
+              "left": list(result.get("left") or []),
+              "agent_status": result.get("status", ""), "agent_note": result.get("note", "")}
+    return merged
+
+
 def _write_answers(folder, report):
     lines = [f"{f['label']}: {f.get('value', '')} ({f['source']})" for f in report["filled"]]
     lines += [f"{f['label']}: [left for you: {f['reason']}]" for f in report["left"]]
@@ -324,6 +389,18 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
             report = {"filled": [], "left": [],
                       "message": note or "No application form found: the ad may ask you to apply another way. The "
                                          "CV and cover letter are ready in the folder."}
+        if run.settings(cfg).get("agent", True) and needs_agent(report, found, note):
+            out("STAGE: Claude is finishing the form")
+            from . import profile as profiles
+            report = agent_finish(report, job=job, facts=profiles.facts(profiles.load(profile_dir)),
+                                  files=run.pdf_paths(folder), cfg=cfg, port=browser.port,
+                                  claude_run=claude_run or claude.run)
+            status = report.get("agent_status")
+            if status in ("login", "captcha", "no_form", "stuck"):
+                report["message"] = {"login": "The site wants you to log in first: log in once in the HIRETRON "
+                                              "window, then click Generate application again.",
+                                     "captcha": "A captcha needs you in the HIRETRON window.",
+                                     }.get(status, report.get("agent_note") or report.get("message", ""))
     if report["filled"] and not report["message"].startswith("HIRETRON does not") and "Email" not in report["message"]:
         needs = len(report["left"])
         report["message"] = READY_MESSAGE + (f" {needs} field(s) need you." if needs else "")

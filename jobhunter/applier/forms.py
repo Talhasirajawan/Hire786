@@ -359,6 +359,20 @@ COLOURS = {"profile": "#1e78b4", "saved": "#1e78b4", "file": "#1e78b4", "claude"
 YES = {"yes", "ja", "true", "on", "1", "x"}
 REFUSED_MESSAGE = "HIRETRON does not fill forms on {}: their terms forbid automation. Fill this one by hand."
 NO_FORM = "No form fields found on this page"
+# dropdowns and choice widgets built from divs: the rule-based filler cannot operate them, the Claude agent can
+_CUSTOM_JS = """() => [...document.querySelectorAll(
+  '[role=combobox]:not(input):not(select), [role=listbox], [role=radiogroup], [aria-haspopup=listbox]:not(select)')]
+  .filter(e => e.getClientRects().length).length"""
+
+
+def count_custom(page):
+    n = 0
+    for frame in page.frames:
+        try:
+            n += frame.evaluate(_CUSTOM_JS)
+        except Exception:
+            pass
+    return n
 
 
 def answers_path(data_dir):
@@ -465,8 +479,9 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
             if refused:
                 return {"url": url, "filled": [], "left": [], "message": REFUSED_MESSAGE.format(refused)}
         fields = scan(page)
+        custom = count_custom(page)
         if not fields:
-            return {"url": url, "filled": [], "left": [], "message": NO_FORM}
+            return {"url": url, "filled": [], "left": [], "message": NO_FORM, "custom": custom}
         prof = profiles.load(profile_dir)
         values = profile_values(prof, applications.folder(job.get("id"), data_dir))
         saved = answers.load(answers_path(data_dir))
@@ -493,7 +508,7 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
                    "value": Path(a["value"]).name if a["kind"] == "file" else a["value"]}
                   for a in result["actions"] if a["id"] not in failed]
         left = result["left"] + [{"label": labels[i], "reason": "could not fill"} for i in sorted(failed)]
-        return {"url": url, "filled": filled, "left": left,
+        return {"url": url, "filled": filled, "left": left, "custom": custom,
                 "message": f"Filled {len(filled)} field(s); {len(left)} left for you. Check everything, then "
                            f"submit it yourself.{note}"}
 

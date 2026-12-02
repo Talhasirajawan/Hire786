@@ -264,6 +264,42 @@ class FlowLogic(unittest.TestCase):
             self.assertFalse(flow.is_next(t), t)
         self.assertFalse(flow.is_submit("Next"))
 
+    def test_needs_agent(self):
+        done = {"filled": [{"label": "Vorname"}], "left": [{"label": "Privacy", "reason": "consent"},
+                                                         {"label": "Salary", "reason": "sensitive"}]}
+        self.assertFalse(flow.needs_agent(done, True, ""))
+        stuck = {"filled": [{"label": "Vorname"}], "left": [{"label": "Source", "reason": "no answer"}]}
+        self.assertTrue(flow.needs_agent(stuck, True, ""))
+        self.assertTrue(flow.needs_agent({"filled": [], "left": []}, False, ""))       # no form found
+        self.assertFalse(flow.needs_agent({"filled": [], "left": []}, False, "log in first"))  # login: the user
+        self.assertTrue(flow.needs_agent({"filled": [{"label": "Vorname"}], "left": [], "custom": 1}, True, ""))
+
+    def test_agent_request_and_merge(self):
+        calls = []
+
+        def fake_run(stdin, **kw):
+            calls.append((stdin, kw))
+            return {"content": {"status": "ready", "filled": ["How did you hear about us?"],
+                                "left": [{"label": "Expected salary", "reason": "personal question"}],
+                                "note": ""}, "usage": {}, "cost_usd": 0}
+
+        report = {"filled": [{"label": "Vorname", "source": "profile", "value": "Alex"}],
+                  "left": [{"id": "0:3", "label": "How did you hear about us?", "reason": "no answer"}],
+                  "message": "x"}
+        facts = {"name": "Alex Muster", "email": "alex@example.com", "summary": "QA", "work": []}
+        merged = flow.agent_finish(report, job={"title": "QA", "company": "Acme"}, facts=facts,
+                                   files={"cv": "C:/a/Alex_Muster_CV.pdf", "letter": "C:/a/Alex_Muster_Cover_Letter.pdf"},
+                                   cfg={}, port=9333, claude_run=fake_run)
+        stdin, kw = calls[0]
+        self.assertIn("How did you hear about us?", stdin)
+        self.assertIn("Alex_Muster_CV.pdf", stdin)
+        self.assertNotIn("expected_salary", stdin)
+        self.assertEqual(kw["schema"], flow.claude_module().AGENT_SCHEMA)
+        self.assertIn("--cdp-endpoint", json.loads(Path(kw["mcp_config"]).read_text(encoding="utf-8"))
+                      ["mcpServers"]["playwright"]["args"])
+        self.assertEqual([f["source"] for f in merged["filled"]], ["profile", "claude agent"])
+        self.assertEqual(merged["left"], [{"label": "Expected salary", "reason": "personal question"}])
+
     def test_thank_you(self):
         self.assertTrue(flow.thank_you("https://acme.jobs.personio.de/job/1/thank-you", ""))
         self.assertTrue(flow.thank_you("https://x/apply", "Vielen Dank für Ihre Bewerbung!"))
@@ -515,6 +551,16 @@ Auf diesen Job bewerben</a></main>
             labels = [f["label"] for f in forms.scan(page) if f["kind"] == "checkbox"]
         self.assertEqual(labels, ["Which type of position are you applying for?: Compulsory Internship",
                                   "Which type of position are you applying for?: Working Student"])
+
+
+    def test_custom_dropdowns_are_counted(self):
+        self.b.open_url(write_pages(self.dir, {"c.html": """<html><body><form>
+<label for="fn">First name</label><input id="fn">
+<span id="l">How did you hear about us?</span><div role="combobox" aria-labelledby="l" tabindex="0">Select</div>
+</form></body></html>"""}))
+        report = forms.fill_open_page(self.b, job={"id": 1}, cfg={}, profile_dir=profile_dir(),
+                                      data_dir=Path(self.dir) / "data")
+        self.assertEqual(report["custom"], 1)
 
 
 

@@ -92,6 +92,45 @@ with the job ad (`job`), the applicant's facts (`facts`) and the questions (`que
 """
 
 
+# ---------------------------------------------------------------------------- the form agent (part 3)
+AGENT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["status", "filled", "left", "note"],
+    "properties": {
+        "status": {"type": "string", "enum": ["ready", "login", "captcha", "no_form", "stuck"]},
+        "filled": {"type": "array", "items": {"type": "string"}},
+        "left": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["label", "reason"],
+            "properties": {"label": {"type": "string"}, "reason": {"type": "string"}}}},
+        "note": {"type": "string"},
+    },
+}
+AGENT_RULES = """You finish one job application in an already open browser tab for the applicant, using only the
+browser tools. The request is JSON: the job, the applicant's facts and contact details, the paths of the CV and
+cover letter PDFs, and the fields a script could not fill (`fields_left`).
+
+- Work in the tab that is open. If it shows a job ad, not a form, click through to the application form (Apply /
+  Bewerben) and fill that.
+- Fill every empty field you can answer truthfully from the facts: dropdowns, radio buttons, checkboxes, dates,
+  free text. Free-text answers: in the label's language, first person, at most 120 words, no clichés.
+- Never change a field that already has a value.
+- Never invent experience, numbers, employers, dates, salaries or personal details. Leave personal questions
+  (salary, visa / work permit, gender, ethnicity, disability, date of birth) empty unless they are already filled.
+- Upload the CV and cover letter PDFs to empty upload fields meant for them.
+- Never tick privacy, consent, terms or newsletter boxes.
+- Multi-page forms: click Next / Continue / Weiter to move on. NEVER click Submit, Send, Absenden, Apply or any button
+  that sends the application. Stop when the only way forward is that final button.
+- If a login, registration or captcha appears, stop.
+- Reply with the result: status (ready = everything you could do is done and only the final submit is left; login;
+  captcha; no_form; stuck), the labels you filled, the fields left for the applicant with a short reason, and a
+  short note.
+"""
+
+
+def agent_system_prompt():
+    return (AGENT_RULES + "\n---\n\n# Humanizer skill (MIT License, https://github.com/blader/humanizer, used "
+            "verbatim)\n\n" + style.humanizer_text())
+
+
 def answers_system_prompt():
     return (ANSWERS_RULES + "\n---\n\n# Humanizer skill (MIT License, https://github.com/blader/humanizer, "
             "used verbatim)\n\n" + style.humanizer_text())
@@ -128,14 +167,22 @@ def request_text(facts, job, lang, bank_lines):
     }, ensure_ascii=False, indent=1)
 
 
-def command(model, effort, schema_path, system_path):
-    return ["claude", "-p", "--model", model, "--effort", effort, "--output-format", "json",
-            "--json-schema", Path(schema_path).read_text(encoding="utf-8"),
-            "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-            "--no-session-persistence", "--system-prompt-file", str(system_path)]
+def command(model, effort, schema_path, system_path, mcp_config=None, allowed_tools=None):
+    """The isolated call. With mcp_config / allowed_tools the call also gets those MCP tools (the form agent: the
+    Playwright browser tool only); built-in tools (shell, files, web) stay off either way."""
+    cmd = ["claude", "-p", "--model", model, "--effort", effort, "--output-format", "json",
+           "--json-schema", Path(schema_path).read_text(encoding="utf-8"),
+           "--tools", "", "--strict-mcp-config"]
+    if mcp_config:
+        cmd += ["--mcp-config", str(mcp_config)]
+    if allowed_tools:
+        cmd += ["--allowedTools", ",".join(allowed_tools)]
+    return cmd + ["--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
+                  "--system-prompt-file", str(system_path)]
 
 
-def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system=None, schema=None):
+def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system=None, schema=None,
+        mcp_config=None, allowed_tools=None):
     """Run Claude once (default: the CV / letter prompt and schema). Returns {"content": structured output, "usage": ..., "cost_usd": ...}; raises ClaudeError
     with Claude's own message (usage limit, login) when the call fails."""
     workdir = Path(workdir)
@@ -144,7 +191,7 @@ def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system
     system_path.write_text(system or system_prompt(), encoding="utf-8")
     schema_path.write_text(json.dumps(schema or OUTPUT_SCHEMA), encoding="utf-8")
     cwd = Path(tempfile.mkdtemp(prefix="claude_cwd_", dir=workdir))
-    cmd = command(model, effort, schema_path, system_path)
+    cmd = command(model, effort, schema_path, system_path, mcp_config=mcp_config, allowed_tools=allowed_tools)
     cmd[0] = shutil.which("claude") or "claude"
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
     kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
