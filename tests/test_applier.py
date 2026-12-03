@@ -173,6 +173,14 @@ class Latex(unittest.TestCase):
         tex = latex.render_cv(f, sample_content(), "en", TODAY, None)
         self.assertIn("English – C2 (Proficient) | German (B1)", tex)
 
+    def test_education_details_printed_under_institution(self):
+        f = sample_facts()
+        f["education"][0]["details"] = ["Master's thesis: Testing LLM Memory", "Compared 5 methods & tools"]
+        tex = latex.render_cv(f, sample_content(), "en", TODAY, None)
+        institution = tex.index("TU Example")
+        self.assertLess(institution, tex.index(r"\item Master's thesis: Testing LLM Memory"))
+        self.assertIn(r"\item Compared 5 methods \& tools", tex)
+
     def test_optional_sections_omitted(self):
         f = sample_facts()
         f.update(projects=[], certifications=[], achievements=[])
@@ -506,6 +514,11 @@ class NewLines(unittest.TestCase):
         text = claude.system_prompt()
         self.assertIn("## New lines", text)
         self.assertIn("## ATS and recruiters", text)
+
+    def test_prompt_never_turns_training_into_certification(self):
+        truth = claude.system_prompt().split("## Truth")[1].split("## New lines")[0]
+        self.assertIn("trained", truth)
+        self.assertIn("never call it certified", truth)
 
 
 class Claude(unittest.TestCase):

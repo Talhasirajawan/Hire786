@@ -59,7 +59,9 @@ Firewall rule is required to start the agent; existing Windows Firewall settings
   - *Alerts & automation*: digest (file / Telegram / email), Notion, auto-run interval.
   - *Application profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
     the WorkyAI agent; import a LaTeX CV to review before/after changes per file and save each file separately;
-    **Restore defaults** brings back the original profiles.
+    **Restore defaults** brings back the original profiles. An education entry may have `"details": [...]` (for
+    example a thesis title and topics); the CV prints them under the university. Mark a training that was not
+    certified as "(trained)": the applier never calls it certified.
 
 Saving settings writes `config.yaml` (comments are kept when `ruamel.yaml` is installed) and can rescore stored
 jobs; exclusion rules then also hide stored jobs that match. With `dashboard.auto_run_hours > 0` the dashboard runs

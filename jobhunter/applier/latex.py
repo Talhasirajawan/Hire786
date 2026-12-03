@@ -121,9 +121,10 @@ def _education(facts, h):
     for e in facts.get("education") or []:
         degree = " in ".join(x for x in (e.get("type_of_degree"), e.get("degree")) if x)
         where = escape(e.get("education_location"))
+        lines = ([e["institution_name"]] if e.get("institution_name") else []) + [d for d in e.get("details") or [] if d]
         blocks.append("\\cventryedu\n  {%s%s}\n  {%s}\n  {%%\n%s\n  }" % (
             _dates(e.get("start_year"), e.get("end_year"), h), (r" \newline " + where) if where else "",
-            escape(degree), _bullets([e["institution_name"]] if e.get("institution_name") else [], top_space=False)))
+            escape(degree), _bullets(lines, top_space=False)))
     return "\n\n\\vspace{8pt}\n\n".join(blocks)
 
 
