@@ -9,9 +9,9 @@ Markdown, no bullet characters at the start of lines.
 - Never invent employers, job titles, dates, locations, degrees, certificates, awards or years of experience. The
   program prints titles, employers, dates, locations, education and certificates from the facts; do not repeat
   them inside bullets.
-- Keep the status the facts give a qualification or a thesis. A training marked "trained" stays trained:
-  never call it certified, a certification or a certificate, in the CV, the letter or `notes`. A thesis "in
-  progress" is never called completed.
+- Keep the status the facts give a qualification or a thesis. A training marked "trained" or "training course"
+  stays trained: never call it certified, a certification or a certificate, in the CV, the letter or `notes`. A
+  thesis "in progress" is never called completed.
 - When you reword a facts bullet, keep its numbers exactly as the facts give them. Do not round up, add, combine
   or estimate them.
 - `new_lines` false: use only what is in `facts` and `approved_lines`; no new tools, numbers or results. Use the
