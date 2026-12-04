@@ -44,6 +44,26 @@ class AgentShutdownTest(unittest.TestCase):
         process.wait.assert_called_once_with(timeout=5)
 
 
+class ServeCommandTest(unittest.TestCase):
+    """`main.py serve` starts the WorkyAI agent only when the applier engine is workyai."""
+    args = SimpleNamespace(port=8001, no_browser=True, config="config.yaml")
+
+    @patch("jobhunter.web.serve")
+    @patch("main.agent")
+    def test_claude_engine_does_not_launch_workyai(self, agent_mod, serve):
+        main.cmd_serve(self.args, {"applier": {"engine": "claude"}})
+        agent_mod.start.assert_not_called()
+        self.assertIsNone(serve.call_args.kwargs["agent_restart"])
+
+    @patch("jobhunter.web.serve")
+    @patch("main.agent")
+    def test_workyai_engine_launches_and_stops_the_agent(self, agent_mod, serve):
+        main.cmd_serve(self.args, {"applier": {"engine": "workyai"}})
+        agent_mod.start.assert_called_once()
+        self.assertIsNotNone(serve.call_args.kwargs["agent_restart"])
+        agent_mod.stop.assert_called_once_with(agent_mod.start.return_value)
+
+
 class ClearCommandTest(unittest.TestCase):
     def _make_db(self):
         d = tempfile.mkdtemp()

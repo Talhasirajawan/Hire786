@@ -319,6 +319,14 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.agent_restart_calls, 0)
         self.assertFalse(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
 
+    def test_cancel_with_nothing_running_reports_claude_engine(self):
+        """With the Claude engine there is no WorkyAI agent: "nothing running" must not look like an agent error."""
+        self.use_claude()
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        result = self.post("/api/job/generate/cancel", {"id": jid})
+        self.assertFalse(result["cancelled"])
+        self.assertEqual(result["engine"], "claude")
+
     def make_application(self, jid):
         cfg = self.use_claude()
         data_dir = os.path.dirname(cfg["db_path"])

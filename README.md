@@ -32,15 +32,16 @@ was created using a Python installation that has since moved or been removed. Re
 6. Later: enable Notion / digest delivery.
 
 ## Dashboard
-`python main.py serve` opens http://127.0.0.1:8001 (localhost only). If
-`AI Agent Backend\script_agent.exe` is present, the command starts the local application agent on port 8000 and stops it
-when the dashboard exits. On Windows, the agent and its child processes are stopped together. No custom Windows
+`python main.py serve` opens http://127.0.0.1:8001 (localhost only). With
+`applier.engine: workyai` (and `AI Agent Backend\script_agent.exe` present) the command also starts the old local
+application agent on port 8000 and stops it when the dashboard exits; with the default `claude` engine it is not
+started. On Windows, the agent and its child processes are stopped together. No custom Windows
 Firewall rule is required to start the agent; existing Windows Firewall settings remain unchanged. Pages:
 
 - **Jobs**: status tabs (New, Shortlisted, Applied, Interviewing, Offer, Archived), search
   (`playwright berlin -senior`), filters for language, work mode, seniority, source, minimum score, posted within,
   skills, visa, notes, new in last run; sort; bulk status; per job: score breakdown, German-requirement reason,
-  notes, **Generate application** (tailored résumé and cover letter via the WorkyAI agent); CSV export.
+  notes, **Generate application** (tailored résumé and cover letter via the Claude applier); CSV export.
 - **Filter Review**: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
 - **Runs**: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
   results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect
@@ -58,7 +59,7 @@ Firewall rule is required to start the agent; existing Windows Firewall settings
     office names are small towns the location filter does not know.
   - *Alerts & automation*: digest (file / Telegram / email), Notion, auto-run interval.
   - *Application profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
-    the WorkyAI agent; import a LaTeX CV to review before/after changes per file and save each file separately;
+    the applier; import a LaTeX CV to review before/after changes per file and save each file separately;
     **Restore defaults** brings back the original profiles. An education entry may have `"details": [...]` (for
     example a thesis title and topics); the CV prints them under the university. Mark a training that was not
     certified as "(trained)": the applier never calls it certified.
@@ -76,7 +77,7 @@ a fetch on that interval while it is open.
 | `rescore` | re-evaluate stored jobs after editing config.yaml (also hides jobs matching new exclusions) |
 | `backfill [--limit 200]` | fetch missing Bundesagentur descriptions, re-score, close agency postings |
 | `inspect SOURCE` / `check-slugs` | verify API shapes / company slugs |
-| `serve [--port 8001]` | open the local dashboard (filters, Open & apply, status buttons); also starts the WorkyAI agent on port 8000 if present |
+| `serve [--port 8001]` | open the local dashboard (filters, Open & apply, status buttons); with `applier.engine: workyai` also starts the WorkyAI agent on port 8000 |
 | `export jobs.csv` | CSV export |
 | `rank [--limit N] [--all] [--model haiku]` | AI ranking of open new jobs with your Claude login (see below); `--all` ranks again |
 

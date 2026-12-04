@@ -6,7 +6,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 
 | file | what is in it |
 |---|---|
-| `main.py` | CLI: one `cmd_*` function per command, `COMMANDS` table at the bottom; `serve` also starts/stops the WorkyAI agent; `apply` / `apply-review` / `apply-rebuild` = Claude applier |
+| `main.py` | CLI: one `cmd_*` function per command, `COMMANDS` table at the bottom; `serve` also starts/stops the WorkyAI agent, only when `applier.engine` is `workyai`; `apply` / `apply-review` / `apply-rebuild` = Claude applier |
 | `.github/workflows/fetch-jobs.yml` | cloud fetch every hour: restores `data/jobs.db` from the `data` branch, `main.py run`, saves it back (`main.py snapshot`) |
 | `jobhunter/agent.py` | WorkyAI agent process: `start` (port 8000, waits for `/apply`), `stop` (whole process tree on Windows), `restart` |
 | `jobhunter/core.py` | `Job` dataclass (+ `Job.from_row`), `Source` base class, `Http` client, URL/title/date/HTML helpers |

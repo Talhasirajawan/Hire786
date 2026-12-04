@@ -950,11 +950,10 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     with ai_requests_lock:
                         process = ai_requests.pop(job_id, None)
                     if process is None or process.poll() is not None:
-                        return self._json({
-                            "cancelled": False,
-                            "running": False,
-                            "agent_ready": bool(agent_restart),
-                        })
+                        out = {"cancelled": False, "running": False, "agent_ready": bool(agent_restart)}
+                        if (getattr(process, "engine", "") if process else applier.settings(c)["engine"]) == "claude":
+                            out["engine"] = "claude"  # no WorkyAI agent involved: not an agent problem
+                        return self._json(out)
                     if getattr(process, "engine", "") == "claude":  # main.py apply and its claude child
                         _stop_tree(process)
                         return self._json({"cancelled": True, "running": False, "agent_ready": False,

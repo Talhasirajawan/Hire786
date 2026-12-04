@@ -247,7 +247,7 @@ sync:
 # Generate application: tailored CV + cover letter via Claude Code (`claude -p`) on this computer's own Claude
 # login (Pro/Max). Your profile: Settings › Application profile. Output: data/applications/ (git-ignored).
 applier:
-  engine: claude          # claude | workyai (the old exe, kept until the Claude path is proven)
+  engine: claude          # claude | workyai (the old exe; `serve` starts it only with workyai)
   model: sonnet           # sonnet | opus (the dashboard can pick per job)
   effort: medium
   timeout_seconds: 300

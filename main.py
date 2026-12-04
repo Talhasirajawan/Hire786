@@ -221,7 +221,11 @@ def cmd_rank(a, cfg):
 
 
 def cmd_serve(a, cfg):
+    from jobhunter.applier import run as applier
     from jobhunter.web import serve
+    if applier.settings(cfg)["engine"] != "workyai":  # the Claude applier needs no local agent
+        serve(cfg, a.port, open_browser=not a.no_browser, cfg_path=a.config, agent_restart=None)
+        return
     proc = agent.start()
 
     def restart_agent():  # after the dashboard cancels an AI application request
