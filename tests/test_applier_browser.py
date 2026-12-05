@@ -275,6 +275,30 @@ class FormLogic(unittest.TestCase):
         self.assertEqual(forms.sensitive_value(field("Expected salary (per month)", kind="number"), personal), "5000")
         self.assertEqual(forms.sensitive_value(field("Gehaltsvorstellung (brutto/Monat)"), personal), "4600 bis 5400")
 
+    # ---- answers the user types are kept for the next form
+    def test_answers_the_user_typed_are_kept(self):
+        yesno = ["Yes", "No"]
+        t = forms.AnswerTracker()
+        t.see([field("Why us?", kind="textarea"), field("First name", value="Alex"),
+               field("Expected salary", value="55000 to 65000"), field("Salary expectation (per hour)"),
+               field("IMS experience?", kind="select", value="No", options=yesno),
+               field("I accept the privacy policy", kind="checkbox")])
+        t.see([field("Why us?", kind="textarea", value="Your product."), field("First name", value="Alexander"),
+               field("Expected salary", value="70000"), field("Salary expectation (per hour)", value="60"),
+               field("IMS experience?", kind="select", value="No", options=yesno),
+               field("I accept the privacy policy", kind="checkbox", value="on")])
+        t.see([field("Notice period", value="")])           # a later page, not answered
+        self.assertEqual(t.answers(), [("Why us?", "Your product.", "textarea"),
+                                       ("Salary expectation (per hour)", "60", "text")])
+        d = Path(tempfile.mkdtemp())
+        self.assertEqual(forms.save_user_answers(d, t.answers()), 2)
+        saved = answers.load(forms.answers_path(d))
+        p = forms.plan([field("Why us?", kind="textarea"), field("Salary expectation (per hour)")], {}, saved,
+                       personal={"expected_salary": "55000 to 65000"})
+        self.assertEqual([(a["value"], a["source"]) for a in p["actions"]],
+                         [("Your product.", "saved"), ("60", "saved")])
+        self.assertEqual(forms.save_user_answers(d, []), 0)
+
     # ---- address: street, postal code and the full address are separate fields
     def test_address_fields_are_separate(self):
         self.assertEqual([forms.classify(field(x)) for x in ("PLZ", "Postleitzahl", "Zip code", "Postal code")],
@@ -313,6 +337,17 @@ class FillOffline(unittest.TestCase):
 
 
 class FlowLogic(unittest.TestCase):
+    def test_job_gone_pages(self):
+        gone = ["Stelle nicht verfügbar.Leider ist diese Stellenanzeige nicht mehr verfügbar. Sehen Sie sich an",
+                "QA Engineer · Acme · Berlin. No longer accepting applications.", "This job has expired.",
+                "Diese Stelle ist leider bereits besetzt.", "Sorry, this position has been filled."]
+        alive = ["We are hiring a QA Engineer in Berlin. Apply now with your CV.",
+                 "QA Engineer. " + "Playwright and Python. " * 100 + "Older jobs: no longer available"]
+        for text in gone:
+            self.assertTrue(flow.job_gone(text), text)
+        for text in alive:
+            self.assertFalse(flow.job_gone(text), text[:40])
+
     def test_apply_controls(self):
         yes = [("Apply for this job", "a", False, ""), ("Jetzt bewerben", "button", False, "button"),
                ("Easy Apply", "button", False, "button"), ("Apply now", "a", False, ""), ("Bewerben", "a", False, "")]
@@ -602,6 +637,19 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         url = self.flow_fixture()
         self.b.open_url(url.replace("ad.html", "thanks.html"))
         self.assertTrue(flow.watch_for_thank_you(self.b, seconds=5))
+
+    def test_watch_keeps_what_the_user_types(self):
+        url = self.flow_fixture()
+        self.b.open_url(url.replace("ad.html", "form.html"))
+        with self.b.page() as page:  # step 2 of the form, where the question is
+            page.evaluate("document.getElementById('s1').style.display='none';"
+                          "document.getElementById('s2').style.display='block'")
+        tracker = forms.AnswerTracker()
+        self.assertFalse(flow.watch_for_thank_you(self.b, seconds=0.5, every=0.2, on_fields=tracker.see))
+        with self.b.page() as page:
+            page.evaluate("document.getElementById('why').value = 'Your payment platform.'")
+        flow.watch_for_thank_you(self.b, seconds=0.5, every=0.2, on_fields=tracker.see)
+        self.assertIn(("Why Acme?", "Your payment platform.", "textarea"), tracker.answers())
 
 
     def board_fixture(self):

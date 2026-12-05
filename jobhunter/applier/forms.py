@@ -639,6 +639,47 @@ def remember_open_page(browser, *, data_dir, include_sensitive=False):
     return count
 
 
+_YEARLY_SALARY = re.compile(r"salary|gehalt|vergütung|compensation", re.I)
+
+
+class AnswerTracker:
+    """Watches the form while the user finishes it and keeps what they typed: questions and personal questions
+    whose value they entered or changed since HIRETRON first saw the field. Never files, consent boxes, profile
+    fields (name, email ...) or a yearly / monthly salary, which is worked out per job; an hourly or daily rate is
+    kept."""
+
+    def __init__(self):
+        self.first, self.last = {}, {}
+
+    def see(self, fields):
+        for f in fields or []:
+            key = classify(f)
+            text = f"{f.get('label') or ''} {f.get('name') or ''}"
+            if key not in ("question", "sensitive") or not (f.get("label") or "").strip():
+                continue
+            if key == "sensitive" and _YEARLY_SALARY.search(text) and not _RATE_FIELD.search(text):
+                continue
+            value = "yes" if f["kind"] == "checkbox" and f.get("value") else str(f.get("value") or "").strip()
+            norm = answers.normalize(f["label"])
+            self.first.setdefault(norm, value)
+            self.last[norm] = (f["label"], value, f["kind"])
+
+    def answers(self):
+        """[(label, value, kind)] the user entered, in the order HIRETRON first saw them."""
+        return [self.last[n] for n in self.first if self.last[n][1] and self.last[n][1] != self.first[n]]
+
+
+def save_user_answers(data_dir, items):
+    """Store (label, value, kind) answers in data/applier/answers.json; the newest answer to a question wins."""
+    if not items:
+        return 0
+    entries = answers.load(answers_path(data_dir))
+    for label, value, kind in items:
+        entries = answers.remember(entries, label, value, kind)
+    answers.save(answers_path(data_dir), entries)
+    return len(items)
+
+
 class BrowserActions:
     """What the dashboard does with the HIRETRON browser (dashboard tests replace this object)."""
 

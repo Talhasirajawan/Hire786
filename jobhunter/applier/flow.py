@@ -23,6 +23,16 @@ _THANKS_TEXT = re.compile(
     r"|application (has been |was )?(received|submitted|sent)|we have received your application"
     r"|vielen dank für (deine|ihre|dein|ihr) (bewerbung|interesse)|bewerbung (ist |wurde )?(erfolgreich|eingegangen)"
     r"|wir haben (deine|ihre) bewerbung erhalten", re.I)
+_GONE = re.compile(
+    r"nicht mehr verf(ü|ue)gbar|stelle nicht verf(ü|ue)gbar|nicht mehr aktiv|bereits besetzt|nicht mehr ausgeschrieben"
+    r"|no longer (available|accepting applications|open)|(job|posting|position|vacancy) (has )?(expired|closed)"
+    r"|this job has expired|position has been filled|job (is )?no longer", re.I)
+GONE_CHARS = 1500  # where a "job is gone" notice sits: at the top, not in the "other jobs" list further down
+
+
+def job_gone(text):
+    """True when the page says the job ad is expired, filled or no longer available."""
+    return bool(_GONE.search((text or "")[:GONE_CHARS]))
 
 
 def _clean(text):
@@ -258,13 +268,21 @@ def email_application(browser, folder, application):
                        "signed in). Check it, then click Send yourself."}
 
 
-def watch_for_thank_you(browser, seconds=1800, every=3):
-    """True as soon as the open page is a thank-you page; False when the window closes or time runs out."""
+def watch_for_thank_you(browser, seconds=1800, every=3, on_fields=None):
+    """True as soon as the open page is a thank-you page; False when the window closes or time runs out.
+    on_fields(fields) gets the form's fields on every look (to keep what the user types)."""
     from .browser import BrowserError
     deadline = time.time() + seconds
     while True:
         try:
             with browser.page() as page:
+                if on_fields:
+                    try:
+                        on_fields(forms_module().scan(page))
+                    except BrowserError:
+                        raise
+                    except Exception:  # a page between navigations: look again next time
+                        pass
                 text = page.evaluate("document.body ? document.body.innerText.slice(0, 5000) : ''")
                 if thank_you(page.url, text):
                     return True
@@ -367,12 +385,16 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
     url = job.get("apply_url") or job.get("url") or ""
 
     out("STAGE: Reading the job ad")
+    gone = False
     if url.lower().startswith(("http://", "https://", "file:")):
         browser.open_url(url)
         try:
             page = browser.read_page()
             text = page["text"].strip()
-            if len(text) >= 300 and len(text) > len(job.get("description") or ""):
+            gone = job_gone(text)
+            if gone:  # an expired page with a list of other jobs is not the ad: keep the stored one
+                out("The job page says this job is no longer available: using the stored ad.")
+            elif len(text) >= 300 and len(text) > len(job.get("description") or ""):
                 job = {**job, "description": text[:12000]}
                 if on_description:
                     on_description(job["description"])
@@ -414,13 +436,19 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
     if report["filled"] and not report["message"].startswith("HIRETRON does not") and "Email" not in report["message"]:
         needs = len(report["left"])
         report["message"] = READY_MESSAGE + (f" {needs} field(s) need you." if needs else "")
+    if gone:
+        report["message"] = "The job page says this job is no longer available. " + report["message"]
     _write_answers(folder, report)
     report.update(folder=str(folder), url=url)
     out("READY: " + json.dumps({k: report[k] for k in ("message", "filled", "left", "folder")}, ensure_ascii=False))
 
     report["applied"] = False
     if watch_seconds and report["filled"]:
-        report["applied"] = watch_for_thank_you(browser, seconds=watch_seconds)
+        tracker = forms_module().AnswerTracker()
+        report["applied"] = watch_for_thank_you(browser, seconds=watch_seconds, on_fields=tracker.see)
         if report["applied"]:
+            saved = forms_module().save_user_answers(data_dir, tracker.answers())
+            if saved:
+                out(f"Saved {saved} answer(s) you typed, for the next form.")
             out("APPLIED")
     return report

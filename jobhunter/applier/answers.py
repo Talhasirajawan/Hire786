@@ -1,5 +1,6 @@
 """Saved answers to application-form questions (data/applier/answers.json, git-ignored): the user's own answers,
-stored by "Remember answers" and reused when the same question comes up again."""
+saved after a submit (the one-button flow keeps what the user typed, forms.AnswerTracker) or by "Remember
+answers", and reused when the same question comes up again."""
 import json
 import re
 from datetime import date
