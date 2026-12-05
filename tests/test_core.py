@@ -164,6 +164,16 @@ class Scoring(unittest.TestCase):
         self.assertFalse(v("Penetration Tester (m/w/d)"))
         self.assertTrue(v("QA Engineer (m/w/d)", factory))                       # names QA: description not needed
 
+    def test_working_student_seniority(self):
+        for t in ["Werkstudent QA Automation (m/w/d)", "Working Student Software Testing",
+                  "Studentische Hilfskraft Softwaretest"]:
+            self.assertEqual(scoring.detect_seniority(t), "working_student", t)
+        for t in ["Praktikum QA", "Masterarbeit Testautomatisierung", "QA Intern"]:
+            self.assertEqual(scoring.detect_seniority(t), "student", t)
+        ws = scoring.enrich(Job(source="adzuna", title="Werkstudent QA Automation", company="Acme",
+                                description="English is our working language."), CFG)
+        self.assertNotIn("student / intern role", [why for why, _ in scoring.explain(ws, CFG)])
+
     def test_generic_quality_titles_need_software_evidence(self):
         v = lambda t, d="": scoring.software_qa_verdict(t, d)[0]
         web = "You test our web app with Cypress and Playwright in a Scrum team, CI/CD with GitLab."
@@ -291,6 +301,28 @@ class Database(unittest.TestCase):
         self.assertEqual(up(self.job("https://c.com/3", title="Test Engineer")), "new")
         self.assertEqual(db.count(), 2)
         self.assertTrue(db.known(norm_url("https://b.com/other")))
+
+    def test_rescore_reranks_old_working_student_verdicts_once(self):
+        from jobhunter.pipeline import rescore_all
+        db = DB(":memory:")
+        j = self.job("https://a.com/ws", title="Werkstudent Softwaretest (m/w/d)")
+        db.upsert(j, "https://a.com/ws", "ws", "2026-01-01T00:00:00")
+        db.con.execute("UPDATE jobs SET seniority='student', ai_qa='no', ai_fit=10, ai_at='2026-01-02'")
+        rescore_all(db, CFG)
+        r = db.con.execute("SELECT seniority, ai_qa, ai_at FROM jobs").fetchone()
+        self.assertEqual(tuple(r), ("working_student", None, None))
+        db.con.execute("UPDATE jobs SET ai_qa='no', ai_at='2026-01-03'")
+        rescore_all(db, CFG)
+        self.assertEqual(db.con.execute("SELECT ai_qa FROM jobs").fetchone()[0], "no")   # only once
+
+    def test_digest_and_notion_leave_out_working_students(self):
+        db = DB(":memory:")
+        for url, title in [("https://a.com/1", "QA Engineer"), ("https://a.com/2", "Werkstudent QA Engineer")]:
+            j = self.job(url, title=title, company=title)
+            j.score = 90
+            db.upsert(j, url, url, "2026-01-01T00:00:00")
+        self.assertEqual([r["title"] for r in db.new_since("2026-01-01T00:00:00")], ["QA Engineer"])
+        self.assertEqual([r["title"] for r in db.unpushed(0, 10)], ["QA Engineer"])
 
     def test_alias_and_close(self):
         db = DB(":memory:")

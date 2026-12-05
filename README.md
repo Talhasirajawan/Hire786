@@ -42,6 +42,9 @@ Firewall rule is required to start the agent; existing Windows Firewall settings
   (`playwright berlin -senior`), filters for language, work mode, seniority, source, minimum score, posted within,
   skills, visa, notes, new in last run; sort; bulk status; per job: score breakdown, German-requirement reason,
   notes, **Generate application** (tailored résumé and cover letter via the Claude applier); CSV export.
+- **Working student**: Werkstudent jobs, the same list and filters as Jobs. They are left out of Jobs, the digest
+  and Notion, get no student penalty, and the AI ranking judges them like any other job (internships and thesis
+  jobs stay in Jobs with the student penalty).
 - **Filter Review**: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
 - **Runs**: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
   results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect

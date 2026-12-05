@@ -309,19 +309,27 @@ def sync_from(source, db, http, by_content=True):
 
 
 # --------------------------------------------------------------------------- re-scoring
+WORKING_STUDENTS_RERANKED = "working_students_reranked"  # meta key: old Werkstudent AI verdicts cleared once
+
+
 def rescore_all(db, cfg):
     """Re-run enrichment + scoring on every stored job with the current config; jobs matching exclusion rules
     or no longer judged software QA are closed, except jobs you have acted on (a status other than "new" or
     notes): those are never hidden automatically. Returns the number of jobs."""
     excluded = exclusion(cfg)
+    rerank_students = not db.meta_get(WORKING_STUDENTS_RERANKED)
     n = 0
     for r in db.all_rows():
         yours = r["status"] != "new" or bool(r["notes"])
         not_qa = not software_qa_verdict(r["title"], r["description"])[0]
         if not r["closed"] and not yours and (excluded(r["title"], r["company"]) or not_qa):
             db.close_job(r["id"])
-        db.update_enrichment(r["id"], enrich(Job.from_row(r), cfg))
+        job = enrich(Job.from_row(r), cfg)
+        db.update_enrichment(r["id"], job)
+        if rerank_students and job.seniority == "working_student" and r["ai_qa"] == "no":
+            db.clear_ai(r["id"])  # ranked "no" by the old prompt (Werkstudent = no): rank once more
         n += 1
+    db.meta_set(WORKING_STUDENTS_RERANKED, "1")
     db.meta_set("scored_with", cfg_fingerprint(cfg))
     db.commit()
     return n

@@ -53,7 +53,8 @@ qa: is this a full-time software QA / testing job for this applicant?
     management (ISO / audits) or business-process QA without software testing;
   - developer, SRE, DevOps, CI / build infrastructure or support roles where testing is not the main work, QA rater /
     data annotation / language rating jobs, sales;
-  - working student (Werkstudent), intern / internship (Praktikum), thesis, PhD or trainee jobs.
+  - intern / internship (Praktikum), thesis, PhD or trainee jobs. A working-student (Werkstudent) job is judged like
+    any other job.
 - "unclear": only when the title and the text could honestly go either way. When the job is clearly something else,
   answer "no".
 

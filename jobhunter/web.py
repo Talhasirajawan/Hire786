@@ -25,7 +25,7 @@ import yaml
 from . import ranking, scoring
 from .cv_import import merge_application_profiles
 from .core import Http, Job
-from .db import DB
+from .db import DB, MAIN_LIST
 from .pipeline import SIZES
 from .sources import SOURCES, ats
 from .agent import stop_process_tree
@@ -308,7 +308,9 @@ def _job_dict(r):
 
 
 def query_jobs(db, p):
-    where, args = ["1=1"], []
+    # Working-student jobs live in their own view (students=1); every other list leaves them out
+    view = "seniority='working_student'" if p.get("students") == "1" else MAIN_LIST
+    where, args = [view], []
     if p.get("closed") != "1":
         where.append("closed=0")
     if p.get("status") and p["status"] != "all":
@@ -395,7 +397,7 @@ def query_jobs(db, p):
     rows = db.con.execute(f"SELECT * FROM jobs WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?",
                           args + [limit, offset]).fetchall()
     counts = {s: 0 for s in STATUSES}
-    for row in db.con.execute("SELECT status, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY status"):
+    for row in db.con.execute(f"SELECT status, COUNT(*) c FROM jobs WHERE closed=0 AND {view} GROUP BY status"):
         counts[row["status"]] = row["c"]
     counts["all"] = sum(counts.values())
     return {"jobs": [_job_dict(x) for x in rows], "counts": counts, "total": total}

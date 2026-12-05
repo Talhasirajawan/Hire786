@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS runs(
 );
 """
 FILTER_REVIEW_DAYS = 30
+# Working-student jobs have their own dashboard view; the main list, digest and Notion leave them out.
+MAIN_LIST = "COALESCE(seniority,'')<>'working_student'"
 
 
 def _filter_review_cutoff():
@@ -179,6 +181,11 @@ class DB:
             (job.remote, job.german_required, None if job.english_ok is None else int(job.english_ok),
              json.dumps(job.skills), job.seniority, int(job.visa), job.score,
              job.language, job.german_reason, row_id))
+
+    def clear_ai(self, row_id):
+        """Forget the AI rank of one job so the next ranking pass rates it again."""
+        self.con.execute("UPDATE jobs SET ai_qa=NULL, ai_german=NULL, ai_fit=NULL, ai_reason=NULL, ai_at=NULL "
+                         "WHERE id=?", (row_id,))
 
     def update_details(self, row_id, description, apply_url, company):
         self.con.execute("UPDATE jobs SET description=?, apply_url=COALESCE(NULLIF(apply_url,''), ?), "
@@ -332,7 +339,7 @@ class DB:
 
     def new_since(self, ts, min_score=0, limit=50):
         return self.con.execute(
-            "SELECT * FROM jobs WHERE first_seen>=? AND score>=? AND closed=0 "
+            "SELECT * FROM jobs WHERE first_seen>=? AND score>=? AND closed=0 AND " + MAIN_LIST + " "
             "ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC LIMIT ?",
             (ts, min_score, limit)).fetchall()
 
@@ -348,7 +355,7 @@ class DB:
 
     def unpushed(self, min_score, limit):
         return self.con.execute(
-            "SELECT * FROM jobs WHERE notion_page_id IS NULL AND closed=0 AND score>=? "
+            "SELECT * FROM jobs WHERE notion_page_id IS NULL AND closed=0 AND score>=? AND " + MAIN_LIST + " "
             "ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC LIMIT ?",
             (min_score, limit)).fetchall()
 

@@ -127,7 +127,7 @@ const LABELS = {
            rejected: "Archived"},
   remote: {remote: "Remote", hybrid: "Hybrid", onsite: "On-site", unknown: "Work mode unknown"},
   seniority: {unspecified: "Mid-level", junior: "Junior", senior: "Senior", very_senior: "Lead and above",
-              student: "Student / intern"},
+              student: "Student / intern", working_student: "Working student"},
   german: {required: "required", likely: "likely required", plus: "a plus", no: "not required",
            unlikely: "unlikely", unknown: "unknown"},
   language: {de: "German", en: "English", mixed: "Mixed", unknown: "Unknown"},
@@ -146,6 +146,8 @@ function initNav(){
     btn.onclick = () => switchView(btn.dataset.view);
   });
 }
+// The Working student view is the Jobs view with students=1 (own list, same filters and cards)
+function jobsLike(v){ return v === "jobs" || v === "students"; }
 function switchView(k){
   currentView = k;
   store.set("view", k);
@@ -155,13 +157,13 @@ function switchView(k){
   // Show filter panel only in jobs view
   const fp = document.getElementById("sidebar-filters");
   const sep = document.getElementById("filter-sep");
-  if(fp){ fp.style.display = k === "jobs" ? "" : "none"; }
-  if(sep){ sep.style.display = k === "jobs" ? "" : "none"; }
-  $("filter-fab").style.display = k === "jobs" ? "" : "none";  // "" = CSS decides (shown only when collapsed)
+  if(fp){ fp.style.display = jobsLike(k) ? "" : "none"; }
+  if(sep){ sep.style.display = jobsLike(k) ? "" : "none"; }
+  $("filter-fab").style.display = jobsLike(k) ? "" : "none";  // "" = CSS decides (shown only when collapsed)
   document.querySelectorAll(".yt-main > .view").forEach(v => {
-    v.classList.toggle("active", v.id === "v-" + k);
+    v.classList.toggle("active", v.id === "v-" + (k === "students" ? "jobs" : k));
   });
-  if(k === "jobs") loadJobs(true);
+  if(jobsLike(k)) loadJobs(true);
   if(k === "review") loadRelevanceReview(true);
   if(k === "stats") loadStats();
   if(k === "run") loadHistory();
@@ -492,7 +494,7 @@ $("sb-save").onclick = async () => {
       const d = await api("/api/config", {config: CFG, rescore: $("sb-rescore").checked});
       toast("Settings saved" + (d.rescored !== undefined ? ` · rescored ${d.rescored} jobs` : ""));
       (d.warnings || []).forEach(w => toast(w, true));
-      if(currentView === "jobs") loadJobs(true);
+      if(jobsLike(currentView)) loadJobs(true);
     }
     await loadConfig();  // fresh key status chips and saved state
   } catch(e){
@@ -1015,7 +1017,8 @@ function params(extra){
     remote: F.remote, seniority: F.seniority, source: F.source, min_score: F.min_score,
     days: F.days, last_run: F.last_run ? "1" : "0", multi_source: F.multi_source ? "1" : "0",
     visa: F.visa ? "1" : "0", notes: F.notes ? "1" : "0",
-    closed: F.closed ? "1" : "0", ai_hide_nonqa: F.ai_hide ? "1" : "0", sort: F.sort, skills: F.skills.join(",")
+    closed: F.closed ? "1" : "0", ai_hide_nonqa: F.ai_hide ? "1" : "0", sort: F.sort, skills: F.skills.join(","),
+    students: currentView === "students" ? "1" : "0"
   }, extra || {}));
 }
 
@@ -1057,7 +1060,7 @@ async function loadJobs(reset){
     renderTabs(d.counts);
     shown = reset ? d.jobs : shown.concat(d.jobs);
     offset = shown.length;
-    $("jcount").textContent = `${d.total} job${d.total === 1 ? "" : "s"}` + (shown.length < d.total ? ` · showing ${shown.length}` : "");
+    $("jcount").textContent = (currentView === "students" ? "Working student · " : "") + `${d.total} job${d.total === 1 ? "" : "s"}` + (shown.length < d.total ? ` · showing ${shown.length}` : "");
     $("more").style.display = shown.length < d.total ? "inline-block" : "none";
     renderJobs();
   } catch(e){
@@ -1970,7 +1973,7 @@ function renderRun(s){
 
   if(wasRunning && !s.running){
     loadHistory();
-    if(currentView === "jobs") loadJobs(true);
+    if(jobsLike(currentView)) loadJobs(true);
     if(currentView === "stats") loadStats();
   }
   wasRunning = s.running;
@@ -2312,7 +2315,7 @@ async function loadStats(){
 /* ================================================================ KEYBOARD SHORTCUTS & BOOT ================================================================ */
 document.addEventListener("keydown", e => {
   if(e.target.matches("input, textarea, select")) return;
-  if(e.key === "/" && currentView === "jobs"){
+  if(e.key === "/" && jobsLike(currentView)){
     e.preventDefault();
     $("f-q").focus();
   }
@@ -2366,7 +2369,7 @@ async function refreshRank(){
     btn.textContent = s.running ? "Stop ranking" : `Rank with AI (${s.pending})`;
     st.textContent = s.running ? (s.message || "Ranking…") : (s.error ? "AI ranking: " + s.error : "");
     st.classList.toggle("is-error", !s.running && !!s.error);
-    if(rankRunning && !s.running && currentView === "jobs") loadJobs(true);
+    if(rankRunning && !s.running && jobsLike(currentView)) loadJobs(true);
     rankRunning = s.running;
   } else {
     btn.hidden = true;

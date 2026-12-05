@@ -138,6 +138,23 @@ class DashboardTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail("run did not finish")
 
+    def _add_job(self, title, company="Acme GmbH", url="https://x/extra", **cols):
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        db = DB(cfg["db_path"])
+        j = scoring.enrich(Job(source="arbeitnow", title=title, company=company, location="Berlin", url=url,
+                               description="English is our working language. Playwright."), cfg)
+        db.upsert(j, url, url, "2026-01-01T00:00:00")
+        for k, v in cols.items():
+            db.con.execute(f"UPDATE jobs SET {k}=? WHERE url_key=?", (v, url))
+        db.commit()
+        db.con.close()
+
+    def test_jobs_api_working_students_view(self):
+        self._add_job("Werkstudent QA Automation (m/w/d)", url="https://x/ws")
+        titles = lambda path: [j["title"] for j in self.get(path)["jobs"]]
+        self.assertNotIn("Werkstudent QA Automation (m/w/d)", titles("/api/jobs?min_score=0"))
+        self.assertEqual(titles("/api/jobs?min_score=0&students=1"), ["Werkstudent QA Automation (m/w/d)"])
+
     def test_page_and_static_files(self):
         page = self.raw("/").read()
         self.assertIn(b"HIRETRON", page)

@@ -137,6 +137,7 @@ def detect_remote(job):
 
 STUDENT = re.compile(r"werkstudent|praktik|\bintern(?:ship)?\b|ausbildung|azubi|duales?\s+studium|"
                      r"bachelor-?arbeit|master-?arbeit|\bthesis\b", I)
+WORKING_STUDENT = re.compile(r"werkstudent|working[- ]student|studentische\s+(?:hilfskraft|mitarbeit)", I)
 VERY_SENIOR = re.compile(r"\b(?:lead|principal|staff|head(?:\s+of)?|director|vp|vice[- ]president)\b", I)
 SENIOR = re.compile(r"\b(?:senior|sr\.?|leiter(?:in)?|leitung|architect|architekt(?:in)?|manager)\b", I)
 JUNIOR = re.compile(r"\b(?:junior|jr\.?|entry|graduate|berufseinsteiger(?:in)?|trainee|einsteiger(?:in)?|"
@@ -144,6 +145,8 @@ JUNIOR = re.compile(r"\b(?:junior|jr\.?|entry|graduate|berufseinsteiger(?:in)?|t
 
 
 def detect_seniority(title):
+    if WORKING_STUDENT.search(title):  # own dashboard view, no student penalty
+        return "working_student"
     if STUDENT.search(title):
         return "student"
     if JUNIOR.search(title):
