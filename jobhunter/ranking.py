@@ -12,13 +12,14 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import top_companies
 from .applier import claude, profile
 from .applier.claude import ClaudeError
 
 log = logging.getLogger("jobhunter")
 
 DEFAULTS = {"enabled": True, "model": "haiku", "effort": "low", "batch_size": 25, "desc_chars": 1500,
-            "auto_after_run": True, "timeout_seconds": 180}
+            "auto_after_run": True, "timeout_seconds": 180, "rate_companies": True}
 QA = ("yes", "no", "unclear")
 GERMAN = ("none", "nice", "required")
 REASON_CHARS = 160
@@ -197,6 +198,90 @@ def rank_pending(db, cfg, applicant_info, *, claude_run=None, log=log.info, stop
     return {"ranked": ranked, "tried": ranked + len(failed), "total": total, "error": error}
 
 
+# --------------------------------------------------------------------------- company sizes (top companies)
+SIZES = ("large", "mid", "small", "agency", "unknown")
+COMPANY_BATCH = 50
+COMPANY_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["companies"],
+    "properties": {"companies": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["name", "size"],
+        "properties": {"name": {"type": "string"}, "size": {"type": "string", "enum": list(SIZES)}}}}},
+}
+COMPANY_PROMPT = """You rate employers in Germany by size. The request is JSON: `companies`, a list of employer names as job
+ads show them. Return JSON that matches the schema: one item per name, with the name exactly as given.
+
+size:
+- "large": about 1,000 or more employees, or a well-known large brand or group.
+- "mid": about 200 to 999 employees.
+- "small": under 200 employees.
+- "agency": a recruiter, staffing or temp-work firm, IT freelancer broker or job board (for example Jobgether,
+  Instaffo, Hays, SThree, Michael Page, Westhouse, Randstad). An anonymous posting that states a size ("IT company,
+  1001 to 5000 employees") is not an agency: rate it by the size it states.
+- "unknown": the name says too little and you do not know the company.
+
+Judge from the name and what you know about the company. Do not skip any name."""
+
+
+def unrated_companies(db, n, skip=()):
+    """Up to `n` company names of open jobs that have no AI size yet (one name per normalized name), leaving out
+    the normalized names in `skip` (Claude did not answer them in this pass)."""
+    rated, seen, out = set(db.company_sizes()), set(), []
+    for (name,) in db.con.execute("SELECT DISTINCT company FROM jobs WHERE closed=0 AND COALESCE(company,'')<>'' "
+                                  "ORDER BY company"):
+        k = top_companies.key(name)
+        if not k or k in rated or k in seen or k in skip:
+            continue
+        seen.add(k)
+        out.append(name)
+        if len(out) >= n:
+            break
+    return out
+
+
+def rate_companies(db, cfg, *, claude_run=None, log=log.info, stop=lambda: False, batch=COMPANY_BATCH):
+    """Claude rates the size of each employer once (only the names are sent); stored in the company_size table and
+    used for the top-company check. A Claude error ends the pass. Returns {"rated", "error"}."""
+    s = settings(cfg)
+    claude_run = claude_run or claude.run
+    failed, rated, error = set(), 0, ""
+    while not stop():
+        names = unrated_companies(db, batch, failed)
+        if not names:
+            break
+        asked = {top_companies.key(n): n for n in names}
+        try:
+            answer = claude_run(json.dumps({"companies": names}, ensure_ascii=False), model=s["model"],
+                                effort=s["effort"], timeout=int(s["timeout_seconds"]),
+                                workdir=Path(tempfile.mkdtemp(prefix="hiretron_companies_")), system=COMPANY_PROMPT,
+                                schema=COMPANY_SCHEMA)
+        except ClaudeError as e:
+            error = str(e)
+            log(f"Company rating stopped: {error}")
+            break
+        got = {}
+        for item in (answer.get("content") or {}).get("companies") or []:
+            k = top_companies.key(item.get("name") or "") if isinstance(item, dict) else ""
+            if k in asked and k not in got and item.get("size") in SIZES:
+                got[k] = item["size"]
+        db.save_company_sizes(list(got.items()), _now())
+        db.commit()
+        rated += len(got)
+        failed |= set(asked) - set(got)
+        log(f"Company rating: {rated} companies rated")
+    return {"rated": rated, "error": error}
+
+
+def rate_and_rescore(db, cfg, *, claude_run=None, log=log.info, stop=lambda: False):
+    """Company rating after the job ranking; rescores the jobs when new sizes came in (top-company points)."""
+    if not settings(cfg).get("rate_companies", True):
+        return {"rated": 0, "error": ""}
+    from .pipeline import rescore_all
+    out = rate_companies(db, cfg, claude_run=claude_run, log=log, stop=stop)
+    if out["rated"]:
+        rescore_all(db, cfg)
+    return out
+
+
 def load_applicant(profile_dir):
     """The applicant summary from the application profile; empty when there is none yet (fit is then generic)."""
     try:
@@ -259,10 +344,21 @@ class Ranker:
                 self.state["total"] = pending_count(db, _now() if everything else None)
                 result = rank_pending(db, cfg, load_applicant(self.profile_dir), claude_run=self.claude_run,
                                       log=self._progress, stop=lambda: self.cancelled, everything=everything)
+                companies = {"rated": 0, "error": ""}
+                if not result["error"] and not self.cancelled:
+                    try:
+                        companies = rate_and_rescore(db, cfg, claude_run=self.claude_run, log=self._progress,
+                                                     stop=lambda: self.cancelled)
+                    except Exception as e:  # the company sizes are extra: never fail the job ranking for them
+                        log.exception("company rating failed")
+                        companies = {"rated": 0, "error": f"{type(e).__name__}: {e}"}
             finally:
                 db.con.close()
+            done = f"AI ranking done: {result['ranked']} jobs ranked"
+            if companies["rated"]:
+                done += f", {companies['rated']} companies rated"
             self.state.update(ranked=result["ranked"], error=result["error"],
-                              message=result["error"] or f"AI ranking done: {result['ranked']} jobs ranked")
+                              message=result["error"] or done)
         except Exception as e:
             log.exception("AI ranking failed")
             self.state.update(error=f"{type(e).__name__}: {e}", message=f"AI ranking failed: {e}")

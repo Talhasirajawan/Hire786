@@ -22,9 +22,13 @@ class FakeRank:
     """Answers every job in the request (except `skip` ids) as software QA; raises on call number `fail_on`."""
 
     def __init__(self, skip=(), fail_on=None):
-        self.skip, self.fail_on, self.requests = set(skip), fail_on, []
+        self.skip, self.fail_on, self.requests, self.company_requests = set(skip), fail_on, [], []
 
     def __call__(self, stdin, **kw):
+        if "companies" in json.loads(stdin):  # the company-size pass after the job ranking: every company "mid"
+            names = json.loads(stdin)["companies"]
+            self.company_requests.append(names)
+            return {"content": {"companies": [{"name": n, "size": "mid"} for n in names]}, "usage": {}}
         self.requests.append(json.loads(stdin))
         if self.fail_on == len(self.requests):
             raise ClaudeError("Claude failed: usage limit reached, resets 5pm")
@@ -133,3 +137,50 @@ class Loop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeSizes:
+    """Answers company-size requests from `sizes` (name -> size); `extra` items are appended to every answer."""
+    def __init__(self, sizes, extra=()):
+        self.sizes, self.extra, self.requests = sizes, list(extra), []
+
+    def __call__(self, stdin, **kw):
+        self.requests.append(stdin)
+        names = json.loads(stdin)["companies"]
+        items = [{"name": n, "size": self.sizes[n]} for n in names if n in self.sizes] + self.extra
+        return {"content": {"companies": items}, "usage": {}, "cost_usd": 0}
+
+
+class CompanySizes(unittest.TestCase):
+    def setUp(self):
+        self.db = DB(":memory:")
+        for title, company, desc in [("QA Engineer", "Zalando SE", "SECRET-AD-TEXT with Playwright"),
+                                     ("Test Engineer", "Acme GmbH", "We test web apps."),
+                                     ("QA Lead", "Zalando SE", "Another Zalando ad.")]:
+            self.db.con.execute("INSERT INTO jobs(url_key, title, company, description, status, closed, score) "
+                                "VALUES(?,?,?,?,?,?,?)", (f"k-{title}", title, company, desc, "new", 0, 50))
+
+    def test_rate_companies_sends_only_names_and_caches(self):
+        fake = FakeSizes({"Zalando SE": "large", "Acme GmbH": "small"})
+        out = ranking.rate_companies(self.db, CFG, claude_run=fake)
+        self.assertEqual(out, {"rated": 2, "error": ""})
+        self.assertEqual(len(fake.requests), 1)
+        self.assertEqual(sorted(json.loads(fake.requests[0])["companies"]), ["Acme GmbH", "Zalando SE"])
+        self.assertNotIn("SECRET-AD-TEXT", fake.requests[0])
+        self.assertEqual(self.db.company_sizes(), {"zalando": "large", "acme": "small"})
+        self.assertEqual(ranking.rate_companies(self.db, CFG, claude_run=fake)["rated"], 0)
+        self.assertEqual(len(fake.requests), 1)                       # cached: no second call
+
+    def test_rate_companies_ignores_bad_answers(self):
+        fake = FakeSizes({"Acme GmbH": "huge"}, extra=[{"name": "Other GmbH", "size": "large"}])
+        out = ranking.rate_companies(self.db, CFG, claude_run=fake)
+        self.assertEqual(out["rated"], 0)
+        self.assertEqual(self.db.company_sizes(), {})
+        self.assertEqual(len(fake.requests), 1)                       # unanswered names: not retried in this pass
+
+    def test_rate_companies_stops_on_claude_error(self):
+        def broken(stdin, **kw):
+            raise ClaudeError("usage limit reached")
+        out = ranking.rate_companies(self.db, CFG, claude_run=broken)
+        self.assertEqual(out["rated"], 0)
+        self.assertIn("usage limit", out["error"])

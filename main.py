@@ -218,6 +218,9 @@ def cmd_rank(a, cfg):
                              everything=a.all)
     print(f"rank: {r['ranked']} ranked, {ranking.pending_count(db)} still unranked"
           + (f"; stopped: {r['error']}" if r["error"] else ""))
+    if not r["error"]:
+        c = ranking.rate_and_rescore(db, cfg, log=print)
+        print(f"companies: {c['rated']} rated" + (f"; stopped: {c['error']}" if c["error"] else ""))
 
 
 def cmd_serve(a, cfg):

@@ -185,6 +185,11 @@ class DB:
              json.dumps(job.skills), job.seniority, int(job.visa), job.score,
              job.language, job.german_reason, int(job.top_company), row_id))
 
+    def save_company_sizes(self, items, ts):
+        """items: [(normalized company name, size)] from the AI company rating."""
+        self.con.executemany("INSERT OR REPLACE INTO company_size(company_key, size, at) VALUES(?,?,?)",
+                             [(k, size, ts) for k, size in items])
+
     def company_sizes(self):
         """AI company sizes: {normalized company name: size}."""
         return dict(self.con.execute("SELECT company_key, size FROM company_size").fetchall())

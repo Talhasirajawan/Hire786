@@ -132,6 +132,10 @@ the GitHub cloud run. It saves after every batch; a Claude usage limit stops it 
 on. Claude gets job titles, companies, locations, the start of each ad and your profile summary (job titles, skills,
 languages, no contact details). Settings: `ranking:` in config.yaml (`enabled: false` turns it off).
 
+After the jobs, Claude rates each new employer name once (large, mid, small, agency or unknown; only the names are
+sent, 50 per call) for the top-company check, and the jobs are rescored when new sizes came in
+(`ranking.rate_companies: false` turns this off).
+
 ## Claude applier: one button from job to filled application
 **Generate application** on a job card does the whole application, on this computer's own Claude login (Pro or
 Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly limits):
