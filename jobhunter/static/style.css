@@ -1124,6 +1124,7 @@ input[type="range"] { accent-color: var(--primary); width: 100%; }
 }
 .chip.primary { background: var(--primary-soft); color: var(--primary-text); }
 .chip.good    { background: var(--success-soft); color: var(--success-text); }
+.chip.top     { background: var(--accent-soft);  color: var(--accent-text); font-weight: 600; }
 .chip.bad     { background: var(--danger-soft);  color: var(--danger-text); }
 .chip.warn    { background: var(--warning-soft); color: var(--warning-text); }
 button.chip { cursor: pointer; transition: background 0.15s, color 0.15s; }

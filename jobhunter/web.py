@@ -320,6 +320,7 @@ def _job_dict(r):
         "link": r["apply_url"] or r["url"], "url": r["url"], "posted": r["posted"], "remote": r["remote"],
         "english_ok": r["english_ok"], "german_required": r["german_required"], "language": r["language"],
         "skills": json.loads(r["skills"] or "[]"), "seniority": r["seniority"], "visa": bool(r["visa"]),
+        "top_company": bool(r["top_company"]) if "top_company" in r.keys() else False,
         "score": r["score"], "status": r["status"], "sources": r["sources"],
         "first_seen": r["first_seen"] or "", "first_seen_ts": r["first_seen"] or "",
         "closed": bool(r["closed"]), "has_notes": bool(r["notes"]), "has_description": bool(r["description"]),
@@ -362,6 +363,8 @@ def query_jobs(db, p):
         where.append("INSTR(sources, ',') > 0")
     if p.get("visa") == "1":
         where.append("visa=1")
+    if p.get("top") == "1":  # big employers (jobhunter/top_companies.py)
+        where.append("top_company=1")
     if p.get("ai_hide_nonqa") == "1":  # jobs AI ranking says are not software QA
         where.append("COALESCE(ai_qa,'')<>'no'")
     if p.get("has_desc") == "1":

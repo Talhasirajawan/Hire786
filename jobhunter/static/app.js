@@ -908,7 +908,7 @@ const STABS = [...Object.entries(LABELS.status), ["all", "All"]];
 const FDEF = {
   q: "", english: "any", remote: "any", seniority: "any",
   source: "any", min_score: 0, days: "0", last_run: false, multi_source: false,
-  visa: false, notes: false, closed: false, ai_hide: true, sort: "ai", skills: []
+  visa: false, top: false, notes: false, closed: false, ai_hide: true, sort: "ai", skills: []
 };
 
 let F = Object.assign({}, FDEF, store.get("filters", {})),
@@ -922,7 +922,8 @@ if(!store.get("aiRankDefault", false)){
   store.set("aiRankDefault", true);
 }
 
-const FIDS = ["q", "source", "min_score", "days", "last_run", "multi_source", "visa", "notes", "closed", "ai_hide", "sort"];
+const FIDS = ["q", "source", "min_score", "days", "last_run", "multi_source", "visa", "top", "notes", "closed", "ai_hide",
+  "sort"];
 const CHOICES = {
   remote: [["any", "Any"], ["remote_hybrid", "Remote or hybrid"], ["remote", "Remote"], ["hybrid", "Hybrid"], ["onsite", "On-site"]],
   seniority: [["any", "Any"], ["unspecified", "Mid-level"], ["senior", "Senior"], ["junior", "Junior"],
@@ -1016,7 +1017,7 @@ function params(extra){
     status: jobStatus, q: F.q, english: F.english,
     remote: F.remote, seniority: F.seniority, source: F.source, min_score: F.min_score,
     days: F.days, last_run: F.last_run ? "1" : "0", multi_source: F.multi_source ? "1" : "0",
-    visa: F.visa ? "1" : "0", notes: F.notes ? "1" : "0",
+    visa: F.visa ? "1" : "0", top: F.top ? "1" : "0", notes: F.notes ? "1" : "0",
     closed: F.closed ? "1" : "0", ai_hide_nonqa: F.ai_hide ? "1" : "0", sort: F.sort, skills: F.skills.join(","),
     students: currentView === "students" ? "1" : "0"
   }, extra || {}));
@@ -1478,6 +1479,9 @@ function createJobCard(j){
     const rc = j.remote === "remote" ? "good" : j.remote === "hybrid" ? "primary" : "";
     chips.appendChild(el("span", "chip " + rc, labelOf("remote", j.remote)));
   }
+
+  // Big employer (companies/top.yaml or AI-rated large)
+  if(j.top_company) chips.appendChild(el("span", "chip top", "Top company"));
 
   // Seniority
   if(j.seniority){

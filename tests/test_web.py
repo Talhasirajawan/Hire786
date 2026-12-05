@@ -187,6 +187,13 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(s["result"]["new"], 1)
         self.assertTrue(any("cloud sync skipped" in line for line in s["log"]), s["log"])
 
+    def test_jobs_api_top_filter(self):
+        self._add_job("QA Engineer (m/w/d)", company="Zalando SE", url="https://x/top", top_company=1)
+        d = self.get("/api/jobs?min_score=0&top=1")
+        self.assertEqual([j["title"] for j in d["jobs"]], ["QA Engineer (m/w/d)"])
+        self.assertIs(d["jobs"][0]["top_company"], True)
+        self.assertGreater(len(self.get("/api/jobs?min_score=0")["jobs"]), 1)
+
     def test_jobs_api_working_students_view(self):
         self._add_job("Werkstudent QA Automation (m/w/d)", url="https://x/ws")
         titles = lambda path: [j["title"] for j in self.get(path)["jobs"]]
