@@ -164,6 +164,31 @@ class Scoring(unittest.TestCase):
         self.assertFalse(v("Penetration Tester (m/w/d)"))
         self.assertTrue(v("QA Engineer (m/w/d)", factory))                       # names QA: description not needed
 
+    def test_top_company_matching_and_bonus(self):
+        from unittest import mock
+        from jobhunter import top_companies as tc
+        lists, empty = {"top": ["SAP"], "not_top": []}, {"top": [], "not_top": []}
+        self.assertTrue(tc.is_top("SAP Deutschland SE & Co. KG", lists))
+        self.assertTrue(tc.is_top("SAP SE", lists))
+        self.assertFalse(tc.is_top("Sapient GmbH", lists))
+        self.assertTrue(tc.is_top("Acme GmbH", empty, "large"))
+        self.assertFalse(tc.is_top("Acme GmbH", {"top": [], "not_top": ["Acme"]}, "large"))
+        self.assertFalse(tc.is_top("Hays AG", empty, "agency"))
+        self.assertFalse(tc.is_top("", lists, None))
+        mk = lambda company, sizes=None: scoring.enrich(Job(source="adzuna", title="QA Engineer", company=company,
+                                                            description="English is our working language."),
+                                                        CFG, sizes)
+        with mock.patch.object(tc, "load", return_value={"top": ["Zalando"], "not_top": []}):
+            z, a, big = mk("Zalando SE"), mk("Acme GmbH"), mk("Acme GmbH", {"acme": "large"})
+        self.assertTrue(z.top_company)
+        self.assertFalse(a.top_company)
+        self.assertTrue(big.top_company)
+        self.assertEqual(z.score - a.score, CFG["scoring"]["top_company"])
+        self.assertIn("top company", [why for why, _ in scoring.explain(z, CFG)])
+        top_file = yaml.safe_load(open("companies/top.yaml", encoding="utf-8"))
+        self.assertNotIn("companies", top_file)          # load_companies (ATS feeds) never reads it
+        self.assertGreater(len(top_file["top"]), 100)
+
     def test_working_student_seniority(self):
         for t in ["Werkstudent QA Automation (m/w/d)", "Working Student Software Testing",
                   "Studentische Hilfskraft Softwaretest"]:
@@ -302,6 +327,17 @@ class Database(unittest.TestCase):
         self.assertEqual(up(self.job("https://c.com/3", title="Test Engineer")), "new")
         self.assertEqual(db.count(), 2)
         self.assertTrue(db.known(norm_url("https://b.com/other")))
+
+    def test_rescore_uses_company_sizes(self):
+        from jobhunter.pipeline import rescore_all
+        db = DB(":memory:")
+        db.upsert(self.job("https://a.com/acme", company="Acme GmbH"), "https://a.com/acme", "acme", "2026-01-01")
+        rescore_all(db, CFG)
+        self.assertEqual(db.con.execute("SELECT top_company FROM jobs").fetchone()[0], 0)
+        db.con.execute("INSERT INTO company_size(company_key, size, at) VALUES ('acme', 'large', '2026-01-02')")
+        self.assertEqual(db.company_sizes(), {"acme": "large"})
+        rescore_all(db, CFG)
+        self.assertEqual(db.con.execute("SELECT top_company FROM jobs").fetchone()[0], 1)
 
     def test_rescore_reranks_old_working_student_verdicts_once(self):
         from jobhunter.pipeline import rescore_all

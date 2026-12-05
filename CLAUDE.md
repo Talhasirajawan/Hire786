@@ -12,6 +12,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `jobhunter/core.py` | `Job` dataclass (+ `Job.from_row`), `Source` base class, `Http` client, URL/title/date/HTML helpers |
 | `jobhunter/pipeline.py` | `Run`: runs every enabled source, `_judge()` = all filter rules for one job; backfill; `rescore_all` |
 | `jobhunter/scoring.py` | pure functions: language / German requirement / remote / seniority (incl. `working_student`) / skills detection, `explain()` = score parts, `software_qa_verdict()` = software QA job or hardware / factory / lab role |
+| `jobhunter/top_companies.py` | top companies: `companies/top.yaml` list (`top:` / `not_top:`) + AI size (`company_size` table) -> `is_top()`; sets `Job.top_company` in `enrich`, worth `scoring.top_company` points |
 | `jobhunter/db.py` | SQLite schema + migrations, upsert/dedupe, queries; `snapshot` / `merge_from` for the cloud sync |
 | `jobhunter/ranking.py` | AI ranking: Claude (`ranking.model`, Haiku) rates open new jobs in batches (software QA yes/no/unclear, German none/nice/required, fit, reason) into `ai_*` columns; `rank_pending` loop, `Ranker` thread for the dashboard (`/api/rank`, runs after each dashboard run); `main.py rank`. Design: `docs/superpowers/specs/2026-12-02-ai-ranking-design.md` |
 | `jobhunter/outputs.py` | digest (file / Telegram / email) and Notion push |

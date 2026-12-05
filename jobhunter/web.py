@@ -407,7 +407,7 @@ def job_detail(db, cfg, job_id):
     r = db.con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if not r:
         return None
-    j = scoring.enrich(Job.from_row(r), cfg)
+    j = scoring.enrich(Job.from_row(r), cfg, db.company_sizes())
     return {**_job_dict(r), "description": (r["description"] or "")[:12000], "notes": r["notes"] or "",
             "breakdown": scoring.explain(j, cfg), "german_reason": j.german_reason, "detected_language": j.language,
             "rescored": j.score}
@@ -434,9 +434,10 @@ def preview_rescore(db, cfg, override):
     cfg = copy.deepcopy(cfg)
     _merge(cfg, {k: v for k, v in override.items() if k in EDITABLE})
     rows = db.con.execute("SELECT * FROM jobs WHERE closed=0").fetchall()
+    sizes = db.company_sizes()
     out = []
     for r in rows:
-        j = scoring.enrich(Job.from_row(r), cfg)
+        j = scoring.enrich(Job.from_row(r), cfg, sizes)
         out.append((j.score, r["score"] or 0, r["id"], r["title"], r["company"], j.english_ok))
     out.sort(reverse=True)
     thr = float((cfg.get("digest") or {}).get("min_score", 40))

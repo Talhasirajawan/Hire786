@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS relevance_rejects(
   reason TEXT, rejected_at TEXT
 );
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+-- AI company size per normalized company name (ranking.rate_companies): large / mid / small / agency / unknown
+CREATE TABLE IF NOT EXISTS company_size(company_key TEXT PRIMARY KEY, size TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, sources TEXT,
   dry_run INTEGER, fetched INTEGER, new INTEGER, errors TEXT
@@ -53,7 +55,8 @@ MIGRATIONS = [("jobs", "notes", "TEXT DEFAULT ''"), ("jobs", "language", "TEXT")
               ("runs", "size", "TEXT DEFAULT 'auto'"),
               # AI ranking (jobhunter/ranking.py): local only, not fetch columns, so a sync never overwrites them
               ("jobs", "ai_qa", "TEXT"), ("jobs", "ai_german", "TEXT"), ("jobs", "ai_fit", "INTEGER"),
-              ("jobs", "ai_reason", "TEXT"), ("jobs", "ai_at", "TEXT")]
+              ("jobs", "ai_reason", "TEXT"), ("jobs", "ai_at", "TEXT"),
+              ("jobs", "top_company", "INTEGER DEFAULT 0")]   # companies/top.yaml or AI size "large"
 
 
 class DB:
@@ -159,13 +162,13 @@ class DB:
         cur = self.con.execute(
             """INSERT INTO jobs(url_key, content_key, source, sources, title, company, location, url,
                apply_url, description, posted, remote, german_required, english_ok, skills, seniority,
-               visa, score, first_seen, last_seen, language, german_reason)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               visa, score, first_seen, last_seen, language, german_reason, top_company)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (url_key, ckey, job.source, job.source.split(":")[0], job.title, job.company, job.location,
              job.url, job.apply_url, job.description, job.posted, job.remote, job.german_required,
              None if job.english_ok is None else int(job.english_ok), json.dumps(job.skills),
              job.seniority, int(job.visa), job.score, ts, ts,
-             job.language, job.german_reason))
+             job.language, job.german_reason, int(job.top_company)))
         return "new", cur.lastrowid
 
     def close_missing(self, source, ts):
@@ -177,10 +180,14 @@ class DB:
     def update_enrichment(self, row_id, job):
         self.con.execute(
             """UPDATE jobs SET remote=?, german_required=?, english_ok=?, skills=?, seniority=?,
-               visa=?, score=?, language=?, german_reason=? WHERE id=?""",
+               visa=?, score=?, language=?, german_reason=?, top_company=? WHERE id=?""",
             (job.remote, job.german_required, None if job.english_ok is None else int(job.english_ok),
              json.dumps(job.skills), job.seniority, int(job.visa), job.score,
-             job.language, job.german_reason, row_id))
+             job.language, job.german_reason, int(job.top_company), row_id))
+
+    def company_sizes(self):
+        """AI company sizes: {normalized company name: size}."""
+        return dict(self.con.execute("SELECT company_key, size FROM company_size").fetchall())
 
     def clear_ai(self, row_id):
         """Forget the AI rank of one job so the next ranking pass rates it again."""

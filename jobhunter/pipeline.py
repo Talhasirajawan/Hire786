@@ -76,6 +76,7 @@ class Run:
         self.now = datetime.fromisoformat(self.ts)
         self.excluded = exclusion(cfg)
         self.rel_kw = relevance_keywords(cfg)
+        self.sizes = db.company_sizes()   # AI company sizes for the top-company check
         self.stats = {}
         self.cancelled = False   # set by the dashboard's Stop button
         self.current = ""        # source being fetched right now (dashboard progress)
@@ -126,7 +127,7 @@ class Run:
         ukey = norm_url(job.apply_url or job.url) or norm_url(job.url)
         audit_key = ukey or "no-url:" + hashlib.sha1(
             f"{job.source}|{job.title}|{job.company}|{job.posted}".encode()).hexdigest()
-        enrich(job, self.cfg)
+        enrich(job, self.cfg, self.sizes)
 
         def filter_out(reason):
             self.db.save_filter_reject(job, audit_key, self.ts, reason)
@@ -253,7 +254,7 @@ class Run:
                 out["agency_closed"] += 1
                 continue
             if job.description:
-                enrich(job, self.cfg)
+                enrich(job, self.cfg, self.sizes)
                 self.db.update_details(r["id"], job.description, job.apply_url, job.company)
                 self.db.update_enrichment(r["id"], job)
                 out["filled"] += 1
@@ -318,13 +319,14 @@ def rescore_all(db, cfg):
     notes): those are never hidden automatically. Returns the number of jobs."""
     excluded = exclusion(cfg)
     rerank_students = not db.meta_get(WORKING_STUDENTS_RERANKED)
+    sizes = db.company_sizes()
     n = 0
     for r in db.all_rows():
         yours = r["status"] != "new" or bool(r["notes"])
         not_qa = not software_qa_verdict(r["title"], r["description"])[0]
         if not r["closed"] and not yours and (excluded(r["title"], r["company"]) or not_qa):
             db.close_job(r["id"])
-        job = enrich(Job.from_row(r), cfg)
+        job = enrich(Job.from_row(r), cfg, sizes)
         db.update_enrichment(r["id"], job)
         if rerank_students and job.seniority == "working_student" and r["ai_qa"] == "no":
             db.clear_ai(r["id"])  # ranked "no" by the old prompt (Werkstudent = no): rank once more

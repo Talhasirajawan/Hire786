@@ -104,6 +104,7 @@ scoring:
   student: -30
   fresh_7d: 5
   negative_keyword: -25
+  top_company: 10            # big employer: companies/top.yaml or AI-rated large (jobhunter/top_companies.py)
   german_unknown: -8         # no description / no language signal: small penalty so blind jobs don't top the list
 
 # ----------------------------------------------------------------- language

@@ -1,0 +1,267 @@
+# Top companies: big employers whose jobs get the "Top company" badge, the dashboard filter and
+# scoring.top_company points (jobhunter/top_companies.py). Edit freely; run `main.py rescore` afterwards.
+#
+# Matching: lower case, legal forms (GmbH, SE, AG, & Co. KG ...) ignored, whole words. "SAP" matches
+# "SAP SE" and "SAP Deutschland SE & Co. KG", not "Sapient"; "Siemens" also matches "Siemens Healthineers".
+# Companies not listed here count too when the AI ranking rated them "large" (about 1,000+ employees).
+# `not_top:` overrules both, e.g. when the AI rated a company "large" by mistake.
+# A name that is only a word after the legal form is dropped ("Software AG" -> "software") would match
+# far too much: list such companies by a longer name or leave them to the AI rating.
+# This file has no `companies:` key on purpose: the ATS company feeds (load_companies) skip it.
+
+top:
+  # DAX and other large German groups
+  - Adidas
+  - Airbus
+  - Allianz
+  - BASF
+  - Bayer
+  - Beiersdorf
+  - BMW
+  - Brenntag
+  - Commerzbank
+  - Continental
+  - Covestro
+  - Daimler Truck
+  - Deutsche Bank
+  - Deutsche Börse
+  - Deutsche Post
+  - DHL
+  - Deutsche Telekom
+  - Telekom
+  - T-Systems
+  - E.ON
+  - Fresenius
+  - Hannover Rück
+  - Hannover Re
+  - Heidelberg Materials
+  - Henkel
+  - Infineon
+  - Mercedes-Benz
+  - Merck
+  - MTU Aero Engines
+  - Munich Re
+  - Münchener Rück
+  - Porsche
+  - Qiagen
+  - Rheinmetall
+  - RWE
+  - SAP
+  - Sartorius
+  - Siemens
+  - Symrise
+  - Volkswagen
+  - Audi
+  - Cariad
+  - Vonovia
+  - Zeiss
+  - Bosch
+  - ZF
+  - Schaeffler
+  - Mahle
+  - Aumovio
+  - Vitesco
+  - Elektrobit
+  - Deutsche Bahn
+  - DB Systel
+  - Lufthansa
+  - Hensoldt
+  - Puma
+  - Hugo Boss
+  - Sixt
+  - Evotec
+  - Jenoptik
+  - ProSiebenSat.1
+  - Axel Springer
+  - Bertelsmann
+  - RTL
+  - CTS Eventim
+  - EnBW
+  - Uniper
+  - Vattenfall
+  # German tech, internet and software
+  - TeamViewer
+  - Nemetschek
+  - United Internet
+  - 1&1
+  - IONOS
+  - Scout24
+  - Auto1
+  - Zalando
+  - Delivery Hero
+  - HelloFresh
+  - About You
+  - Otto Group
+  - CHECK24
+  - idealo
+  - mobile.de
+  - Kleinanzeigen
+  - trivago
+  - Celonis
+  - Personio
+  - N26
+  - Trade Republic
+  - Raisin
+  - SumUp
+  - Solaris
+  - DeepL
+  - GetYourGuide
+  - Contentful
+  - commercetools
+  - Staffbase
+  - Mambu
+  - Taxfix
+  - Sennder
+  - Forto
+  - Enpal
+  - 1KOMMA5
+  - Helsing
+  - Aleph Alpha
+  - Parloa
+  - Flix
+  - FlixBus
+  - FREENOW
+  - MOIA
+  - Babbel
+  - Doctolib
+  - Redcare Pharmacy
+  - Shop Apotheke
+  - Flaschenpost
+  - Lieferando
+  - Just Eat Takeaway
+  - JetBrains
+  # Big tech and international software firms with German offices
+  - Google
+  - Microsoft
+  - Amazon
+  - Apple
+  - Meta
+  - IBM
+  - Oracle
+  - Salesforce
+  - Adobe
+  - Intel
+  - Nvidia
+  - AMD
+  - Cisco
+  - Spotify
+  - Booking.com
+  - Expedia
+  - Zendesk
+  - Atlassian
+  - HubSpot
+  - Datadog
+  - Elastic
+  - MongoDB
+  - Snowflake
+  - Databricks
+  - ServiceNow
+  - Workday
+  - Dynatrace
+  - Red Hat
+  - SUSE
+  - Canonical
+  - Wayfair
+  - eBay
+  - PayPal
+  - Visa
+  - Mastercard
+  - Stripe
+  - Adyen
+  - Klarna
+  - Revolut
+  - Wise
+  - Uber
+  - Bolt
+  - Wolt
+  # Large IT service and consulting firms (direct employers, not recruiters)
+  - Accenture
+  - Capgemini
+  - Deloitte
+  - PwC
+  - KPMG
+  - EY
+  - CGI
+  - msg systems
+  - Materna
+  - adesso
+  - Sopra Steria
+  - Atos
+  - Eviden
+  - NTT Data
+  - Tata Consultancy Services
+  - Infosys
+  - Wipro
+  - HCLTech
+  - Cognizant
+  - Bechtle
+  - Computacenter
+  - Allgeier
+  - GFT
+  - Netcompany
+  - Reply
+  - BearingPoint
+  - Valtech
+  - Thoughtworks
+  - Endava
+  - EPAM
+  - Globant
+  - Zühlke
+  - Senacor
+  - Expleo
+  # Banks, insurers, health insurers and their IT arms
+  - DZ Bank
+  - KfW
+  - ING Deutschland
+  - ING-DiBa
+  - comdirect
+  - DKB
+  - Finanz Informatik
+  - Atruvia
+  - Ergo
+  - Generali
+  - AXA
+  - HUK-Coburg
+  - Debeka
+  - Signal Iduna
+  - R+V
+  - Zurich
+  - Talanx
+  - HDI
+  - Union Investment
+  - DWS
+  - HypoVereinsbank
+  - UniCredit
+  - LBBW
+  - BayernLB
+  - Helaba
+  - DekaBank
+  - Barmer
+  - Techniker Krankenkasse
+  - AOK
+  - DAK
+  # Public-sector IT
+  - BWI
+  - Dataport
+  - ITZBund
+  # Retail and consumer
+  - Schwarz IT
+  - Schwarz Digits
+  - Lidl
+  - Kaufland
+  - Aldi
+  - REWE
+  - Edeka
+  - Metro
+  - MediaMarktSaturn
+  - Ceconomy
+  - dm-drogerie markt
+  - Rossmann
+  - Douglas
+  - Tchibo
+  # Telecoms
+  - Vodafone
+  - Telefónica
+  - O2
+
+not_top: []

@@ -39,6 +39,7 @@ class Job:
     skills: List[str] = field(default_factory=list)
     seniority: str = "unspecified"
     visa: bool = False
+    top_company: bool = False    # big employer (jobhunter/top_companies.py)
     score: float = 0.0
     first_seen: str = ""
 

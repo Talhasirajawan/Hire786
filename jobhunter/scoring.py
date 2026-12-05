@@ -2,6 +2,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 
+from . import top_companies
 from .core import effective_posted, strip_html
 
 I = re.IGNORECASE
@@ -304,7 +305,9 @@ def relevance_keywords(cfg):
     return all_keywords(cfg) + cfg.get("relevance", {}).get("extra_title_words", [])
 
 
-def enrich(job, cfg):
+def enrich(job, cfg, sizes=None):
+    """Fill the detected fields and the score. `sizes`: AI company sizes (DB.company_sizes()) for the top-company
+    check; without them only companies/top.yaml counts."""
     job.description = strip_html(job.description)
     text = f"{job.title}\n{job.description}"
     lc = lang_cfg(cfg)
@@ -317,6 +320,8 @@ def enrich(job, cfg):
     job.seniority = detect_seniority(job.title)
     job.skills = find_skills(text, cfg.get("skills", []))
     job.visa = bool(VISA.search(text))
+    job.top_company = top_companies.is_top(job.company, top_companies.load(),
+                                           (sizes or {}).get(top_companies.key(job.company)))
     job.score = score(job, cfg)
     return job
 
@@ -344,6 +349,8 @@ def explain(job, cfg):
     add(f"seniority preference ({seniority})", w.get(f"seniority_{seniority}", 0))
     if job.seniority == "student":
         add("student / intern role", w.get("student", -30))
+    if job.top_company:
+        add("top company", w.get("top_company", 10))
     if job.posted or job.first_seen:
         posted_at = effective_posted(job.posted, job.first_seen)
         if posted_at is not None:
