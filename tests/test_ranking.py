@@ -70,8 +70,9 @@ class Request(unittest.TestCase):
         yes = text.split('- "yes":')[1].split('- "no":')[0].lower()
         no = text.split('- "no":')[1].split('- "unclear":')[0].lower()
         self.assertNotIn("embedded", yes)
-        for word in ("embedded", "firmware", "hil", "vehicle", "working student", "intern", "thesis"):
+        for word in ("embedded", "firmware", "hil", "vehicle", "intern", "thesis"):
             self.assertIn(word, no)
+        self.assertIn("working-student (werkstudent) job is judged like any other job", " ".join(no.split()))
 
     def test_prompt_judges_german_from_title_when_ad_text_is_missing(self):
         german = ranking.system_prompt().split("german:")[1].split("fit:")[0]

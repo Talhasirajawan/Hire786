@@ -246,7 +246,8 @@ class Scoring(unittest.TestCase):
         self.assertEqual(scoring.detect_seniority("Junior Test Automation Engineer"), "junior")
         self.assertEqual(scoring.detect_seniority("Lead QA Engineer"), "very_senior")
         self.assertEqual(scoring.detect_seniority("Principal Software Tester"), "very_senior")
-        self.assertEqual(scoring.detect_seniority("Werkstudent QA"), "student")
+        self.assertEqual(scoring.detect_seniority("Werkstudent QA"), "working_student")
+        self.assertEqual(scoring.detect_seniority("Praktikum QA"), "student")
         self.assertEqual(scoring.detect_seniority("QA Engineer (m/w/d)"), "unspecified")
 
     def test_seniority_preference_order_and_no_visa_bonus(self):
