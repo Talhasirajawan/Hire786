@@ -143,7 +143,8 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    fills every field it can from your profile, your saved answers and Claude, and attaches the CV and cover letter.
    Personal questions (salary, visa, gender, ...) come from your own `personal_information.json` and are never sent
    to Claude. Salary: the range the ad gives, else your `expected_salary` range ("55000 to 65000"); a field that
-   takes one number gets the middle (60000). Street, postal code and city fill separate fields. What the rules
+   takes one number gets the middle (60000); a monthly field gets it divided by 12. Hourly or daily rates come only
+   from `expected_hourly_rate` (else left for you). Street, postal code and city fill separate fields. What the rules
    cannot do (custom dropdowns, leftover questions, an Apply flow it does not recognise) is finished by Claude as a browser agent in the same window (Claude Code with the Playwright browser
    tool, on your plan; it reads the page, so it sees what is already filled in, personal answers included; it may
    upload files only from the job's application folder). `applier.agent: false` switches the agent off.

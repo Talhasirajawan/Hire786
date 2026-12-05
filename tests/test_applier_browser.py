@@ -261,6 +261,20 @@ class FormLogic(unittest.TestCase):
                        job_text="Salary €70,000 – €80,000.")
         self.assertEqual([a["value"] for a in p["actions"]], ["75000"])
 
+    def test_hourly_salary_is_never_the_yearly_range(self):
+        personal = {"expected_salary": "55000 to 65000"}
+        for label in ("Salary expectation (per hour)", "Stundensatz", "Daily rate (EUR)", "Tagessatz"):
+            self.assertIsNone(forms.sensitive_value(field(label), personal), label)
+        p = forms.plan([field("Salary expectation (per hour)")], {}, [], personal=personal)
+        self.assertEqual([x["reason"] for x in p["left"]], ["sensitive"])
+        self.assertEqual(forms.sensitive_value(field("Salary expectation (per hour)"),
+                                               {**personal, "expected_hourly_rate": "55"}), "55")
+
+    def test_monthly_salary_is_the_yearly_range_over_12(self):
+        personal = {"expected_salary": "55000 to 65000"}
+        self.assertEqual(forms.sensitive_value(field("Expected salary (per month)", kind="number"), personal), "5000")
+        self.assertEqual(forms.sensitive_value(field("Gehaltsvorstellung (brutto/Monat)"), personal), "4600 bis 5400")
+
     # ---- address: street, postal code and the full address are separate fields
     def test_address_fields_are_separate(self):
         self.assertEqual([forms.classify(field(x)) for x in ("PLZ", "Postleitzahl", "Zip code", "Postal code")],

@@ -204,18 +204,31 @@ def salary_range(text, bare=False):
     return None
 
 
+_RATE_FIELD = re.compile(r"per hour|hourly|/\s?h\b|pro stunde|stundensatz|stundenlohn|per day|daily rate"
+                         r"|tagessatz|pro tag", re.I)
+_MONTH_FIELD = re.compile(r"per month|monthly|/\s?monat|pro monat|monatlich|\bmonth\b|\bmonat\b", re.I)
+
+
 def _salary_answer(field, personal, job_text):
     """The ad's salary range if it gives one, else the user's expected_salary range. One number (number fields)
-    = the middle of the range; a list of bands = the band holding the middle; free text = "low to high"."""
+    = the middle of the range; a list of bands = the band holding the middle; free text = "low to high".
+    Monthly fields get the yearly figures / 12. Hourly or daily rates (freelance) are never a salary: they come
+    only from expected_hourly_rate, else the field is left for the user."""
+    text = f"{field.get('label') or ''} {field.get('name') or ''}"
+    options = field.get("options") or []
+    if _RATE_FIELD.search(text):
+        rate = "" if re.search(r"day|tag", text, re.I) else str(personal.get("expected_hourly_rate") or "").strip()
+        return (pick_option(options, rate) if field.get("kind") in CHOICE and options else rate) or None
     own = str(personal.get("expected_salary") or "").strip()
     found = salary_range(job_text) or salary_range(own, bare=True)
-    options = field.get("options") or []
     if not found:
         if not own:
             return None
         return pick_option(options, own) if field.get("kind") in CHOICE and options else own
     low, high = found
     middle = int(round((low + high) / 2, -3))
+    if _MONTH_FIELD.search(text):
+        low, high, middle = (int(round(x / 12, -2)) for x in (low, high, middle))
     if field.get("kind") in CHOICE and options:
         bands = [(o, salary_range(o, bare=True)) for o in options]
         return next((o for o, r in bands if r and r[0] <= middle < r[1]), None) \
@@ -223,7 +236,6 @@ def _salary_answer(field, personal, job_text):
             or pick_option(options, str(middle))
     if field.get("kind") == "number":
         return str(middle)
-    text = f"{field.get('label') or ''} {field.get('name') or ''}"
     return f"{low} {'bis' if _GERMAN.search(text) else 'to'} {high}"
 
 
