@@ -164,6 +164,20 @@ class Scoring(unittest.TestCase):
         self.assertFalse(v("Penetration Tester (m/w/d)"))
         self.assertTrue(v("QA Engineer (m/w/d)", factory))                       # names QA: description not needed
 
+    def test_generic_quality_titles_need_software_evidence(self):
+        v = lambda t, d="": scoring.software_qa_verdict(t, d)[0]
+        web = "You test our web app with Cypress and Playwright in a Scrum team, CI/CD with GitLab."
+        factory = "IATF 16949, FMEA und 8D-Reports in der Fertigung, Lieferantenaudits"
+        for t in ["Quality Engineer (m/w/d)", "Quality Manager", "Quality Specialist", "Project Quality Engineer (m/w/d)",
+                  "Team Lead – Quality Engineering", "Qualitätsingenieur (m/w/d)"]:
+            self.assertFalse(v(t), t)                 # no description: dropped
+            self.assertFalse(v(t, factory), t)
+            self.assertTrue(v(t, web), t)
+        for t in ["Quality Assurance Engineer (m/w/d)", "QA Engineer", "Software Quality Engineer", "QE Engineer",
+                  "Quality Engineer – Test Automation", "Quality & Evaluation Engineer AI & Agent (m/w/d)",
+                  "Test Engineer (m/w/d)"]:
+            self.assertTrue(v(t), t)                  # not generic: kept without description
+
     def test_sdet_qe_uat_and_ai_evaluation_titles_are_software_qa(self):
         v = lambda title, description="": scoring.software_qa_verdict(title, description)[0]
         factory = "IATF 16949, FMEA und 8D-Reports in der Fertigung, Lieferantenaudits"

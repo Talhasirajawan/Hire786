@@ -233,6 +233,10 @@ HARDWARE_CONTEXT = re.compile(
 FACTORY_QUALITY_TITLE = re.compile(
     r'qualitätssicher|qualitätsprüf|qualitätskontroll|qualitätsmanage|qualitätsingenieur|qualitätstechni|'
     r'qualitätsspezialist|qualitätsfachkraft|qualitätsbeauftragt|\bqs[- ]|\bqm\b|quality control|quality manager', I)
+# English quality titles that say nothing about software (Quality Engineer, Quality Specialist ...): in Germany
+# mostly factory, hardware or lab quality. Kept only with clear software evidence in the description.
+GENERIC_QUALITY_TITLE = re.compile(
+    r'quality[- ]?(?:engineer|manager|specialist|lead|expert|consultant)|qualitätsingenieur|qualitätsmanag', I)
 
 
 def software_qa_verdict(title, description=""):
@@ -240,8 +244,10 @@ def software_qa_verdict(title, description=""):
     1. the title must look like QA / testing and not like hardware testing (QA_TEST_TITLE, NON_SQA_TEST_TITLE)
     2. a software word in the title keeps it; a hardware / factory word in the title drops it
     3. titles that name software QA (SDET, QA Engineer, Test Automation, Testmanager ...) are kept
-    4. generic titles (Quality Engineer, Test Engineer, Testingenieur ...) are decided by the description:
-       more hardware / factory words than software words drops them; no description = kept (no evidence)"""
+    4. generic quality titles (Quality Engineer, Qualitätsingenieur ...) need software evidence in the description:
+       at least 2 software words and more software than hardware words; no description = dropped
+    5. other generic titles (Test Engineer, Testingenieur ...) are decided by the description: more hardware /
+       factory words than software words drops them; no description = kept (no evidence)"""
     title = title or ""
     if not qa_test_title_matches(title):
         return False, "No matching QA/testing title keyword"
@@ -261,6 +267,10 @@ def software_qa_verdict(title, description=""):
         if software >= 2 and software > hardware:
             return True, ""
         return False, "German quality title without clear software context (factory / lab quality)"
+    if GENERIC_QUALITY_TITLE.search(title):
+        if software >= 2 and software > hardware:
+            return True, ""
+        return False, "Generic quality title without software evidence"
     if hardware > software:
         return False, "Generic quality / test title; the description is about hardware, factories or labs"
     return True, ""
