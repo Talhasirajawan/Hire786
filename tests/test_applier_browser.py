@@ -227,6 +227,54 @@ class FormLogic(unittest.TestCase):
         self.assertEqual(v["letter_text"], "Dear team,\n\nOne.\n\nTwo.\n\nKind regards,\nAlex Muster")
         self.assertNotIn("cv_file", forms.profile_values(prof, None))
 
+    # ---- salary: the ad's range first, then the user's range; one number = the middle
+    def test_salary_range_from_ad_text(self):
+        cases = [("Salary: €55,000 – €65,000 per year", (55000, 65000)),
+                 ("Gehalt: 60.000 bis 75.000 € brutto jährlich", (60000, 75000)),
+                 ("We pay 55k-70k EUR plus equity", (55000, 70000)),
+                 ("Vergütung 4.500 – 5.500 € brutto monatlich", (54000, 66000)),
+                 ("Founded 2018 - 2024 in Berlin, teams of 5-10, 40h/week", None),
+                 ("Hourly rate €25-35", None),
+                 ("", None)]
+        for text, want in cases:
+            self.assertEqual(forms.salary_range(text), want, text)
+        self.assertEqual(forms.salary_range("55000 to 65000", bare=True), (55000, 65000))
+        self.assertIsNone(forms.salary_range("55000 to 65000"))  # no currency or salary word: not an ad range
+
+    def test_salary_answer_prefers_the_ads_range(self):
+        personal = {"expected_salary": "55000 to 65000"}
+        ad = "Python and Playwright. Salary €70,000 – €80,000 depending on experience."
+        self.assertEqual(forms.sensitive_value(field("Expected salary"), personal, ad), "70000 to 80000")
+        self.assertEqual(forms.sensitive_value(field("Salary expectation (EUR)", kind="number"), personal, ad),
+                         "75000")
+
+    def test_salary_answer_falls_back_to_the_users_range(self):
+        personal = {"expected_salary": "55000 to 65000"}
+        self.assertEqual(forms.sensitive_value(field("Expected salary"), personal, "No salary here."),
+                         "55000 to 65000")
+        self.assertEqual(forms.sensitive_value(field("Gehaltsvorstellung"), personal), "55000 bis 65000")
+        self.assertEqual(forms.sensitive_value(field("Expected annual salary", kind="number"), personal), "60000")
+        bands = ["Bitte wählen", "40.000 - 50.000 €", "50.000 - 60.000 €", "60.000 - 70.000 €", "über 70.000 €"]
+        self.assertEqual(forms.sensitive_value(field("Gehaltsvorstellung", kind="select", options=bands), personal),
+                         "60.000 - 70.000 €")
+        p = forms.plan([field("Salary (EUR)", kind="number")], {}, [], personal=personal,
+                       job_text="Salary €70,000 – €80,000.")
+        self.assertEqual([a["value"] for a in p["actions"]], ["75000"])
+
+    # ---- address: street, postal code and the full address are separate fields
+    def test_address_fields_are_separate(self):
+        self.assertEqual([forms.classify(field(x)) for x in ("PLZ", "Postleitzahl", "Zip code", "Postal code")],
+                         ["postal_code"] * 4)
+        self.assertEqual([forms.classify(field(x)) for x in ("Straße und Hausnummer", "Street")], ["street"] * 2)
+        self.assertEqual([forms.classify(field(x)) for x in ("Address", "Adresse")], ["address"] * 2)
+        prof = {"personal": {"street": "Musterstraße", "house_number": "12", "postal_code": "10115",
+                             "city": "Berlin"}, "profile": {}, "experience": {}}
+        v = forms.profile_values(prof, None)
+        self.assertEqual((v["street"], v["postal_code"], v["address"]),
+                         ("Musterstraße 12", "10115", "Musterstraße 12, 10115 Berlin"))
+        v = forms.profile_values({"personal": {"postal_code": "10115", "city": "Berlin"}}, None)
+        self.assertEqual((v.get("street"), v.get("postal_code"), v.get("address")), (None, "10115", None))
+
 
 
 class FakePage:

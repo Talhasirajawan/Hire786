@@ -35,10 +35,12 @@ _RULES = [
     ("website", re.compile(r"website|portfolio|homepage|webseite|personal site", re.I)),
     ("city", re.compile(r"\bcity\b|\bstadt\b|\bort\b|wohnort|\blocation\b|standort", re.I)),
     ("country", re.compile(r"country|\bland\b|\bstaat\b", re.I)),
-    ("address", re.compile(r"address|adresse|straße|strasse|street|postal|\bplz\b|postleitzahl|\bzip\b", re.I)),
+    ("postal_code", re.compile(r"postal ?code|post ?code|\bplz\b|postleitzahl|\bzip\b", re.I)),
+    ("street", re.compile(r"straße|strasse|street|hausnummer", re.I)),
+    ("address", re.compile(r"address|adresse", re.I)),
 ]
-PROFILE_KEYS = {"first_name", "last_name", "full_name", "email", "phone", "city", "country", "address", "linkedin",
-                "github", "website", "letter_text", "availability", "found_via"}
+PROFILE_KEYS = {"first_name", "last_name", "full_name", "email", "phone", "city", "country", "address", "street",
+                "postal_code", "linkedin", "github", "website", "letter_text", "availability", "found_via"}
 _FOUND_VIA = re.compile(r"how did you (hear|find|learn|come across)|where did you (hear|find|see)|wie sind sie auf uns"
                         r"|aufmerksam geworden|woher kennen|wo haben sie (von|die stelle|uns)|referral source"
                         r"|source of (your )?application|\bquelle\b", re.I)
@@ -114,10 +116,14 @@ def profile_values(profile, folder):
     """Values from the user's local profile files (never sent anywhere) and the job's application folder."""
     personal, prof = profile.get("personal") or {}, profile.get("profile") or {}
     full = prof.get("name") or " ".join(x for x in (personal.get("first_name"), personal.get("last_name")) if x)
+    city = personal.get("city") or (prof.get("address") or "").split(",")[0].strip()
+    street = " ".join(str(x).strip() for x in (personal.get("street"), personal.get("house_number")) if x).strip()
+    postal = str(personal.get("postal_code") or "").strip()
     values = {
         "first_name": personal.get("first_name"), "last_name": personal.get("last_name"), "full_name": full,
         "email": prof.get("email") or personal.get("email"), "phone": prof.get("phone") or personal.get("phone"),
-        "city": personal.get("city") or (prof.get("address") or "").split(",")[0].strip(),
+        "city": city, "street": street, "postal_code": postal,
+        "address": f"{street}, {' '.join(x for x in (postal, city) if x)}".strip(", ") if street else "",
         "linkedin": prof.get("linkedin"), "github": prof.get("github"), "website": prof.get("portfolio"),
         "availability": "Immediately" if personal.get("immediate_start") else "",
     }
@@ -168,13 +174,66 @@ def pick_option(options, value):
     return None
 
 
-def sensitive_value(field, personal):
+_SAL_NUM = r"\d{1,3}(?:[.,\u202f\u00a0 ]\d{3})+|\d{1,6}"
+_SAL_RANGE = re.compile(
+    rf"(?P<a>{_SAL_NUM})(?:[.,]\d{{1,2}}(?!\d))?\s*(?P<ka>k\b|tsd\.?)?\s*(?:€|eur(?:o)?\b)?\s*"
+    rf"(?:-|–|—|\bto\b|\bbis\b|\band\b|\bund\b)\s*(?:€|eur(?:o)?\b)?\s*"
+    rf"(?P<b>{_SAL_NUM})(?:[.,]\d{{1,2}}(?!\d))?\s*(?P<kb>k\b|tsd\.?)?(?!\d)", re.I)
+_SAL_MONEY = re.compile(r"€|\beur\b|euro|salary|gehalt|vergütung|verguetung|compensation|brutto|\bgross\b|"
+                        r"\bpay\b|jahresgehalt", re.I)
+_SAL_MONTH = re.compile(r"monat|month|\bmtl\b|/\s?m\b|p\.\s?m\.", re.I)
+
+
+def salary_range(text, bare=False):
+    """(low, high) yearly salary in EUR from a range in `text` ("€55,000 – €65,000", "60.000 bis 75.000 €",
+    "55k-70k", "4.500 – 5.500 € monatlich" -> x12), or None. Without `bare` the range needs a currency or salary
+    word nearby, so years and counts are not taken for a salary."""
+    for m in _SAL_RANGE.finditer(text or ""):
+        ctx = text[max(0, m.start() - 60):m.end() + 30]
+        if not bare and not (_SAL_MONEY.search(ctx) or m.group("ka") or m.group("kb")):
+            continue
+        low, high = (int(re.sub(r"[.,\u202f\u00a0 ]", "", m.group(g))) for g in ("a", "b"))
+        if m.group("ka") or (m.group("kb") and low < 1000):
+            low *= 1000
+        if m.group("kb"):
+            high *= 1000
+        if 1000 <= low <= high < 20000 and _SAL_MONTH.search(ctx):
+            low, high = low * 12, high * 12
+        if 20000 <= low <= high <= 300000 and high <= low * 2.5:
+            return low, high
+    return None
+
+
+def _salary_answer(field, personal, job_text):
+    """The ad's salary range if it gives one, else the user's expected_salary range. One number (number fields)
+    = the middle of the range; a list of bands = the band holding the middle; free text = "low to high"."""
+    own = str(personal.get("expected_salary") or "").strip()
+    found = salary_range(job_text) or salary_range(own, bare=True)
+    options = field.get("options") or []
+    if not found:
+        if not own:
+            return None
+        return pick_option(options, own) if field.get("kind") in CHOICE and options else own
+    low, high = found
+    middle = int(round((low + high) / 2, -3))
+    if field.get("kind") in CHOICE and options:
+        bands = [(o, salary_range(o, bare=True)) for o in options]
+        return next((o for o, r in bands if r and r[0] <= middle < r[1]), None) \
+            or next((o for o, r in bands if r and r[0] <= middle <= r[1]), None) \
+            or pick_option(options, str(middle))
+    if field.get("kind") == "number":
+        return str(middle)
+    text = f"{field.get('label') or ''} {field.get('name') or ''}"
+    return f"{low} {'bis' if _GERMAN.search(text) else 'to'} {high}"
+
+
+def sensitive_value(field, personal, job_text=""):
     """The answer to a personal question from the user's own personal_information.json (filled locally, never
-    sent to Claude), or None when the file does not answer it."""
+    sent to Claude), or None when the file does not answer it. Salary also looks at the job ad (`job_text`)."""
     text = f"{field.get('label') or ''} {field.get('name') or ''}"
     p = personal or {}
     if re.search(r"salary|gehalt|vergütung|compensation", text, re.I):
-        value = p.get("expected_salary")
+        return _salary_answer(field, p, job_text)
     elif re.search(r"visa|visum|sponsor|permit|arbeitserlaubnis|aufenthalt|right to work|authori[sz]ed", text, re.I):
         needs = p.get("sponsorship_needed")
         if needs is None or needs == "":
@@ -205,10 +264,10 @@ def sensitive_value(field, personal):
     return value
 
 
-def plan(fields, values, saved, claude_answers=None, personal=None):
+def plan(fields, values, saved, claude_answers=None, personal=None, job_text=""):
     """What to fill and what to leave. claude_answers=None means Claude was not asked yet: questions without a
     saved answer (free text, numbers, choices) are listed in ask_claude. `personal` = personal_information.json
-    for the personal questions."""
+    for the personal questions; `job_text` = the job ad (its salary range answers salary questions)."""
     actions, left, ask = [], [], []
 
     def act(f, value, source):
@@ -232,7 +291,7 @@ def plan(fields, values, saved, claude_answers=None, personal=None):
             leave(f, "file")
         elif key == "sensitive":
             hit = answers.match(saved, f["label"], exact=True)
-            mine = sensitive_value(f, personal) if personal else None
+            mine = sensitive_value(f, personal, job_text) if personal else None
             if hit:
                 act(f, hit["answer"], "saved")
             elif mine:
@@ -514,12 +573,15 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
         if not fields:
             return {"url": url, "filled": [], "left": [], "message": NO_FORM, "custom": custom}
         prof = profiles.load(profile_dir)
-        values = profile_values(prof, applications.folder(job.get("id"), data_dir))
+        folder = applications.folder(job.get("id"), data_dir)
+        values = profile_values(prof, folder)
+        ad = folder / "job_ad.txt" if folder else None
+        job_text = job.get("description") or (ad.read_text(encoding="utf-8") if ad and ad.is_file() else "")
         if found_via(job.get("source")):
             values["found_via"] = found_via(job.get("source"))
         saved = answers.load(answers_path(data_dir))
         personal = prof.get("personal") or {}
-        result = plan(fields, values, saved, personal=personal)
+        result = plan(fields, values, saved, personal=personal, job_text=job_text)
         note = ""
         if result["ask_claude"]:
             workdir = Path(tempfile.mkdtemp(prefix="hiretron_answers_"))
@@ -533,7 +595,7 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
                 given, note = {}, f" Claude could not answer the questions: {e}"
             finally:
                 shutil.rmtree(workdir, ignore_errors=True)
-            result = plan(fields, values, saved, claude_answers=given, personal=personal)
+            result = plan(fields, values, saved, claude_answers=given, personal=personal, job_text=job_text)
         failed = set(apply(page, result["actions"]))
         mark_left(page, [x["id"] for x in result["left"]] + sorted(failed))
         labels = {f["id"]: f["label"] for f in fields}
