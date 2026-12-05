@@ -105,5 +105,29 @@ class RankCommandTest(unittest.TestCase):
         self.assertIn("off", out.call_args.args[0])
 
 
+class FetchScheduleTest(unittest.TestCase):
+    def test_workflow_runs_every_two_hours(self):
+        text = open(".github/workflows/fetch-jobs.yml", encoding="utf-8").read()
+        self.assertIn('cron: "17 */2 * * *"', text)
+
+    def test_sync_command_rescores_merged_jobs(self):
+        from jobhunter import scoring
+        d = tempfile.mkdtemp()
+        cfg = {"db_path": os.path.join(d, "local.db"), "dedupe_by_content": True, "sync": {}}
+        cloud = DB(os.path.join(d, "cloud.db"))
+        j = scoring.enrich(Job(source="adzuna", title="QA Engineer", company="Acme Cloud GmbH", url="https://x/c"), {})
+        cloud.upsert(j, "https://x/c", "c", "2026-01-01T00:00:00")
+        cloud.snapshot(os.path.join(d, "jobs.db.gz"))
+        cloud.con.close()
+        local = DB(cfg["db_path"])
+        local.save_company_sizes([("acme cloud", "large")], "2026-01-02")
+        local.commit()
+        local.con.close()
+        with patch("builtins.print"):
+            main.cmd_sync(SimpleNamespace(source=os.path.join(d, "jobs.db.gz")), cfg)
+        row = DB(cfg["db_path"]).con.execute("SELECT top_company FROM jobs").fetchone()
+        self.assertEqual(row["top_company"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

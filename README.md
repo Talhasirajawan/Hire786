@@ -106,15 +106,30 @@ integration, put token and database id in `.env`, set `notion.enabled: true`.
 - Teamtailor, Join.com, softgarden, d.vinci, rexx, Workday, SAP SuccessFactors are not supported.
 - Remotive/Jobicy have small free APIs: keep `min_interval_hours` and check their terms.
 
-## Cloud fetch every hour (GitHub Actions, free on public repos)
-`.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every hour and stores the database as
+## Cloud fetch every 2 hours (GitHub Actions, free on public repos)
+`.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 2 hours and stores the database as
 `jobs.db.gz` on the repo's `data` branch (one file, replaced each run). `Play.bat` runs `main.py sync` before the
-dashboard: new jobs are merged into your local `data/jobs.db`, and your statuses and notes stay local.
+dashboard, and every dashboard run (hourly while it is open, `dashboard.auto_run_hours: 1`) merges it first: new
+jobs are added to your local `data/jobs.db`, merged jobs are rescored with your local company sizes, your statuses
+and notes stay local, and sources the cloud fetched recently are skipped.
 
 1. Settings › Secrets and variables › Actions: add `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`, `JOOBLE_API_KEY`.
 2. Actions › Fetch jobs › Run workflow, once, to test it and create the `data` branch.
-3. config.yaml: `sync.url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz`, and
-   `dashboard.auto_run_hours: 0` (the cloud fetches now; "Run now" still works locally).
+3. config.yaml: `sync.url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz`.
+
+### Reliable cloud runs (cron-job.org)
+GitHub treats schedules as best effort and skips runs when it is busy (an hourly schedule ran 6 times in 3 days).
+A free timer on cron-job.org can press "Run workflow" through GitHub's API instead; those runs start reliably.
+1. GitHub › Settings › Developer settings › Personal access tokens › Fine-grained tokens › Generate new token:
+   only this repository, Repository permissions › Actions: **Read and write** (nothing else). Copy the token.
+   It goes only into cron-job.org: never into this repo, config.yaml, .env or a chat.
+2. cron-job.org › Create cronjob: URL
+   `https://api.github.com/repos/<owner>/<repo>/actions/workflows/fetch-jobs.yml/dispatches`, schedule every 2
+   hours at minute 17. Advanced: method **POST**, headers `Accept: application/vnd.github+json`,
+   `Authorization: Bearer <token>`, `X-GitHub-Api-Version: 2022-11-28`, `Content-Type: application/json`, body
+   `{"ref":"main"}`.
+3. "Test run" must answer HTTP 204, and a new run appears under Actions. The GitHub schedule stays as a backup; when
+   both start close together, the second run skips the sources the first just fetched.
 
 Only the fetching runs in the cloud. Never put the dashboard online: it has no login. LinkedIn, StepStone and XING
 may refuse GitHub's servers; a source that fails never stops a run, and they still work from the dashboard.

@@ -7,7 +7,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | file | what is in it |
 |---|---|
 | `main.py` | CLI: one `cmd_*` function per command, `COMMANDS` table at the bottom; `serve` also starts/stops the WorkyAI agent, only when `applier.engine` is `workyai`; `apply` / `apply-review` / `apply-rebuild` = Claude applier |
-| `.github/workflows/fetch-jobs.yml` | cloud fetch every hour: restores `data/jobs.db` from the `data` branch, `main.py run`, saves it back (`main.py snapshot`) |
+| `.github/workflows/fetch-jobs.yml` | cloud fetch every 2 hours (cron-job.org can trigger it, README): restores `data/jobs.db` from the `data` branch, `main.py run`, saves it back (`main.py snapshot`) |
 | `jobhunter/agent.py` | WorkyAI agent process: `start` (port 8000, waits for `/apply`), `stop` (whole process tree on Windows), `restart` |
 | `jobhunter/core.py` | `Job` dataclass (+ `Job.from_row`), `Source` base class, `Http` client, URL/title/date/HTML helpers |
 | `jobhunter/pipeline.py` | `Run`: runs every enabled source, `_judge()` = all filter rules for one job; backfill; `rescore_all` |
@@ -21,7 +21,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `jobhunter/sources/scrapers.py` | HTML search pages: LinkedIn, StepStone, XING (shared loop in `_Scraper.fetch`) |
 | `jobhunter/sources/englishjobs.py` | EnglishJobs.de search pages (a `_Scraper`); its jobs count as English OK unless the text asks for German |
 | `jobhunter/sources/ats.py` | company career feeds (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee, Workable, Breezy), `load_companies`, `check_slugs` |
-| `jobhunter/web.py` | dashboard HTTP server: serves `static/`, JSON API under `/api/...` (`/api/jobs?students=1` = Working student view, otherwise working students are left out), background `Runner`, AI application start/status/cancel |
+| `jobhunter/web.py` | dashboard HTTP server: serves `static/`, JSON API under `/api/...` (`/api/jobs?students=1` = Working student view, otherwise working students are left out), background `Runner` (merges the cloud snapshot first, `Runner._sync_cloud`), AI application start/status/cancel |
 | `jobhunter/cv_import.py` | LaTeX CV -> the three application profile JSONs (dashboard import preview) |
 | `jobhunter/applier/` | Claude applier (Generate application): `run.py` generate / decide / rebuild, `claude.py` the isolated `claude -p` call + output schema, `prompt.md` writing rules (+ vendored humanizer skill), `validate.py` truth check (statuses, number and style flags; `applier.new_lines` lets new bullets / added skills through, listed in `new_lines.txt`), `latex.py` + `templates/` the CV / letter layout, `build.py` Tectonic + 2-page trimming, `bank.py` approved lines, `profile.py` allow-listed facts, `style.py` banned words. Design: `docs/superpowers/specs/2026-12-02-claude-applier-design.md` |
 | `jobhunter/applier/flow.py` | the one-button flow (`run_flow`): full ad → CV + letter → click through to the form → fill every page (stops before Submit) or prepare the email → Claude browser agent for what is left (`agent_finish`: `claude -p` + Playwright MCP over the HIRETRON window's debugging port, working in the application folder) → wait for the thank-you page; prints STAGE / READY / APPLIED for the dashboard. Design: `docs/superpowers/specs/2026-12-02-claude-applier-part3-one-button-design.md` |

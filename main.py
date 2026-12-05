@@ -98,6 +98,8 @@ def cmd_sync(a, cfg):
     except Exception as e:
         return print(f"sync: skipped, could not load {source} ({type(e).__name__}: {e})")
     print(f"sync: {n['new']} new jobs, {n['updated']} updated, {n['runs']} cloud runs")
+    if n["new"] or n["updated"]:  # the cloud has no AI company sizes: score merged jobs with the local ones
+        print(f"rescored {rescore_all(DB(cfg['db_path']), cfg)} jobs")
 
 
 def cmd_snapshot(a, cfg):

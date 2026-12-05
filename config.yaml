@@ -244,12 +244,12 @@ digest:
   email: false
 
 dashboard:
-  auto_run_hours: 0          # off: the cloud run fetches every hour (see sync below); >0 = the dashboard also
-                             # fetches every N hours while open (it shares the API keys' daily limits)
+  auto_run_hours: 1          # while the dashboard is open it fetches every N hours (0 = off); every run first merges
+                             # the cloud run's jobs (sync below). Shares the API keys' daily limits with the cloud.
   rescore_on_save: true
 
-# Cloud fetch: .github/workflows/fetch-jobs.yml runs every hour on GitHub and keeps the database on the repo's
-# `data` branch. `main.py sync` (Play.bat runs it before the dashboard) merges it into data/jobs.db; your statuses
+# Cloud fetch: .github/workflows/fetch-jobs.yml runs every 2 hours on GitHub and keeps the database on the repo's
+# `data` branch. `main.py sync` (Play.bat) and every dashboard run merge it into data/jobs.db; your statuses
 # and notes stay local. url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz  (empty = off)
 sync:
   url: https://raw.githubusercontent.com/Talhasirajawan/hire786/data/jobs.db.gz

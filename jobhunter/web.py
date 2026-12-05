@@ -24,7 +24,7 @@ import yaml
 
 from . import ranking, scoring
 from .cv_import import merge_application_profiles
-from .core import Http, Job
+from .core import Http, Job, redact
 from .db import DB, MAIN_LIST
 from .pipeline import SIZES
 from .sources import SOURCES, ats
@@ -219,6 +219,24 @@ class Runner:
             return True
         return False
 
+    @staticmethod
+    def _sync_cloud(cfg, db, http):
+        """Merge the GitHub cloud run's jobs first (sync.url): its fetch times make this run skip sources the cloud
+        fetched recently, and merged jobs are rescored here (the cloud has no AI company sizes). A failed download
+        never stops the run."""
+        from .pipeline import rescore_all, sync_from
+        url = (cfg.get("sync") or {}).get("url")
+        if not url:
+            return
+        try:
+            n = sync_from(url, db, http, by_content=cfg.get("dedupe_by_content", True))
+        except Exception as e:
+            log.info("cloud sync skipped: %s", redact(f"{type(e).__name__}: {e}")[:200])
+            return
+        log.info("cloud sync: %d new, %d updated", n["new"], n["updated"])
+        if n["new"] or n["updated"]:
+            rescore_all(db, cfg)
+
     def _work(self, opts):
         from .pipeline import Run, rescore_all
         handler = _ListHandler(self._sink())
@@ -231,6 +249,8 @@ class Runner:
             db = DB(cfg["db_path"], dry_run=dry)
             http = (self.http_factory or Http)(cfg)
             size = opts.get("size") or "auto"
+            if not dry and not opts.get("backfill_only"):
+                self._sync_cloud(cfg, db, http)
             run = Run(cfg, db, http, force=bool(opts.get("force")), size=size)
             self.run = run
             self.state["run_ts"] = run.ts

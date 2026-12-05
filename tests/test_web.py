@@ -74,6 +74,7 @@ class DashboardTest(unittest.TestCase):
             v["enabled"] = False
         cfg["sources"]["arbeitnow"]["enabled"] = True
         cfg["ranking"] = {"enabled": True, "auto_after_run": False}
+        cfg["sync"] = {}  # offline: no cloud download unless a test sets sync.url
         with open(self.cfg_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
         self.env = os.path.join(self.dir, ".env")
@@ -148,6 +149,43 @@ class DashboardTest(unittest.TestCase):
             db.con.execute(f"UPDATE jobs SET {k}=? WHERE url_key=?", (v, url))
         db.commit()
         db.con.close()
+
+    def _set_sync(self, url):
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        cfg["sync"] = {"url": url}
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+        return cfg
+
+    def test_dashboard_run_merges_cloud_first(self):
+        cloud = DB(os.path.join(self.dir, "cloud.db"))
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        j = scoring.enrich(Job(source="adzuna", title="QA Automation Engineer (m/w/d)", company="Acme Cloud GmbH",
+                               location="Berlin", url="https://x/cloud", description="English is our working language."),
+                           cfg)
+        cloud.upsert(j, "https://x/cloud", "cloud", "2026-01-01T00:00:00")
+        snap = os.path.join(self.dir, "jobs.db.gz")
+        cloud.snapshot(snap)
+        cloud.con.close()
+        cfg = self._set_sync(snap)
+        local = DB(cfg["db_path"])
+        local.save_company_sizes([("acme cloud", "large")], "2026-01-02")   # AI rating the cloud does not have
+        local.commit()
+        local.con.close()
+        self.assertTrue(self.post("/api/run", {"sources": ["arbeitnow"], "force": True})["started"])
+        s = self.wait_run()
+        self.assertEqual(s["error"], "")
+        self.assertTrue(any("cloud sync: 1 new" in line for line in s["log"]), s["log"])
+        row = DB(cfg["db_path"]).con.execute("SELECT top_company FROM jobs WHERE url_key='https://x/cloud'").fetchone()
+        self.assertEqual(row["top_company"], 1)                          # rescored locally after the merge
+
+    def test_dashboard_run_survives_failed_sync(self):
+        self._set_sync(os.path.join(self.dir, "missing.db.gz"))
+        self.assertTrue(self.post("/api/run", {"sources": ["arbeitnow"], "force": True})["started"])
+        s = self.wait_run()
+        self.assertEqual(s["error"], "")
+        self.assertEqual(s["result"]["new"], 1)
+        self.assertTrue(any("cloud sync skipped" in line for line in s["log"]), s["log"])
 
     def test_jobs_api_working_students_view(self):
         self._add_job("Werkstudent QA Automation (m/w/d)", url="https://x/ws")
