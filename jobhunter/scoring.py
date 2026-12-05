@@ -166,13 +166,19 @@ def title_matches(title, keywords):
     return any(_kw_regex(k).search(title or "") for k in keywords)
 
 
+# Testing of AI / LLM systems: evaluation, evals, red teaming. Only next to an AI word: "Clinical Evaluation" and
+# "Red Team Operator" are other jobs.
+_AI_WORD = r'(?:\bai\b|\bki\b|\bllms?\b|gen ?ai|\bagents?\b)'
+AI_EVAL = (r'(?:' + _AI_WORD + r'[\w &/,()-]{0,25}?(?:evaluation|\bevals?\b|red[- ]?team)'
+           r'|(?:evaluation|\bevals?\b|red[- ]?team)[\w &/,()-]{0,25}?' + _AI_WORD + r')')
+
 QA_TEST_TITLE = re.compile(
-    r'(?:\bqa\b|\bsqa\b|quality|sdet|qualität|playwright|cypress|selenium|'
+    r'(?:\bqa\b|\bsqa\b|\bqe\b|\buat\b|quality|sdet|qualität|playwright|cypress|selenium|' + AI_EVAL + r'|'
     # "automation" alone also means process / business / building automation: only these forms count
     r'automation[- ]?(?:engineer|tester|test|developer)|automatisierungs(?:ingenieur|test)|'
     r'\btest(?:ing|s|er|ers|en)?\b|softwaretest|testautomatisier|testmanager|testmanagement|teststrateg|'
     r'testingenieur|testanalyst|testarchitekt|testkoordinator|systemtest|integrationstest|abnahmetest|'
-    r'testengineer|testentwickl|testexpert|testspezialist|testleit|'           # German compounds: Testengineering ...
+    r'testengineer|testentwickl|testexpert|testspezialist|testleit|testberat|'  # German compounds: Testengineering ...
     r'software[- ]?(?:verification|validation|verifikation|validierung))',     # software only, not hardware V&V
     I,
 )
@@ -199,7 +205,8 @@ def non_sqa_test_title_matches(title):
 # Titles that name software QA outright. Generic ones ("Quality Engineer", "Test Engineer", "Testingenieur",
 # "Automation Engineer", "QA Specialist" ...) also exist in hardware, factories and labs: they need software context.
 STRONG_QA_TITLE = re.compile(
-    r'sdet|software[- ]?test|softwaretest|software[- ]?qa|software[- ]?quality|softwarequalität|'
+    r'sdet|(?:engineer|developer) in test|\bqe\b|\buat\b|' + AI_EVAL + r'|'
+    r'software[- ]?test|softwaretest|software[- ]?qa|software[- ]?quality|softwarequalität|'
     r'qualitätssicherung software|test[- ]?automation|testautomatis|automation[- ]?test|automated test|'
     r'automatisierungstest|qa[- ]?(?:automation|engineer|analyst|lead|tester)|'
     r'test[- ]?(?:analyst|manager|architect|lead|coordinator)|testanalyst|testmanager|testarchitekt|testkoordinator|'

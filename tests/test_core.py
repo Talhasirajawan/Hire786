@@ -164,6 +164,27 @@ class Scoring(unittest.TestCase):
         self.assertFalse(v("Penetration Tester (m/w/d)"))
         self.assertTrue(v("QA Engineer (m/w/d)", factory))                       # names QA: description not needed
 
+    def test_sdet_qe_uat_and_ai_evaluation_titles_are_software_qa(self):
+        v = lambda title, description="": scoring.software_qa_verdict(title, description)[0]
+        factory = "IATF 16949, FMEA und 8D-Reports in der Fertigung, Lieferantenaudits"
+        for title in ["Software Engineer in Test", "Software Developer in Test (m/f/x)", "Senior QE Engineer",
+                      "UAT Specialist (m/w/d)", "Testberater SAP (m/w/d)", "AI Evaluation Engineer",
+                      "LLM Evaluation Engineer (m/w/d)", "Evaluation Engineer (GenAI)", "AI Red Teaming Specialist",
+                      "KI-Evaluation Spezialist (m/w/d)"]:
+            self.assertTrue(v(title), title)
+        self.assertTrue(v("Engineer in Test (m/w/d)", factory))                  # names software QA outright
+        self.assertTrue(v("UAT Lead", factory))
+        for title in ["Clinical Evaluation Manager", "Red Team Operator", "Site Reliability Engineer",
+                      "Release Manager", "Model Validation Analyst"]:
+            self.assertFalse(v(title), title)
+
+    def test_sdet_qe_and_ai_evaluation_titles_earn_title_points(self):
+        words = scoring.relevance_keywords(CFG)
+        for title in ["Software Engineer in Test", "Senior Software Developer in Test", "Team Lead – Quality Engineering",
+                      "QE Engineer", "Test Developer", "Testentwickler (m/w/d)", "Testberater (m/w/d)",
+                      "UAT Specialist", "AI Evaluation Engineer", "Quality & Evaluation Engineer AI & Agent (m/w/d)"]:
+            self.assertTrue(scoring.title_matches(title, words), title)
+
     def test_penalty_words_are_whole_words_and_consultancies_rank_lower(self):
         from jobhunter.pipeline import exclusion
         job = lambda title, company: scoring.enrich(Job(source="adzuna", title=title, company=company,

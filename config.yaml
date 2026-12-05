@@ -18,6 +18,8 @@ roles:
     - Test Automation
     - SDET
     - Software Development Engineer in Test
+    - Software Engineer in Test
+    - Software Developer in Test
     - QA Automation Engineer
     - Test Automation Engineer
     - Automation Test Engineer
@@ -32,12 +34,15 @@ roles:
     - QA Automation Specialist
     - Test Automation Specialist
     - Test Analyst
+    - QA Analyst
+    - Quality Assurance Analyst
     - Test Architect
     - QA Lead
     - Lead QA Engineer
     - Test Lead
     - Testautomatisierung
     - Testautomatisierer
+    - Testentwickler
     - Softwaretester
     - Testingenieur
     - Qualitätssicherung Software
@@ -49,12 +54,16 @@ roles:
     - Test Manager
     - Testmanager
     - Testkoordinator
+    - AI Evaluation              # testing AI / LLM systems (CV version 2)
+    - LLM Evaluation
     - Playwright                 # tool names find QA roles with unusual titles; the title filter still decides
     - Cypress
     - Selenium
 
 relevance:
-  extra_title_words: [QA, Tester, Testing, "Test Analyst", "Software Quality", SDET]
+  extra_title_words: [QA, Tester, Testing, "Test Analyst", "Software Quality", SDET, "Engineer in Test",
+                      "Developer in Test", QE, "Quality Engineering", "Test Developer", Testentwickler, Testberater,
+                      "Test Consultant", UAT, Evaluation]
 
 skills: [Playwright, Selenium, Cypress, Pytest, Python, "C#", Java, JavaScript, TypeScript, "REST API", Postman,
          "CI/CD", Jenkins, GitLab, Docker, SQL, Linux, ISTQB, Jira, Appium, "Robot Framework", ITIL, ServiceNow]
@@ -131,7 +140,7 @@ sources:
     size: 50
     include_remote_search: true    # second pass with the home-office filter
     max_details_per_run: 1000
-    min_interval_hours: 2          # 29 keywords x 2 passes: hourly fetches were slow and got connections reset
+    min_interval_hours: 2          # 45 keywords x 2 passes: hourly fetches were slow and got connections reset
   arbeitnow:
     enabled: true
     pages: 20                      # safety ceiling (about 300 jobs per page)
@@ -150,8 +159,8 @@ sources:
   linkedin:
     enabled: true
     location: Germany
-    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester, Softwaretester,
-               Testautomatisierung, Testmanager, Testingenieur]
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Engineer in Test, Software Tester,
+               Softwaretester, Testautomatisierung, Testmanager, Testingenieur]
     pages: 5                       # safety ceiling (10 results per page); searches only cover hours, not days
     delay: 1.5                     # delay between requests in seconds
     fetch_details: true            # fetch job description for new relevant postings
@@ -159,16 +168,16 @@ sources:
     min_interval_hours: 6          # 3 h still hit HTTP 429
   stepstone:
     enabled: true
-    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester, Softwaretester,
-               Testautomatisierung, Testmanager, Testingenieur]
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Engineer in Test, Software Tester,
+               Softwaretester, Testautomatisierung, Testmanager, Testingenieur]
     pages: 3                       # safety ceiling (25 jobs per page)
     delay: 2.0                     # polite delay between requests
     min_interval_hours: 3
   xing:
     enabled: true
     location: Deutschland
-    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Tester, Softwaretester,
-               Testautomatisierung, Testmanager, Testingenieur]
+    keywords: [QA Engineer, QA Automation, Test Automation, SDET, Software Engineer in Test, Software Tester,
+               Softwaretester, Testautomatisierung, Testmanager, Testingenieur]
     pages: 5                       # how deep to look (20 jobs per page): XING ranks by relevance, not date,
                                    # so new jobs can sit on any page; 5 pages every 3 h is still a light load
     delay: 2.0
@@ -220,7 +229,7 @@ sources:
     min_interval_hours: 24         # when on: once a day is enough
   englishjobs:                     # English-language jobs in Germany (re-lists StepStone, jobg8 ... postings)
     enabled: true
-    keywords: [QA, "Test Engineer", "Software Tester", SDET]
+    keywords: [QA, "Test Engineer", "Software Tester", SDET, "Engineer in Test"]
     pages: 5                       # safety ceiling (20 jobs per page)
     min_interval_hours: 3
 

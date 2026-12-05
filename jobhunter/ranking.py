@@ -41,16 +41,18 @@ The request is JSON: `applicant` (their profile summary) and `jobs` (id, title, 
 ad). Return JSON that matches the schema: one item per job, with the job's `id`.
 
 qa: is this a full-time software QA / testing job for this applicant?
-- "yes": the main work is testing software: test automation, manual testing, QA engineer / tester / SDET or test
-  manager / QA lead for web, mobile, API, desktop, cloud / SaaS or business software (SAP, ERP, CRM, banking or
-  insurance IT systems).
+- "yes": the main work is testing software: test automation, manual testing, QA engineer / tester / SDET, software
+  engineer or developer in test, quality engineer (QE) for software, test developer, test consultant, user acceptance
+  testing (UAT), or test manager / QA lead for web, mobile, API, desktop, cloud / SaaS or business software (SAP, ERP,
+  CRM, banking or insurance IT systems). Also yes: building test automation frameworks or test tooling for such
+  software, and testing or evaluating AI / LLM systems (evals, chatbot or agent output quality, AI red teaming).
 - "no": anything else, even when the title says test or quality:
   - embedded, firmware, MCU / ECU, HiL / SiL test benches, vehicle, field or road testing, avionics, defence or weapon
     systems, radar, network or radio devices, medical devices, power electronics, other hardware-near system testing;
   - hardware, electronics, lab, manufacturing, production, food or pharma quality, supplier quality, quality
     management (ISO / audits) or business-process QA without software testing;
-  - developer, SRE, DevOps, test-infrastructure or support roles, QA rater / data annotation / language rating jobs,
-    sales;
+  - developer, SRE, DevOps, CI / build infrastructure or support roles where testing is not the main work, QA rater /
+    data annotation / language rating jobs, sales;
   - working student (Werkstudent), intern / internship (Praktikum), thesis, PhD or trainee jobs.
 - "unclear": only when the title and the text could honestly go either way. When the job is clearly something else,
   answer "no".
