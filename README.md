@@ -111,7 +111,7 @@ integration, put token and database id in `.env`, set `notion.enabled: true`.
 ## Cloud fetch every 2 hours (GitHub Actions, free on public repos)
 `.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 2 hours and stores the database as
 `jobs.db.gz` on the repo's `data` branch (one file, replaced each run). `Play.bat` runs `main.py sync` before the
-dashboard, and every dashboard run (hourly while it is open, `dashboard.auto_run_hours: 1`) merges it first: new
+dashboard, and every dashboard run (the Run button; `dashboard.auto_run_hours: 0` = no timed runs) merges it first: new
 jobs are added to your local `data/jobs.db`, merged jobs are rescored with your local company sizes, your statuses
 and notes stay local, and sources the cloud fetched recently are skipped.
 
