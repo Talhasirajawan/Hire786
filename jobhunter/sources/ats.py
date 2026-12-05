@@ -132,49 +132,8 @@ def fetch_smartrecruiters(entry, http, ctx):
     return out
 
 
-# ------------------------------------------------------------------ Recruitee
-def parse_recruitee(data, entry):
-    for it in data.get("offers", []):
-        yield _job(entry, title=it.get("title", ""), location=first(it, "location", "city"),
-                   url=it.get("careers_url", ""), description=f"{it.get('description', '')}\n{it.get('requirements', '')}",
-                   posted=to_iso(it.get("published_at") or it.get("created_at")),
-                   remote_hint="remote" if it.get("remote") else "")
-
-
-def fetch_recruitee(entry, http, ctx):
-    return list(parse_recruitee(http.json(f"https://{entry['slug']}.recruitee.com/api/offers"), entry))
-
-
-# -------------------------------------------------------------------- Workable
-def parse_workable(data, entry):
-    for it in data.get("jobs", []):
-        yield _job(entry, title=it.get("title", ""), location=", ".join(x for x in (it.get("city"), it.get("country")) if x),
-                   url=first(it, "url", "shortlink"), description=it.get("description", ""),
-                   posted=to_iso(it.get("published_on") or it.get("created_at")),
-                   remote_hint="remote" if it.get("telecommuting") else "")
-
-
-def fetch_workable(entry, http, ctx):
-    d = http.json(f"https://apply.workable.com/api/v1/widget/accounts/{entry['slug']}", params={"details": "true"})
-    return list(parse_workable(d, entry))
-
-
-# ---------------------------------------------------------------------- Breezy
-def parse_breezy(data, entry):
-    for it in data if isinstance(data, list) else []:
-        loc = it.get("location") or {}
-        yield _job(entry, title=it.get("name", ""), location=loc.get("name", "") if isinstance(loc, dict) else str(loc),
-                   url=it.get("url", ""), description=it.get("description", ""), posted=to_iso(it.get("published_date")),
-                   remote_hint="remote" if isinstance(loc, dict) and loc.get("is_remote") else "")
-
-
-def fetch_breezy(entry, http, ctx):
-    return list(parse_breezy(http.json(f"https://{entry['slug']}.breezy.hr/json"), entry))
-
-
 FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "ashby": fetch_ashby, "personio": fetch_personio,
-            "smartrecruiters": fetch_smartrecruiters, "recruitee": fetch_recruitee, "workable": fetch_workable,
-            "breezy": fetch_breezy}
+            "smartrecruiters": fetch_smartrecruiters}
 
 
 def fetch_company(entry, http, ctx):

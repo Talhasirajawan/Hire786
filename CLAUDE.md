@@ -17,10 +17,10 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `jobhunter/ranking.py` | AI ranking: Claude (`ranking.model`, Haiku) rates open new jobs in batches (software QA yes/no/unclear, German none/nice/required, fit, reason) into `ai_*` columns; `rank_pending` loop, `Ranker` thread for the dashboard (`/api/rank`, runs after each dashboard run); `main.py rank`. Design: `docs/superpowers/specs/2026-12-02-ai-ranking-design.md` |
 | `jobhunter/outputs.py` | digest (file / Telegram / email) and Notion push |
 | `jobhunter/sources/__init__.py` | `SOURCES` registry: config key -> source object |
-| `jobhunter/sources/apis.py` | JSON APIs: Bundesagentur, Arbeitnow, Adzuna, Jooble, Remotive, Jobicy, Himalayas |
+| `jobhunter/sources/apis.py` | JSON APIs: Bundesagentur, Arbeitnow, Adzuna, Jooble, Jobicy |
 | `jobhunter/sources/scrapers.py` | HTML search pages: LinkedIn, StepStone, XING (shared loop in `_Scraper.fetch`) |
 | `jobhunter/sources/englishjobs.py` | EnglishJobs.de search pages (a `_Scraper`); its jobs count as English OK unless the text asks for German |
-| `jobhunter/sources/ats.py` | company career feeds (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee, Workable, Breezy), `load_companies`, `check_slugs` |
+| `jobhunter/sources/ats.py` | company career feeds (Greenhouse, Lever, Ashby, Personio, SmartRecruiters), `load_companies`, `check_slugs` |
 | `jobhunter/web.py` | dashboard HTTP server: serves `static/`, JSON API under `/api/...` (`/api/jobs?students=1` = Working student view, otherwise working students are left out), background `Runner` (merges the cloud snapshot first, `Runner._sync_cloud`), AI application start/status/cancel |
 | `jobhunter/cv_import.py` | LaTeX CV -> the three application profile JSONs (dashboard import preview) |
 | `jobhunter/applier/` | Claude applier (Generate application): `run.py` generate / decide / rebuild, `claude.py` the isolated `claude -p` call + output schema, `prompt.md` writing rules (+ vendored humanizer skill), `validate.py` truth check (statuses, number and style flags; `applier.new_lines` lets new bullets / added skills through, listed in `new_lines.txt`), `latex.py` + `templates/` the CV / letter layout, `build.py` Tectonic + 2-page trimming, `bank.py` approved lines, `profile.py` allow-listed facts, `style.py` banned words. Design: `docs/superpowers/specs/2026-12-02-claude-applier-design.md` |

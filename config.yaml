@@ -117,7 +117,7 @@ language:
   extra_required_patterns: []      # e.g. "Deutsch in Wort und Schrift"                -> German required
   extra_likely_patterns: []        # e.g. "Deutsch\\s+(?:und|&)\\s+Englisch"        -> German likely
 
-# Used for sources that list every country (company ATS feeds, Himalayas): keep a job if its location is
+# Used for sources that list every country (company ATS feeds, EnglishJobs): keep a job if its location is
 # empty / plain "Remote", or names Germany, a German place, or a region that includes Germany (EU, DACH ...).
 geo:
   allow_words: [Germany, Deutschland, DACH, EU, Europe, European, EMEA, Worldwide, Anywhere, Global]
@@ -183,16 +183,9 @@ sources:
                                    # so new jobs can sit on any page; 5 pages every 3 h is still a light load
     delay: 2.0
     min_interval_hours: 3
-  remotive:                        # remote jobs open to Germany/EU/worldwide
-    enabled: false                 # never added a job (about 10 fetched per run, 0 relevant); switch on to retry
-    categories: [qa, software-dev]   # one call per category; empty = search each role keyword
-    min_interval_hours: 0
   jobicy:
     enabled: true
     tags: [qa, "test automation"]   # one call per tag; empty = one call per role keyword
-    min_interval_hours: 0
-  himalayas:
-    enabled: false                 # never added a job (2-7 fetched per run, 0 relevant); switch on to retry
     min_interval_hours: 0
   # Company career feeds (lists in companies/*.yaml). Only 17 employers with QA hiring evidence are on
   # (others parked with `enabled: false`): the full list of 178 took ~30 min per run for one real QA job.
@@ -214,18 +207,6 @@ sources:
     min_interval_hours: 24         # when on: once a day is enough
   ats_smartrecruiters:
     enabled: true                  # only the companies without `enabled: false` in companies/smartrecruiters.yaml
-    companies_file: companies
-    min_interval_hours: 24         # when on: once a day is enough
-  ats_recruitee:
-    enabled: false                 # off by default (11-17..11-30): 1.2 min per run; 5 companies gave no jobs
-    companies_file: companies
-    min_interval_hours: 24         # when on: once a day is enough
-  ats_workable:
-    enabled: false                 # off by default (11-17..11-30): 0.9 min per run; 10 companies gave no jobs
-    companies_file: companies
-    min_interval_hours: 24         # when on: once a day is enough
-  ats_breezy:
-    enabled: false
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
   englishjobs:                     # English-language jobs in Germany (re-lists StepStone, jobg8 ... postings)

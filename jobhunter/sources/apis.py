@@ -1,5 +1,5 @@
 """Job sources with a JSON API. One class per source; the class `name` is its key under `sources:` in config.yaml.
-Bundesagentur, Arbeitnow (Germany), Adzuna, Jooble (keys in .env), Remotive, Jobicy, Himalayas (remote boards)."""
+Bundesagentur, Arbeitnow (Germany), Adzuna, Jooble (keys in .env), Jobicy (remote board)."""
 import base64
 import logging
 import os
@@ -10,8 +10,6 @@ from ..core import Job, Source, first, strip_tracking, to_iso, to_iso_datetime
 
 log = logging.getLogger("jobhunter")
 OPEN_TO_GERMANY = re.compile(r"\b(germany|deutschland|dach|europe|european|eu|emea)\b", re.I)
-REMOTE_OK = re.compile(r"\b(germany|deutschland|dach|europe|european|european union|eu|emea|worldwide|anywhere|global)\b",
-                       re.I)
 UPPERCASE_DE_CODE = re.compile(r"(?:,\s*|\b)(?:DE|DEU)\b")
 
 
@@ -268,39 +266,6 @@ class Jooble(Source):
 
 
 # --------------------------------------------------------------------------- remote boards
-class Remotive(Source):
-    """remotive.com remote jobs (global; keeps Germany/EU/worldwide). Small free API: keep calls rare."""
-    name = "remotive"
-    URL = "https://remotive.com/api/remote-jobs"
-
-    def parse(self, data):
-        for it in data.get("jobs", []):
-            loc = it.get("candidate_required_location", "")
-            if REMOTE_OK.search(loc) or UPPERCASE_DE_CODE.search(loc):
-                yield Job(source=self.name, title=it.get("title", ""), company=it.get("company_name", ""),
-                          location=f"Remote ({loc})", url=it.get("url", ""), description=it.get("description", ""),
-                          posted=to_iso(it.get("publication_date")), remote_hint="remote")
-
-    def fetch(self, cfg, http, ctx):
-        """sources.remotive.categories set -> one call per category; empty -> one search per role keyword."""
-        cats = self.opts(cfg).get("categories") or []
-        queries = [{"category": c} for c in cats] or [{"search": kw} for kw in ctx.keywords]
-        seen = set()
-        for params in queries:
-            for page in range(1, self.opts(cfg).get("pages", 20) + 1):
-                page_params = {**params, "limit": 50, "page": page}
-                data = http.json(self.URL, params=page_params)
-                jobs = list(data.get("jobs", []))
-                yield from _unique(self.parse({"jobs": jobs}), seen)
-                if len(jobs) < 50:
-                    break
-            else:
-                _cap(ctx, str(params))
-
-    def raw_sample(self, cfg, http, query):
-        return _sample(http.json(self.URL, params={"category": query or "qa", "limit": 2}), "jobs")
-
-
 class Jobicy(Source):
     """jobicy.com remote jobs filtered to geo=germany."""
     name = "jobicy"
@@ -331,34 +296,3 @@ class Jobicy(Source):
 
     def raw_sample(self, cfg, http, query):
         return _sample(http.json(self.URL, params={"count": 2, "geo": "germany", "tag": query or "qa"}), "jobs")
-
-
-class Himalayas(Source):
-    """himalayas.app remote jobs (global, latest 100). Locations are checked by the pipeline's geo filter."""
-    name = "himalayas"
-    URL = "https://himalayas.app/jobs/api"
-    geo_filter = True
-
-    def parse(self, data):
-        for it in data.get("jobs", []):
-            locs = " ".join(it.get("locationRestrictions") or [])
-            if locs and not (REMOTE_OK.search(locs) or UPPERCASE_DE_CODE.search(locs)):
-                continue
-            yield Job(source=self.name, title=it.get("title", ""), company=it.get("companyName", ""),
-                      location=f"Remote ({locs or 'worldwide'})", url=it.get("applicationLink") or it.get("guid", ""),
-                      description=it.get("description") or it.get("excerpt", ""),
-                      posted=to_iso(it.get("pubDate")), remote_hint="remote")
-
-    def fetch(self, cfg, http, ctx):
-        ceiling = self.opts(cfg).get("pages", 20)
-        for page in range(ceiling):
-            data = http.json(self.URL, params={"limit": 100, "offset": page * 100})
-            jobs = list(data.get("jobs", []))
-            yield from self.parse({"jobs": jobs})
-            if len(jobs) < 100:
-                break
-        else:
-            _cap(ctx, "Himalayas job board")
-
-    def raw_sample(self, cfg, http, query):
-        return _sample(http.json(self.URL, params={"limit": 2}), "jobs")

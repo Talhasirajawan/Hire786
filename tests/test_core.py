@@ -561,13 +561,6 @@ class Parsers(unittest.TestCase):
                   "Werkstudent QA", "Praktikum QA", "QA Intern"]:
             self.assertFalse(rx.search(t), t)
 
-    def test_remotive_location_filter(self):
-        data = {"jobs": [{"title": "QA", "url": "u1", "candidate_required_location": "USA Only"},
-                         {"title": "QA", "url": "u2", "candidate_required_location": "Europe"},
-                         {"title": "QA", "url": "u3", "candidate_required_location": "Germany"}]}
-        urls = [j.url for j in SOURCES["remotive"].parse(data)]
-        self.assertEqual(urls, ["u2", "u3"])
-
     def test_remote_boards_use_configured_categories_and_tags(self):
         class FakeHttp:
             def __init__(self):
@@ -578,8 +571,7 @@ class Parsers(unittest.TestCase):
                 return {"jobs": []}
 
         ctx = type("C", (), {"keywords": ["QA Engineer", "SDET"]})
-        for src, key, param, vals in [(SOURCES["remotive"], "categories", "category", ["qa", "software-dev"]),
-                                      (SOURCES["jobicy"], "tags", "tag", ["qa"])]:
+        for src, key, param, vals in [(SOURCES["jobicy"], "tags", "tag", ["qa"])]:
             http = FakeHttp()
             list(src.fetch({"sources": {src.name: {key: vals}}}, http, ctx))
             self.assertEqual([c[param] for c in http.calls], vals)
@@ -796,33 +788,14 @@ class RunWindow(unittest.TestCase):
                     jobs = [{"jobTitle": f"QA {n}", "url": f"https://j/{n}",
                              "pubDate": "2026-11-18"} for _ in range(50 if n == 1 else 5)]
                     return {"jobs": jobs}
-                if "himalayas" in url:
-                    n = len([c for c in self.calls if "himalayas" in c[0]])
-                    jobs = [{"title": f"QA {n}", "guid": f"https://h/{n}",
-                             "pubDate": "2026-11-18", "locationRestrictions": ["Worldwide"]}]
-                    return {"jobs": jobs * (100 if n == 1 else 5)}
-                n = len([c for c in self.calls if "remotive" in c[0]])
-                jobs = [{"title": f"QA {n}", "url": f"https://r/{n}",
-                         "candidate_required_location": "Worldwide",
-                         "publication_date": "2026-11-18"}]
-                return {"jobs": jobs * (50 if n == 1 else 5)}
+                return {"jobs": []}
 
         http = RemoteHttp()
-        cfg = {"sources": {
-            "remotive": {"pages": 20, "categories": ["qa"]},
-            "jobicy": {"pages": 20, "tags": ["qa"]},
-            "himalayas": {"pages": 20},
-        }}
-        list(SOURCES["remotive"].fetch(cfg, http, ctx))
+        cfg = {"sources": {"jobicy": {"pages": 20, "tags": ["qa"]}}}
         list(SOURCES["jobicy"].fetch(cfg, http, ctx))
-        list(SOURCES["himalayas"].fetch(cfg, http, ctx))
-        calls = {name: [p for u, p in http.calls if name in u] for name in ("remotive", "jobicy", "himalayas")}
-        self.assertEqual(len(calls["remotive"]), 2)
-        self.assertEqual(len(calls["jobicy"]), 2)
-        self.assertEqual(len(calls["himalayas"]), 2)
-        self.assertIn("page", calls["remotive"][0])
-        self.assertIn("page", calls["jobicy"][0])
-        self.assertIn("offset", calls["himalayas"][0])
+        calls = [p for u, p in http.calls if "jobicy" in u]
+        self.assertEqual(len(calls), 2)
+        self.assertIn("page", calls[0])
 
     def test_jobicy_stops_when_the_api_repeats_itself(self):
         """Jobicy ignores `page`: a full page must not be fetched again up to the page ceiling."""
@@ -969,3 +942,11 @@ class ScraperWindow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeadSourcesGone(unittest.TestCase):
+    def test_dead_sources_are_gone(self):
+        from jobhunter.sources import SOURCES
+        for name in ("remotive", "himalayas", "ats_recruitee", "ats_workable", "ats_breezy"):
+            self.assertNotIn(name, SOURCES)
+            self.assertNotIn(name, CFG["sources"])

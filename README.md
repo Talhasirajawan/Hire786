@@ -25,7 +25,7 @@ was created using a Python installation that has since moved or been removed. Re
 1. `python -m unittest discover -s tests -t .`  -> logic tests (they pass offline).
 2. `python main.py inspect bundesagentur --query "QA Automation"` -> prints the **raw** API response.
    The code was written without live access to the APIs, so compare the real field names with
-   `jobhunter/sources/apis.py` (`Bundesagentur.parse_item`). Do the same for `arbeitnow`, `adzuna`, `jobicy`, `remotive`.
+   `jobhunter/sources/apis.py` (`Bundesagentur.parse_item`). Do the same for `arbeitnow`, `adzuna`, `jobicy`.
 3. `python main.py run --dry-run --only bundesagentur` -> fetches and scores, saves nothing.
 4. Tune `config.yaml` until `top` looks right, then `python main.py run`.
 5. Add employers to `companies/`, split by ATS type, then `python main.py check-slugs`.
@@ -103,8 +103,10 @@ integration, put token and database id in `.env`, set `notion.enabled: true`.
 - Unofficial APIs (Bundesagentur) can change without notice.
 - Language/seniority/remote detection is heuristic: check `top` and adjust `config.yaml`.
 - Same company + same title in several cities counts as one job (`dedupe_by_content: false` to change).
-- Teamtailor, Join.com, softgarden, d.vinci, rexx, Workday, SAP SuccessFactors are not supported.
-- Remotive/Jobicy have small free APIs: keep `min_interval_hours` and check their terms.
+- Teamtailor, Join.com, softgarden, d.vinci, rexx, Workday, SAP SuccessFactors, Recruitee, Workable and Breezy
+  are not supported (Remotive, Himalayas, Recruitee, Workable and Breezy were removed in Dec 2026: they never
+  added a job).
+- Jobicy has a small free API: keep `min_interval_hours` and check their terms.
 
 ## Cloud fetch every 2 hours (GitHub Actions, free on public repos)
 `.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 2 hours and stores the database as

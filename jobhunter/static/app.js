@@ -702,18 +702,13 @@ const SRC = {  // name, one-line note, .env keys it needs
   linkedin: ["LinkedIn", "Public job search (no login)."],
   stepstone: ["StepStone", "stepstone.de search results."],
   xing: ["XING", "xing.com job search."],
-  remotive: ["Remotive", "Remote jobs open to Germany / EU."],
   jobicy: ["Jobicy", "Remote jobs open to Germany."],
-  himalayas: ["Himalayas", "Remote software jobs worldwide."],
   englishjobs: ["EnglishJobs.de", "English-language jobs in Germany."],
   ats_greenhouse: ["Greenhouse", "Company feed: career boards of the Greenhouse companies under Companies."],
   ats_lever: ["Lever", "Company feed: career boards of the Lever companies under Companies."],
   ats_ashby: ["Ashby", "Company feed: career boards of the Ashby companies under Companies."],
   ats_personio: ["Personio", "Company feed: career boards of the Personio companies under Companies."],
-  ats_smartrecruiters: ["SmartRecruiters", "Company feed: career boards of the SmartRecruiters companies under Companies."],
-  ats_recruitee: ["Recruitee", "Company feed: career boards of the Recruitee companies under Companies."],
-  ats_workable: ["Workable", "Company feed: career boards of the Workable companies under Companies."],
-  ats_breezy: ["Breezy", "Company feed: career boards of the Breezy companies under Companies."]
+  ats_smartrecruiters: ["SmartRecruiters", "Company feed: career boards of the SmartRecruiters companies under Companies."]
 };
 
 // Display name of a source key ("adzuna", "ats_greenhouse"), of the platform stored on company-feed jobs
