@@ -10,7 +10,6 @@ import yaml
 from jobhunter import scoring
 from jobhunter.core import Job, content_key, norm_title, norm_url, parse_posted, strip_html, to_iso
 from jobhunter.db import DB
-from jobhunter.outputs import page_payload
 from jobhunter.sources import SOURCES, ats
 
 CFG = yaml.safe_load(open("config.yaml", encoding="utf-8"))
@@ -375,14 +374,13 @@ class Database(unittest.TestCase):
         rescore_all(db, CFG)
         self.assertEqual(db.con.execute("SELECT ai_qa FROM jobs").fetchone()[0], "no")   # only once
 
-    def test_digest_and_notion_leave_out_working_students(self):
+    def test_new_jobs_list_leaves_out_working_students(self):
         db = DB(":memory:")
         for url, title in [("https://a.com/1", "QA Engineer"), ("https://a.com/2", "Werkstudent QA Engineer")]:
             j = self.job(url, title=title, company=title)
             j.score = 90
             db.upsert(j, url, url, "2026-01-01T00:00:00")
         self.assertEqual([r["title"] for r in db.new_since("2026-01-01T00:00:00")], ["QA Engineer"])
-        self.assertEqual([r["title"] for r in db.unpushed(0, 10)], ["QA Engineer"])
 
     def test_alias_and_close(self):
         db = DB(":memory:")
@@ -479,7 +477,7 @@ class Parsers(unittest.TestCase):
         self.assertEqual(jobs[0].posted, "2026-11-21")
         self.assertIn("Automate software tests", strip_html(jobs[0].description))
 
-    def test_greenhouse_lever_ashby(self):
+    def test_greenhouse_lever(self):
         e = {"ats": "greenhouse", "slug": "acme", "name": "Acme"}
         g = list(ats.parse_greenhouse({"jobs": [{"title": "SDET", "absolute_url": "https://x/1",
               "location": {"name": "Berlin"}, "content": "&lt;p&gt;Hi&lt;/p&gt;", "updated_at": "2026-01-02T00:00:00Z"}]}, e))
@@ -487,8 +485,6 @@ class Parsers(unittest.TestCase):
         l = list(ats.parse_lever([{"text": "QA", "hostedUrl": "https://l/1", "workplaceType": "remote",
               "categories": {"location": "Berlin"}, "createdAt": 1700000000000}], e))
         self.assertEqual((l[0].remote_hint, l[0].posted), ("remote", "2023-11-14"))
-        a = list(ats.parse_ashby({"jobs": [{"title": "QA", "jobUrl": "https://a/1", "isRemote": True}]}, e))
-        self.assertEqual(a[0].remote_hint, "remote")
 
     def test_bundesagentur_both_shapes(self):
         v6 = {"ergebnisliste": [{"referenznummer": "10000-1-S", "titel": "Tester", "arbeitgeber": "Acme",
@@ -560,24 +556,6 @@ class Parsers(unittest.TestCase):
         for t in ["QA Engineer (m/w/d)", "Software Test Engineer", "IT Support Engineer", "Junior Tester",
                   "Werkstudent QA", "Praktikum QA", "QA Intern"]:
             self.assertFalse(rx.search(t), t)
-
-    def test_remote_boards_use_configured_categories_and_tags(self):
-        class FakeHttp:
-            def __init__(self):
-                self.calls = []
-
-            def json(self, url, params=None):
-                self.calls.append(params)
-                return {"jobs": []}
-
-        ctx = type("C", (), {"keywords": ["QA Engineer", "SDET"]})
-        for src, key, param, vals in [(SOURCES["jobicy"], "tags", "tag", ["qa"])]:
-            http = FakeHttp()
-            list(src.fetch({"sources": {src.name: {key: vals}}}, http, ctx))
-            self.assertEqual([c[param] for c in http.calls], vals)
-            http = FakeHttp()  # setting empty -> falls back to the role keywords
-            list(src.fetch({"sources": {src.name: {key: []}}}, http, ctx))
-            self.assertEqual([c.get("search", c.get("tag")) for c in http.calls], ["QA Engineer", "SDET"])
 
     def test_linkedin_guest_parse(self):
         sample_html = '''
@@ -690,7 +668,7 @@ class EnglishJobsSource(unittest.TestCase):
         self.assertEqual([j.url for j, _ in src.cards(self.page(e="2"))], [a.url, b.url])
 
     def test_search_url_and_dates(self):
-        from jobhunter.sources.englishjobs import _posted
+        from jobhunter.sources.scrapers import _posted
         src = SOURCES["englishjobs"]
         self.assertEqual(src.search({}, "Test Engineer", 0), ("https://englishjobs.de/jobs/Test_Engineer", {"sort": "date"}))
         self.assertEqual(src.search({}, "QA", 2)[1], {"sort": "date", "page": 3})
@@ -709,19 +687,6 @@ class EnglishJobsSource(unittest.TestCase):
         j = scoring.enrich(Job(source="arbeitnow", title="QA Engineer", company="Acme",
                                description="Join our QA team."), CFG)
         self.assertNotEqual(j.german_required, "no")             # other sources: no hint
-
-
-class Notion(unittest.TestCase):
-    def test_payload(self):
-        db = DB(":memory:")
-        j = Job(source="arbeitnow", title="QA", company="Acme", url="https://a/1", posted="2026-01-01")
-        scoring.enrich(j, CFG)
-        db.upsert(j, "https://a/1", "k", "2026-01-01T00:00:00")
-        row = db.top(1, "new")[0]
-        p = page_payload(row, "DBID")
-        self.assertEqual(p["parent"]["database_id"], "DBID")
-        self.assertEqual(p["properties"]["URL"]["url"], "https://a/1")
-        json.dumps(p)
 
 
 class RunWindow(unittest.TestCase):
@@ -773,50 +738,6 @@ class RunWindow(unittest.TestCase):
         http = self.FakeHttp(lambda n: 1)
         list(SOURCES["adzuna"].fetch({"sources": {"adzuna": {}}}, http, bare))
         self.assertNotIn("max_days_old", http.calls[0])
-
-    def test_remote_board_sources_paginate(self):
-        ctx, hits = self.ctx(3)
-
-        class RemoteHttp:
-            def __init__(self):
-                self.calls = []
-
-            def json(self, url, params=None, headers=None):
-                self.calls.append((url, dict(params or {})))
-                if "jobicy" in url:
-                    n = len([c for c in self.calls if "jobicy" in c[0]])
-                    jobs = [{"jobTitle": f"QA {n}", "url": f"https://j/{n}",
-                             "pubDate": "2026-11-18"} for _ in range(50 if n == 1 else 5)]
-                    return {"jobs": jobs}
-                return {"jobs": []}
-
-        http = RemoteHttp()
-        cfg = {"sources": {"jobicy": {"pages": 20, "tags": ["qa"]}}}
-        list(SOURCES["jobicy"].fetch(cfg, http, ctx))
-        calls = [p for u, p in http.calls if "jobicy" in u]
-        self.assertEqual(len(calls), 2)
-        self.assertIn("page", calls[0])
-
-    def test_jobicy_stops_when_the_api_repeats_itself(self):
-        """Jobicy ignores `page`: a full page must not be fetched again up to the page ceiling."""
-        ctx, _ = self.ctx(3)
-        full = [{"jobTitle": f"QA {i}", "url": f"https://j/{i}", "pubDate": "2026-11-18"} for i in range(50)]
-
-        class SameEveryTime:
-            def __init__(self, extra):
-                self.calls, self.extra = 0, extra
-
-            def json(self, url, params=None, headers=None):
-                self.calls += 1
-                return {"jobs": full, **self.extra}
-
-        cfg = {"sources": {"jobicy": {"pages": 20, "tags": ["qa"]}}}
-        repeats = SameEveryTime({})
-        self.assertEqual(len(list(SOURCES["jobicy"].fetch(cfg, repeats, ctx))), 50)
-        self.assertEqual(repeats.calls, 2)        # page 2 brought nothing new
-        no_more = SameEveryTime({"hasMore": False})
-        list(SOURCES["jobicy"].fetch(cfg, no_more, ctx))
-        self.assertEqual(no_more.calls, 1)
 
 
 class ScraperWindow(unittest.TestCase):

@@ -10,7 +10,6 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
-from jobhunter import agent
 from jobhunter.core import Http
 from jobhunter.db import DB
 from jobhunter.pipeline import SIZES, Run, rescore_all, sync_from
@@ -34,7 +33,6 @@ def cmd_run(a, cfg):
     if a.dry_run:
         print("\nDRY RUN - nothing was saved. Top results:\n")
         return print_rows(db.new_since(run.ts, 0, 20))
-    print("\n", run.finish(notion=not a.no_notion, digest=not a.no_digest))
     run.record(set(a.only.split(",")) if a.only else None)  # run history + "new in last run", also for cloud runs
 
 
@@ -109,7 +107,7 @@ def cmd_snapshot(a, cfg):
 
 
 PROJECT = Path(__file__).resolve().parent
-PROFILE_DIR = PROJECT / "AI Agent Frontend"  # the three application profile JSONs (git-ignored)
+PROFILE_DIR = PROJECT / "profile"  # the three application profile JSONs (git-ignored)
 
 
 def _applier_paths(a, cfg):
@@ -226,23 +224,8 @@ def cmd_rank(a, cfg):
 
 
 def cmd_serve(a, cfg):
-    from jobhunter.applier import run as applier
     from jobhunter.web import serve
-    if applier.settings(cfg)["engine"] != "workyai":  # the Claude applier needs no local agent
-        serve(cfg, a.port, open_browser=not a.no_browser, cfg_path=a.config, agent_restart=None)
-        return
-    proc = agent.start()
-
-    def restart_agent():  # after the dashboard cancels an AI application request
-        nonlocal proc
-        old, proc = proc, None
-        proc = agent.restart(old)
-
-    try:
-        serve(cfg, a.port, open_browser=not a.no_browser, cfg_path=a.config,
-              agent_restart=restart_agent)
-    finally:
-        agent.stop(proc)
+    serve(cfg, a.port, open_browser=not a.no_browser, cfg_path=a.config)
 
 
 def parse_args():
@@ -256,8 +239,6 @@ def parse_args():
     r.add_argument("--force", action="store_true", help="ignore min_interval_hours")
     r.add_argument("--size", choices=["auto", *SIZES], default="auto",
                    help="how far back to look: auto = new since each source's last fetch (default), max 15 days")
-    r.add_argument("--no-notion", action="store_true")
-    r.add_argument("--no-digest", action="store_true")
     i = sub.add_parser("inspect", help="print raw API sample to verify field names")
     i.add_argument("source")
     i.add_argument("--query", default="")
@@ -285,7 +266,7 @@ def parse_args():
     rk.add_argument("--limit", type=int, help="rank at most this many jobs")
     rk.add_argument("--all", action="store_true", help="rank again jobs that already have an AI rank")
     rk.add_argument("--model", help="Claude model (default: ranking.model in config.yaml, haiku)")
-    rk.add_argument("--profile-dir", help="application profile folder (default: AI Agent Frontend)")
+    rk.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
     ap = sub.add_parser("apply", help="tailored CV + cover letter for one job via Claude Code (your own login)")
     ap.add_argument("job_id", type=int)
     ap.add_argument("--model", choices=["sonnet", "opus"], help="default: applier.model in config.yaml")

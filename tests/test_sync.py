@@ -132,8 +132,6 @@ class Redaction(unittest.TestCase):
         self.assertIn("/api/***", redact(err[:120]))
         self.assertEqual(redact("GET /search?app_id=abc123&app_key=SECRETVALUE&what=qa"),
                          "GET /search?app_id=***&app_key=***&what=qa")
-        self.assertEqual(redact("https://api.telegram.org/bot123456:AbC-dEf_gh/sendMessage"),
-                         "https://api.telegram.org/bot***/sendMessage")
         os.environ["JOOBLE_API_KEY"] = "plain-secret-value"
         try:
             self.assertEqual(redact("failed: plain-secret-value"), "failed: ***")

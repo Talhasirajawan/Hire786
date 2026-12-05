@@ -15,7 +15,7 @@ from pathlib import Path
 from . import bank, build, claude, profile, validate
 
 DEFAULTS = {
-    "engine": "claude", "model": "sonnet", "effort": "medium", "timeout_seconds": 300,
+    "model": "sonnet", "effort": "medium", "timeout_seconds": 300,
     "latex_cmd": ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"],
     "output_dir": "Applications", "fill_job_boards": False, "agent": True,
     "new_lines": False,

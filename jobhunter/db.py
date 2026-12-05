@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS runs(
 );
 """
 FILTER_REVIEW_DAYS = 30
-# Working-student jobs have their own dashboard view; the main list, digest and Notion leave them out.
+# Working-student jobs have their own dashboard view; the main list leaves them out.
 MAIN_LIST = "COALESCE(seniority,'')<>'working_student'"
 
 
@@ -47,7 +47,7 @@ def _filter_review_cutoff():
 
 
 # Job columns a fetch produces. When a synced (cloud) copy of a job is newer, these are taken from it;
-# status, notes and notion_page_id are yours and are never overwritten by a sync.
+# status and notes are yours and are never overwritten by a sync (notion_page_id: unused, kept in old databases).
 FETCH_COLUMNS = ("source", "title", "company", "location", "url", "apply_url", "description", "posted", "remote",
                  "german_required", "english_ok", "skills", "seniority", "visa", "score", "language", "german_reason")
 
@@ -222,9 +222,6 @@ class DB:
         cur = self.con.execute("UPDATE jobs SET status=? WHERE id=?", (status, job_id))
         return cur.rowcount
 
-    def set_notion(self, job_id, page_id):
-        self.con.execute("UPDATE jobs SET notion_page_id=? WHERE id=?", (page_id, job_id))
-
     def commit(self):
         self.con.commit()
 
@@ -256,7 +253,7 @@ class DB:
 
     def merge_from(self, path, by_content=True):
         """Merge a database fetched elsewhere (the cloud run) into this one. New jobs are added; a job already here
-        takes the newer fetch data, but its status, notes and Notion link stay as they are. Filter Review rows,
+        takes the newer fetch data, but its status and notes stay as they are. Filter Review rows,
         rejected URLs, run history and fetch times are merged too. Safe to repeat. Returns counts."""
         other = sqlite3.connect(path)
         other.row_factory = sqlite3.Row
@@ -364,12 +361,6 @@ class DB:
         q += " ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC LIMIT ?"
         args.append(n)
         return self.con.execute(q, args).fetchall()
-
-    def unpushed(self, min_score, limit):
-        return self.con.execute(
-            "SELECT * FROM jobs WHERE notion_page_id IS NULL AND closed=0 AND score>=? AND " + MAIN_LIST + " "
-            "ORDER BY COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC LIMIT ?",
-            (min_score, limit)).fetchall()
 
     def all_rows(self):
         return self.con.execute("SELECT * FROM jobs").fetchall()

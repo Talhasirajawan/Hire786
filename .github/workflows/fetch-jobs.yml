@@ -58,7 +58,7 @@ jobs:
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
           JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
           RUN_SIZE: ${{ inputs.size || 'auto' }}   # scheduled runs have no inputs: auto. main.py validates it.
-        run: python main.py run --no-notion --no-digest --size "$RUN_SIZE"
+        run: python main.py run --size "$RUN_SIZE"
 
       - name: Save the database to the data branch
         # keep what was fetched even if the run failed part-way, but never save after a failed restore

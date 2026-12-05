@@ -1,4 +1,4 @@
-"""A fetch run: every enabled source -> filters -> enrich/score -> dedupe -> SQLite -> digest / Notion.
+"""A fetch run: every enabled source -> filters -> enrich/score -> dedupe -> SQLite.
 Also: backfill of missing Bundesagentur descriptions and re-scoring of stored jobs after a config change."""
 import gzip
 import hashlib
@@ -12,7 +12,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import outputs
 from .core import Job, content_key, effective_posted, norm_url, now_iso, parse_posted, redact
 from .scoring import all_keywords, enrich, geo_ok, relevance_keywords, software_qa_title, software_qa_verdict
 from .sources import SOURCES
@@ -266,7 +265,7 @@ class Run:
         log.info("backfill done: %s", out)
         return out
 
-    # ---- outputs ---------------------------------------------------------
+    # ---- after the run ---------------------------------------------------
     def record(self, only=None):
         """Remember this run: run history (dashboard Runs page) and the "new in last run" filter.
         Used by the dashboard and by `main.py run`, so cloud runs show up locally after a sync."""
@@ -277,17 +276,6 @@ class Run:
                         sum(s.get("fetched", 0) for s in self.stats.values()),
                         sum(s.get("new", 0) for s in self.stats.values()), errors[:500], self.size)
         self.db.commit()
-
-    def finish(self, notion=True, digest=True):
-        out = {}
-        if notion and self.cfg.get("notion", {}).get("enabled"):
-            out["notion"] = outputs.push_notion(self.db, self.cfg, self.http)
-        if digest and self.cfg.get("digest", {}).get("enabled", True):
-            d = self.cfg.get("digest", {})
-            rows = self.db.new_since(self.ts, d.get("min_score", 40), d.get("max_items", 25))
-            outputs.deliver(outputs.build_digest(rows, self.ts), self.cfg, self.http, self.ts[:10])
-            out["digest_items"] = len(rows)
-        return out
 
 
 # --------------------------------------------------------------------------- cloud sync

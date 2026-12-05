@@ -6,7 +6,6 @@ data/*.db-shm
 data/*.backup
 data/*.log
 data/*.log.*
-data/digest_*.md
 __pycache__/
 .venv/
 *.pyc
@@ -15,13 +14,8 @@ __pycache__/
 config.yaml.bak
 config.yaml.tmp
 
-# WorkyAI agent: compiled binary, its runtime and the generated CVs / cover letters
-AI Agent Backend/
-
-# Application profiles hold personal data (name, contact details, work history); test.py stays tracked
-AI Agent Frontend/*.json
-AI Agent Frontend/*.json.tmp
-AI Agent Frontend/defaults/
+# Application profiles hold personal data (name, contact details, work history)
+profile/
 
 # Claude applier: signature, approved-lines bank, master CV, generated applications (personal data)
 data/applier/

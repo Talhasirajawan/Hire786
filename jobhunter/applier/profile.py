@@ -1,4 +1,4 @@
-"""The applicant's facts, read from the three profile JSONs the dashboard edits (AI Agent Frontend/*.json).
+"""The applicant's facts, read from the three profile JSONs the dashboard edits (profile/*.json).
 `facts()` is an allow-list: only fields a CV or cover letter needs. Sensitive fields never leave this module."""
 import json
 import re

@@ -1,5 +1,5 @@
 """Job sources with a JSON API. One class per source; the class `name` is its key under `sources:` in config.yaml.
-Bundesagentur, Arbeitnow (Germany), Adzuna, Jooble (keys in .env), Jobicy (remote board)."""
+Bundesagentur, Arbeitnow (Germany), Adzuna, Jooble (keys in .env)."""
 import base64
 import logging
 import os
@@ -32,13 +32,6 @@ def _cap(ctx, search):
     """Tell the pipeline a search stopped at the page ceiling while pages were still full."""
     if getattr(ctx, "cap_hit", None):
         ctx.cap_hit(search)
-
-
-def _unique(jobs, seen):
-    for job in jobs:
-        if job.url not in seen:
-            seen.add(job.url)
-            yield job
 
 
 # --------------------------------------------------------------------------- Bundesagentur
@@ -263,36 +256,3 @@ class Jooble(Source):
         if not os.getenv("JOOBLE_API_KEY"):
             return {"error": "set JOOBLE_API_KEY in .env"}
         return _sample(self._post(http, {"keywords": query or "QA", "location": "Deutschland"}), "jobs")
-
-
-# --------------------------------------------------------------------------- remote boards
-class Jobicy(Source):
-    """jobicy.com remote jobs filtered to geo=germany."""
-    name = "jobicy"
-    URL = "https://jobicy.com/api/v2/remote-jobs"
-
-    def parse(self, data):
-        for it in data.get("jobs", []):
-            yield Job(source=self.name, title=it.get("jobTitle", ""), company=it.get("companyName", ""),
-                      location=f"Remote ({it.get('jobGeo', '')})", url=it.get("url", ""),
-                      description=it.get("jobDescription") or it.get("jobExcerpt", ""),
-                      posted=to_iso(it.get("pubDate")), remote_hint="remote")
-
-    def fetch(self, cfg, http, ctx):
-        """sources.jobicy.tags set -> one call per tag; empty -> one call per role keyword."""
-        seen = set()
-        for tag in self.opts(cfg).get("tags") or ctx.keywords:
-            for page in range(1, self.opts(cfg).get("pages", 20) + 1):
-                data = http.json(self.URL, params={"count": 50, "page": page, "geo": "germany", "tag": tag})
-                jobs = list(data.get("jobs", []))
-                fresh = list(_unique(self.parse({"jobs": jobs}), seen))
-                yield from fresh
-                # the API ignores `page` (it returns the same list again): stop when it says there is no more
-                # or a page brings nothing new, instead of repeating one request up to the page ceiling
-                if len(jobs) < 50 or not data.get("hasMore", True) or not fresh:
-                    break
-            else:
-                _cap(ctx, f"'{tag}'")
-
-    def raw_sample(self, cfg, http, query):
-        return _sample(http.json(self.URL, params={"count": 2, "geo": "germany", "tag": query or "qa"}), "jobs")

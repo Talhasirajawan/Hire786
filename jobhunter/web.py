@@ -28,7 +28,6 @@ from .core import Http, Job, redact
 from .db import DB, MAIN_LIST
 from .pipeline import SIZES
 from .sources import SOURCES, ats
-from .agent import stop_process_tree
 from .applier import build as applier_build
 from .applier import flow as applier_flow
 from .applier import forms as applier_forms
@@ -40,10 +39,10 @@ STATUSES = ["new", "interested", "applied", "interview", "rejected", "offer"]
 STATIC = Path(__file__).with_name("static")
 STATIC_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
 EDITABLE = ["roles", "relevance", "skills", "filters", "scoring", "language", "geo",
-            "sources", "digest", "notion", "dashboard", "dedupe_by_content"]
-ENV_KEYS = ["ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY", "NOTION_TOKEN", "NOTION_DATABASE_ID",
-            "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "EMAIL_TO"]
-AGENT_PROFILE_FILES = {
+            "sources", "dashboard", "dedupe_by_content"]
+ENV_KEYS = ["ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY"]
+GOOD_SCORE = 40  # Language lab: a job at or above this score counts as a good match
+PROFILE_FILES = {
     "personal_information": "personal_information.json",
     "profile_data": "profile_data.json",
     "experience_data": "experience_data.json",
@@ -261,8 +260,6 @@ class Runner:
             result = {"stats": stats}
             if (opts.get("backfill") or opts.get("backfill_only")) and not run.cancelled:
                 result["backfill"] = run.backfill_details(int(opts.get("backfill_limit") or 150))
-            if not dry and not run.cancelled:
-                result["outputs"] = run.finish(notion=bool(opts.get("notion", True)), digest=bool(opts.get("digest", True)))
             if opts.get("rescore") and not dry:
                 result["rescored"] = rescore_all(db, cfg)
             new = sum(s.get("new", 0) for s in stats.values())
@@ -463,7 +460,7 @@ def preview_rescore(db, cfg, override):
         j = scoring.enrich(Job.from_row(r), cfg, sizes)
         out.append((j.score, r["score"] or 0, r["id"], r["title"], r["company"], j.english_ok))
     out.sort(reverse=True)
-    thr = float((cfg.get("digest") or {}).get("min_score", 40))
+    thr = GOOD_SCORE
     return {"n": len(out), "above_now": sum(1 for o in out if o[1] >= thr),
             "above_new": sum(1 for o in out if o[0] >= thr), "threshold": thr,
             "english_ok_new": sum(1 for o in out if o[5] is True),
@@ -558,14 +555,27 @@ class AutoRun(threading.Thread):
 
 # --------------------------------------------------------------------------- HTTP
 def _progress(process):
-    """STAGE / READY / APPLIED lines of a Claude applier run (empty for other runs)."""
+    """STAGE / READY / APPLIED lines of an application run (empty without a log)."""
     path = getattr(process, "log_path", None)
-    if getattr(process, "engine", "") != "claude" or not path:
+    if not path:
         return {}
     try:
         return applier_flow.last_stage(Path(path).read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return {}
+
+
+def stop_process_tree(root_pid):
+    """End a process and all its children on Windows (taskkill /T), within 10 seconds."""
+    try:
+        result = subprocess.run(["taskkill.exe", "/PID", str(root_pid), "/T", "/F"],
+                                capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Timed out stopping process tree for PID {root_pid}.") from exc
+    except OSError as exc:
+        raise RuntimeError(f"Could not stop process tree: {exc}") from exc
+    if result.returncode:
+        raise RuntimeError(f"Could not stop process tree: {result.stderr.strip()}")
 
 
 def _stop_tree(process):
@@ -582,12 +592,12 @@ def _stop_tree(process):
 
 
 def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
-                agent_restart=None, application_profile_dir=None, browser_actions=None, rank_claude_run=None):
+                application_profile_dir=None, browser_actions=None, rank_claude_run=None):
     store = ConfigStore(cfg, cfg_path)
     runner = Runner(store, http_factory)
     sched = AutoRun(store, runner)
     profile_dir = Path(application_profile_dir) if application_profile_dir else (
-        Path(__file__).resolve().parent.parent / "AI Agent Frontend"
+        Path(__file__).resolve().parent.parent / "profile"
     )
     profile_lock = threading.Lock()
     ranker = ranking.Ranker(store.load, profile_dir, claude_run=rank_claude_run)
@@ -600,7 +610,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
     defaults_dir = profile_dir / "defaults"
     with profile_lock:
         defaults_dir.mkdir(parents=True, exist_ok=True)
-        for filename in AGENT_PROFILE_FILES.values():
+        for filename in PROFILE_FILES.values():
             source = profile_dir / filename
             default = defaults_dir / filename
             if not default.exists() and source.exists():
@@ -642,8 +652,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             return DB((c or store.load())["db_path"])
 
         # ---------------------------------------------------------------- Claude applier
-        def _start_claude_application(self, c, job_id, description, body):
-            """Run `main.py apply` in the background (same status/cancel/log handling as the WorkyAI path)."""
+        def _start_application(self, c, job_id, description, body):
+            """Run `main.py apply` in the background; its output goes to data/ai_application_<id>.log."""
             if not self._db(c).con.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
                 return self._json({"error": "job not found"}, 404)
             project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
@@ -668,16 +678,16 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             with ai_requests_lock:
                 for jid, p in list(ai_requests.items()):  # runs that only wait for a Submit make room
-                    if getattr(p, "engine", "") == "claude" and p.poll() is None and _progress(p).get("ready"):
+                    if p.poll() is None and _progress(p).get("ready"):
                         _stop_tree(p)
                         ai_requests.pop(jid, None)
-                if any(getattr(p, "engine", "") == "claude" and p.poll() is None for p in ai_requests.values()):
+                if any(p.poll() is None for p in ai_requests.values()):
                     return self._json({"error": "Another application is being generated"}, 409)
                 with open(log_path, "w", encoding="utf-8") as out:
                     process = subprocess.Popen(args, cwd=str(project_root), stdout=out, **kwargs)
-                process.log_path, process.engine = log_path, "claude"
+                process.log_path = log_path
                 ai_requests[job_id] = process
-            return self._json({"started": True, "job_id": job_id, "engine": "claude"})
+            return self._json({"started": True, "job_id": job_id})
 
         def _application_data_dir(self, c):
             return Path(c["db_path"]).resolve().parent
@@ -780,7 +790,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 if u.path == "/api/application-profiles":
                     with profile_lock:
                         profiles = {}
-                        for name, filename in AGENT_PROFILE_FILES.items():
+                        for name, filename in PROFILE_FILES.items():
                             with (profile_dir / filename).open(encoding="utf-8") as f:
                                 profile = json.load(f)
                             if not isinstance(profile, dict):
@@ -804,10 +814,6 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 if u.path == "/api/export.csv":
                     return self._send(200, export_csv(self._db(c), qs), "text/csv",
                                       {"Content-Disposition": 'attachment; filename="jobs.csv"'})
-                if u.path == "/api/digest":
-                    files = sorted(Path("data").glob("digest_*.md"))
-                    return self._json({"name": files[-1].name, "text": files[-1].read_text(encoding="utf-8")}
-                                      if files else {"name": None, "text": ""})
                 return self._send(404, "{}")
             except Exception as e:
                 log.exception("GET %s failed", u.path)
@@ -861,59 +867,9 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     description = str(body.get("description") or "").strip()
                     if job_id <= 0:
                         return self._json({"error": "job id must be positive"}, 400)
-                    if applier.settings(c)["engine"] == "claude" and len(description) <= 12000:
-                        return self._start_claude_application(c, job_id, description, body)
-                    if not description:
-                        return self._json({"error": "description is required"}, 400)
                     if len(description) > 12000:
                         return self._json({"error": "description is too long"}, 400)
-                    if applier.settings(c)["engine"] == "claude":
-                        return self._start_claude_application(c, job_id, description, body)
-                    db = self._db(c)
-                    row = db.con.execute(
-                        "SELECT apply_url, url FROM jobs WHERE id=?",
-                        (job_id,),
-                    ).fetchone()
-                    if not row:
-                        return self._json({"error": "job not found"}, 404)
-                    url = str(row["apply_url"] or row["url"] or "").strip()
-                    if url not in ("", "#") and not url.lower().startswith(("http://", "https://")):
-                        return self._json({"error": "job URL is invalid"}, 400)
-                    if not url:
-                        return self._json({"error": "job URL is missing"}, 400)
-
-                    project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
-                    script = project_root / "AI Agent Frontend" / "test.py"
-                    output_dir = project_root / "AI Agent Backend" / "Dependencies"
-                    if not script.is_file():
-                        return self._json({"error": f"AI Agent frontend not found: {script}"}, 500)
-
-                    # its output goes to a log so a failure can show the reason, not only an exit code
-                    log_path = project_root / "data" / f"ai_application_{job_id}.log"
-                    log_path.parent.mkdir(parents=True, exist_ok=True)
-                    popen_args = [
-                        sys.executable,
-                        "-u",  # unbuffered: the log keeps what was printed even when the request is stopped
-                        str(script),
-                        "--url",
-                        url,
-                        "--job-description",
-                        description,
-                        "--output-dir",
-                        str(output_dir),
-                    ]
-                    kwargs = {"stderr": subprocess.STDOUT}
-                    if os.name == "nt":
-                        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                    with ai_requests_lock:
-                        existing = ai_requests.get(job_id)
-                        if existing is not None and existing.poll() is None:
-                            return self._json({"error": "AI application is already running for this job"}, 409)
-                        with open(log_path, "w", encoding="utf-8") as out:  # the child keeps its own handle
-                            process = subprocess.Popen(popen_args, cwd=str(project_root), stdout=out, **kwargs)
-                        process.log_path = log_path
-                        ai_requests[job_id] = process
-                    return self._json({"started": True, "job_id": job_id, "url": url})
+                    return self._start_application(c, job_id, description, body)
                 if path == "/api/browser/open":
                     job = self._job_row(c, int(body.get("id", 0)))
                     if not job:
@@ -941,7 +897,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     db = self._db(c)
                     db.con.execute("UPDATE jobs SET description=? WHERE id=?", (text, job_id))
                     db.commit()
-                    return self._start_claude_application(c, job_id, text, body)
+                    return self._start_application(c, job_id, text, body)
                 if path == "/api/application/fill":
                     job = self._job_row(c, int(body.get("id", 0)))
                     if not job:
@@ -976,31 +932,9 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     with ai_requests_lock:
                         process = ai_requests.pop(job_id, None)
                     if process is None or process.poll() is not None:
-                        out = {"cancelled": False, "running": False, "agent_ready": bool(agent_restart)}
-                        if (getattr(process, "engine", "") if process else applier.settings(c)["engine"]) == "claude":
-                            out["engine"] = "claude"  # no WorkyAI agent involved: not an agent problem
-                        return self._json(out)
-                    if getattr(process, "engine", "") == "claude":  # main.py apply and its claude child
-                        _stop_tree(process)
-                        return self._json({"cancelled": True, "running": False, "agent_ready": False,
-                                           "engine": "claude"})
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=5)
-                    if agent_restart:
-                        try:
-                            agent_restart()
-                        except Exception as e:
-                            log.exception("Could not restart WorkyAI after cancelling job %s", job_id)
-                            return self._json({"error": f"Request stopped, but agent restart failed: {e}"}, 500)
-                    return self._json({
-                        "cancelled": True,
-                        "running": False,
-                        "agent_ready": bool(agent_restart),
-                    })
+                        return self._json({"cancelled": False, "running": False})
+                    _stop_tree(process)  # main.py apply and its children (Claude, the watcher)
+                    return self._json({"cancelled": True, "running": False})
                 if path == "/api/config":
                     upd = body.get("config") or {}
                     test = copy.deepcopy(c)
@@ -1063,8 +997,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                             (p / f"{kind}.yaml").write_text(
                                 yaml.safe_dump({"companies": entries}, sort_keys=False, allow_unicode=True),
                                 encoding="utf-8")
-                        for stale in p.glob("*.yaml"):
-                            if stale.stem not in groups:
+                        for stale in p.glob("*.yaml"):  # only ATS lists: top.yaml lives here too
+                            if stale.stem in ats.FETCHERS and stale.stem not in groups:
                                 stale.write_text("companies: []\n", encoding="utf-8")
                     else:
                         p.write_text(text, encoding="utf-8")
@@ -1080,7 +1014,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 if path == "/api/application-profiles":
                     name = body.get("name")
                     text = body.get("text")
-                    if name not in AGENT_PROFILE_FILES or not isinstance(text, str):
+                    if name not in PROFILE_FILES or not isinstance(text, str):
                         return self._json({"error": "choose a known profile and provide JSON text"}, 400)
                     try:
                         profile = json.loads(text)
@@ -1091,7 +1025,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     saved_text = json.dumps(profile, indent=2, ensure_ascii=False) + "\n"
                     with profile_lock:
                         profile_dir.mkdir(parents=True, exist_ok=True)
-                        target = profile_dir / AGENT_PROFILE_FILES[name]
+                        target = profile_dir / PROFILE_FILES[name]
                         temporary = target.with_name(target.name + ".tmp")
                         temporary.write_text(saved_text, encoding="utf-8")
                         os.replace(temporary, target)
@@ -1108,7 +1042,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     existing = {}
                     with profile_lock:
                         profile_dir.mkdir(parents=True, exist_ok=True)
-                        for name, filename in AGENT_PROFILE_FILES.items():
+                        for name, filename in PROFILE_FILES.items():
                             target = profile_dir / filename
                             if target.exists():
                                 loaded = json.loads(target.read_text(encoding="utf-8"))
@@ -1128,7 +1062,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     restored = []
                     with profile_lock:
                         defaults_dir.mkdir(parents=True, exist_ok=True)
-                        for name, filename in AGENT_PROFILE_FILES.items():
+                        for name, filename in PROFILE_FILES.items():
                             default = defaults_dir / filename
                             target = profile_dir / filename
                             if not default.exists():
@@ -1159,11 +1093,11 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
     return srv
 
 
-def serve(cfg, port=8001, open_browser=True, cfg_path="config.yaml", agent_restart=None):
+def serve(cfg, port=8001, open_browser=True, cfg_path="config.yaml"):
     from .pipeline import rescore_all
     n = rescore_all(DB(cfg["db_path"]), cfg)
     print(f"startup rescored {n} stored jobs")
-    srv = make_server(cfg, port, cfg_path=cfg_path, auto_run=True, agent_restart=agent_restart)
+    srv = make_server(cfg, port, cfg_path=cfg_path, auto_run=True)
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     print(f"Dashboard running at {url}  (Ctrl+C to stop)")
     if open_browser:

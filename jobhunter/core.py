@@ -187,14 +187,12 @@ def html_line(s):
     return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s))).strip()
 
 
-# API keys that may sit inside request URLs: the Jooble key is part of its URL path, Adzuna's are query parameters,
-# Telegram's bot token is in its path. A failed request's error message repeats that URL.
-SECRET_ENV_KEYS = ("ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY", "NOTION_TOKEN", "TELEGRAM_BOT_TOKEN",
-                   "SMTP_PASS")
+# API keys that may sit inside request URLs: the Jooble key is part of its URL path, Adzuna's are query parameters.
+# A failed request's error message repeats that URL.
+SECRET_ENV_KEYS = ("ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY")
 _SECRET_PATTERNS = [
     (re.compile(r"(/api/)[0-9A-Fa-f][0-9A-Fa-f-]{7,}"), r"\1***"),        # Jooble key in the URL path (also cut short)
     (re.compile(r"((?:app_id|app_key)=)[^&\s)'\"]+"), r"\1***"),          # Adzuna keys in the query string
-    (re.compile(r"(/bot)\d+:[\w-]+"), r"\1***"),                           # Telegram bot token
 ]
 
 

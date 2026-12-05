@@ -59,21 +59,6 @@ def fetch_lever(entry, http, ctx):
         skip += limit
 
 
-# ----------------------------------------------------------------------- Ashby
-def parse_ashby(data, entry):
-    for it in data.get("jobs", []):
-        yield _job(entry, title=it.get("title", ""),
-                   location=it.get("location", "") if isinstance(it.get("location"), str) else "",
-                   url=it.get("jobUrl", ""), apply_url=it.get("applyUrl", ""),
-                   description=first(it, "descriptionPlain", "descriptionHtml"),
-                   posted=to_iso(it.get("publishedAt") or it.get("publishedDate")),
-                   remote_hint="remote" if it.get("isRemote") else "")
-
-
-def fetch_ashby(entry, http, ctx):
-    return list(parse_ashby(http.json(f"https://api.ashbyhq.com/posting-api/job-board/{entry['slug']}"), entry))
-
-
 # ------------------------------------------------------------------- Personio
 def parse_personio(xml_text, entry):
     domain = entry.get("domain", "personio.de")
@@ -132,7 +117,7 @@ def fetch_smartrecruiters(entry, http, ctx):
     return out
 
 
-FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "ashby": fetch_ashby, "personio": fetch_personio,
+FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "personio": fetch_personio,
             "smartrecruiters": fetch_smartrecruiters}
 
 

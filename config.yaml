@@ -183,10 +183,6 @@ sources:
                                    # so new jobs can sit on any page; 5 pages every 3 h is still a light load
     delay: 2.0
     min_interval_hours: 3
-  jobicy:
-    enabled: true
-    tags: [qa, "test automation"]   # one call per tag; empty = one call per role keyword
-    min_interval_hours: 0
   # Company career feeds (lists in companies/*.yaml). Only 17 employers with QA hiring evidence are on
   # (others parked with `enabled: false`): the full list of 178 took ~30 min per run for one real QA job.
   ats_greenhouse:
@@ -195,10 +191,6 @@ sources:
     min_interval_hours: 24         # when on: once a day is enough
   ats_lever:
     enabled: true                  # only the companies without `enabled: false` in companies/lever.yaml
-    companies_file: companies
-    min_interval_hours: 24         # when on: once a day is enough
-  ats_ashby:
-    enabled: true                  # only the companies without `enabled: false` in companies/ashby.yaml
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
   ats_personio:
@@ -215,15 +207,6 @@ sources:
     pages: 5                       # safety ceiling (20 jobs per page)
     min_interval_hours: 3
 
-# ------------------------------------------------------------------ outputs
-digest:
-  enabled: true
-  min_score: 40
-  max_items: 25
-  write_file: true
-  telegram: false
-  email: false
-
 dashboard:
   auto_run_hours: 0          # off: the cloud fetches every 2 hours (cron-job.org). >0 = the open dashboard also fetches
                              # every N hours (shares the API keys' daily limits). Every dashboard run, also the Run
@@ -239,7 +222,6 @@ sync:
 # Generate application: tailored CV + cover letter via Claude Code (`claude -p`) on this computer's own Claude
 # login (Pro/Max). Your profile: Settings › Application profile. Output: data/applications/ (git-ignored).
 applier:
-  engine: claude          # claude | workyai (the old exe; `serve` starts it only with workyai)
   model: sonnet           # sonnet | opus (the dashboard can pick per job)
   effort: medium
   timeout_seconds: 300
@@ -262,8 +244,3 @@ ranking:
   batch_size: 25          # jobs per Claude call
   desc_chars: 1500        # how much of each ad Claude reads
   auto_after_run: true    # rank the new jobs when a dashboard run finishes
-
-notion:
-  enabled: false
-  min_score: 40
-  max_per_run: 50

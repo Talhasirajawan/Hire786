@@ -3,65 +3,33 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import main
-from jobhunter import agent
+from jobhunter import web
 from jobhunter.core import Job
 from jobhunter.db import DB
 
 
-class AgentShutdownTest(unittest.TestCase):
-    @patch("jobhunter.agent.subprocess.run")
+class ProcessTreeTest(unittest.TestCase):
+    @patch("jobhunter.web.subprocess.run")
     def test_stop_process_tree_uses_bounded_taskkill(self, run):
         run.return_value = subprocess.CompletedProcess([], 0, "", "")
 
-        agent.stop_process_tree(4321)
+        web.stop_process_tree(4321)
 
         args, kwargs = run.call_args
         self.assertEqual(args[0], ["taskkill.exe", "/PID", "4321", "/T", "/F"])
         self.assertEqual(kwargs["timeout"], 10)
 
-    @patch("jobhunter.agent.stop_process_tree")
-    @patch("jobhunter.agent.sys.platform", "win32")
-    def test_already_exited_agent_needs_no_process_tree_query(self, stop_tree):
-        process = Mock()
-        process.poll.return_value = 0
-
-        agent.stop(process)
-
-        stop_tree.assert_not_called()
-        process.wait.assert_not_called()
-
-    @patch("jobhunter.agent.stop_process_tree", side_effect=RuntimeError("process exited during stop"))
-    @patch("jobhunter.agent.sys.platform", "win32")
-    def test_agent_exit_race_does_not_fail_shutdown(self, stop_tree):
-        process = Mock()
-        process.poll.side_effect = [None, 0]
-
-        agent.stop(process)
-
-        process.wait.assert_called_once_with(timeout=5)
-
 
 class ServeCommandTest(unittest.TestCase):
-    """`main.py serve` starts the WorkyAI agent only when the applier engine is workyai."""
-    args = SimpleNamespace(port=8001, no_browser=True, config="config.yaml")
+    """`main.py serve` only opens the dashboard: no local agent process is started."""
 
     @patch("jobhunter.web.serve")
-    @patch("main.agent")
-    def test_claude_engine_does_not_launch_workyai(self, agent_mod, serve):
-        main.cmd_serve(self.args, {"applier": {"engine": "claude"}})
-        agent_mod.start.assert_not_called()
-        self.assertIsNone(serve.call_args.kwargs["agent_restart"])
-
-    @patch("jobhunter.web.serve")
-    @patch("main.agent")
-    def test_workyai_engine_launches_and_stops_the_agent(self, agent_mod, serve):
-        main.cmd_serve(self.args, {"applier": {"engine": "workyai"}})
-        agent_mod.start.assert_called_once()
-        self.assertIsNotNone(serve.call_args.kwargs["agent_restart"])
-        agent_mod.stop.assert_called_once_with(agent_mod.start.return_value)
+    def test_serve_opens_the_dashboard(self, serve):
+        main.cmd_serve(SimpleNamespace(port=8001, no_browser=True, config="config.yaml"), {"applier": {}})
+        serve.assert_called_once_with({"applier": {}}, 8001, open_browser=False, cfg_path="config.yaml")
 
 
 class ClearCommandTest(unittest.TestCase):

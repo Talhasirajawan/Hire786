@@ -50,3 +50,5 @@ Settings > Companies (or in the matching companies/<ats>.yaml), then run Check s
 | Sennder | personio | sennder |
 | Taktile | personio | taktile |
 | Taxfix | personio | taxfix |
+
+The Ashby feed itself was removed on 2026-12-06: its 11 companies brought 0 jobs. Its list (companies/ashby.yaml) is in the git history.

@@ -644,8 +644,6 @@ const NICE = {
   fetch_details: "Fetch job descriptions", visa_only: "Visa sponsorship only", allowed_hosts: "Allowed hosts",
   location: "Location", delay: "Delay between requests (s)", categories: "Categories", tags: "Tags",
   min_interval_hours: "Rest period (hours)", companies_file: "Company list folder",
-  min_score: "Minimum score", max_items: "Max jobs per digest", write_file: "Write digest file",
-  telegram: "Send to Telegram", email: "Send by email", max_per_run: "Max jobs pushed per run",
   auto_run_hours: "Auto-run every (hours, 0 = off)", rescore_on_save: "Rescore jobs on save",
   keywords: "Search keywords"
 };
@@ -682,17 +680,6 @@ function keyField(host, k){
   const r = row(h, k, null, i);
   r.querySelector(".set-label").appendChild(el("span", "chip " + (set ? "good" : ""), set ? "Set" : "Not set"));
 }
-// On/off setting whose API keys are shown below it only while it is on.
-function keyGroup(host, path, label, keys){
-  const h = el("div", "field");
-  host.appendChild(h);
-  const box = el("div", "key-group");
-  const show = on => { box.style.display = on ? "" : "none"; };
-  row(h, label, null, switchEl(getPath(CFG, path), on => { setPath(CFG, path, on); show(on); changed(); }));
-  keys.forEach(k => keyField(box, k));
-  h.appendChild(box);  // inside the row's container, so the divider comes after the keys
-  show(!!getPath(CFG, path));
-}
 
 const SRC = {  // name, one-line note, .env keys it needs
   bundesagentur: ["Bundesagentur", "Federal Employment Agency job board. No API key needed."],
@@ -702,11 +689,9 @@ const SRC = {  // name, one-line note, .env keys it needs
   linkedin: ["LinkedIn", "Public job search (no login)."],
   stepstone: ["StepStone", "stepstone.de search results."],
   xing: ["XING", "xing.com job search."],
-  jobicy: ["Jobicy", "Remote jobs open to Germany."],
   englishjobs: ["EnglishJobs.de", "English-language jobs in Germany."],
   ats_greenhouse: ["Greenhouse", "Company feed: career boards of the Greenhouse companies under Companies."],
   ats_lever: ["Lever", "Company feed: career boards of the Lever companies under Companies."],
-  ats_ashby: ["Ashby", "Company feed: career boards of the Ashby companies under Companies."],
   ats_personio: ["Personio", "Company feed: career boards of the Personio companies under Companies."],
   ats_smartrecruiters: ["SmartRecruiters", "Company feed: career boards of the SmartRecruiters companies under Companies."]
 };
@@ -844,13 +829,7 @@ function buildSettings(){
   SC.innerHTML = "";
   Object.keys(CFG.sources || {}).forEach(s => SC.appendChild(sourceRow(s)));
 
-  // Alerts & automation
-  const DG = $("digestcfg");
-  generic(DG, "digest", ["telegram", "email"]);
-  keyGroup(DG, "digest.telegram", NICE.telegram, ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]);
-  keyGroup(DG, "digest.email", NICE.email, ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "EMAIL_TO"]);
-  generic($("notioncfg"), "notion");
-  ["NOTION_TOKEN", "NOTION_DATABASE_ID"].forEach(k => keyField($("notioncfg"), k));
+  // Automation
   CFG.dashboard = CFG.dashboard || {auto_run_hours: 0, rescore_on_save: true};
   generic($("dashcfg"), "dashboard");
   $("nextrun").textContent = META.next_auto_run ? "Next auto-run: " + fmtTime(META.next_auto_run * 1000) : "Auto-run is off";
@@ -882,9 +861,6 @@ function buildSettings(){
     fs.appendChild(o);
   });
   fs.value = cur || "any";
-  // run options for outputs that are switched off would do nothing: show them only when on
-  $("o-digest-row").style.display = (CFG.digest || {}).enabled === false ? "none" : "";
-  $("o-notion-row").style.display = (CFG.notion || {}).enabled ? "" : "none";
   (META.warnings || []).forEach(w => toast(w, true));
 }
 
@@ -1255,7 +1231,6 @@ function clearAiAppTimers(st){
 // Label + enabled state of a card's AI button for its application state (none / finished = ready to start).
 function applyAiButtonState(btn, st){
   const [text, disabled] =
-    st && st.agentError ? [st.agentError, true] :
     st && st.phase === "preparing" ? ["Preparing…", true] :
     st && st.phase === "running" && st.ready ? ["Stop waiting for Submit", false] :
     st && st.phase === "running" ? ["Stop generating", false] :
@@ -1366,7 +1341,7 @@ function startAiAppPolling(j){
           }
           renderReadySlot(j.id);
         } else {
-          // the last line the script printed usually says why (agent not reachable, API error ...)
+          // the last line main.py apply printed usually says why (Claude error, build error ...)
           const lines = String(status.output || "").split("\n").filter(Boolean);
           latest.phase = "failed";
           latest.message = `Failed (exit code ${status.exit_code})` +
@@ -1526,21 +1501,11 @@ function createJobCard(j){
         const result = await api("/api/job/generate/cancel", {id: j.id});
         cur.finishedAt = Date.now();
         cur.phase = "stopped";
-        if(result.engine === "claude"){
-          cur.message = result.cancelled ? "Stopped" : "Nothing was running";
-          toast(result.cancelled ? "Generation stopped" : "Nothing was running");
-        } else if(result.agent_ready){
-          cur.message = result.cancelled ? "Stopped · agent ready" : "Nothing was running · agent ready";
-          toast(result.cancelled ? "Generation stopped; agent ready" : "Nothing was running; agent ready");
-        } else {
-          cur.agentError = "Agent not ready";
-          cur.message = result.cancelled ? "Stopped, but the agent is not ready" : "Stopped; agent status unknown";
-          toast(result.cancelled ? "Stopped, but the agent is not ready" : "Nothing was running; agent status unknown", true);
-        }
+        cur.message = result.cancelled ? "Stopped" : "Nothing was running";
+        toast(result.cancelled ? "Generation stopped" : "Nothing was running");
       } catch(e){
         cur.finishedAt = Date.now();
         cur.phase = "failed";
-        cur.agentError = "Agent restart failed";
         cur.message = "Could not stop cleanly: " + e.message;
         toast(e.message, true);
       }
@@ -1555,7 +1520,6 @@ function createJobCard(j){
       message: "Starting…",
       pollTimer: null,
       tickTimer: null,
-      agentError: "",
     };
     aiAppStates.set(j.id, st);
     syncAiAppCardUI(j.id);
@@ -1579,7 +1543,7 @@ function createJobCard(j){
       toast(e.message, true);
     }
   };
-  // Claude applier choices (the WorkyAI engine ignores them)
+  // Claude applier choices
   const modelSel = el("select", "ai-app-model");
   modelSel.title = "Claude model: Sonnet uses less of your plan's limit, Opus writes best";
   for(const [v, t] of [["sonnet", "Sonnet"], ["opus", "Opus"]]){
@@ -1822,7 +1786,7 @@ function renderRunSize(){
 renderRunSize();
 
 // Run option switches (o-<key>), remembered between visits. Rescoring stored jobs lives in Settings > Ranking.
-const RUN_OPTIONS = ["force", "dry_run", "backfill", "digest", "notion"];
+const RUN_OPTIONS = ["force", "dry_run", "backfill"];
 function runOpts(extra){
   const o = {sources: [...$("run-sources").querySelectorAll("input:checked")].map(x => x.value), size: runSize};
   RUN_OPTIONS.forEach(k => o[k] = $("o-" + k).checked);
@@ -2302,10 +2266,6 @@ async function loadStats(){
     bars("b-day", d.per_day.slice(0, 14));
     topSkills = d.top_skills.map(x => x.k);
     renderSkillFilter();
-
-    const dg = await api("/api/digest");
-    $("dg-name").textContent = dg.name || "None yet";
-    $("dg-text").textContent = dg.text || "No digest written yet.";
   } catch(e){
     toast(e.message, true);
   }

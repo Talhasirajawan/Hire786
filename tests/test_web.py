@@ -68,8 +68,6 @@ class DashboardTest(unittest.TestCase):
         shutil.copy("config.yaml", self.cfg_path)
         cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
         cfg["db_path"] = os.path.join(self.dir, "t.db")
-        cfg["digest"]["write_file"] = False
-        cfg["applier"]["engine"] = "workyai"  # the WorkyAI tests below; Claude tests switch it with use_claude()
         for v in cfg["sources"].values():
             v["enabled"] = False
         cfg["sources"]["arbeitnow"]["enabled"] = True
@@ -102,18 +100,14 @@ class DashboardTest(unittest.TestCase):
                 location="Berlin", description="English is our working language. Playwright, TypeScript."),
             Job(source="arbeitnow", title="Bäcker", company="Brot", url="https://x/2"),
         ])}
-        self.agent_restart_calls = 0
         self.actions = FakeActions()
         self.fake_rank = FakeRank()
         self.srv = make_server(cfg, 0, cfg_path=self.cfg_path, env_path=self.env,
-                               agent_restart=self._restart_agent, rank_claude_run=self.fake_rank,
+                               rank_claude_run=self.fake_rank,
                                application_profile_dir=self.application_profile_dir,
                                browser_actions=lambda c, d: self.actions)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-
-    def _restart_agent(self):
-        self.agent_restart_calls += 1
 
     def tearDown(self):
         pipeline.SOURCES = self.old_sources
@@ -292,49 +286,15 @@ class DashboardTest(unittest.TestCase):
             self.post("/api/job/description", {"id": 999999, "description": "text"})
         self.assertEqual(err.exception.code, 404)
 
-    def test_ai_application_failure_reports_the_reason(self):
-        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
-        script_dir = os.path.join(self.dir, "AI Agent Frontend")
-        os.makedirs(script_dir, exist_ok=True)
-        with open(os.path.join(script_dir, "test.py"), "w", encoding="utf-8") as f:
-            f.write("print('Sending job application data')\nprint('API call failed: 500')\nraise SystemExit(1)\n")
-        self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "A job"})["started"])
-        for _ in range(100):
-            status = self.get(f"/api/job/generate/status?id={jid}")
-            if not status["running"]:
-                break
-            time.sleep(0.05)
-        self.assertEqual(status["exit_code"], 1)
-        self.assertTrue(status["output"].endswith("API call failed: 500"))
-
-    def test_ai_application_cancel_restarts_agent(self):
-        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
-        script_dir = os.path.join(self.dir, "AI Agent Frontend")
-        os.makedirs(script_dir, exist_ok=True)
-        with open(os.path.join(script_dir, "test.py"), "w", encoding="utf-8") as f:
-            f.write("import time\ntime.sleep(60)\n")
-
-        self.assertTrue(self.post("/api/job/generate", {
-            "id": jid,
-            "description": "A test job description",
-        })["started"])
-        self.assertTrue(self.get(f"/api/job/generate/status?id={jid}")["running"])
-
-        result = self.post("/api/job/generate/cancel", {"id": jid})
-        self.assertTrue(result["cancelled"])
-        self.assertTrue(result["agent_ready"])
-        self.assertEqual(self.agent_restart_calls, 1)
-        self.assertFalse(self.get(f"/api/job/generate/status?id={jid}")["running"])
-
     # ------------------------------------------------------------------ Claude applier
     def use_claude(self, main_py=None):
-        """Switch the config to the Claude engine with a fake LaTeX compiler, real-looking profiles, and
+        """Give the config a fake LaTeX compiler and the profiles real-looking data, and
         optionally a fake main.py next to the config (the dashboard runs `main.py apply`)."""
         cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
         compiler = os.path.join(self.dir, "fakelatex.py")
         with open(compiler, "w", encoding="utf-8") as f:
             f.write(FAKE_COMPILER)
-        cfg["applier"].update(engine="claude", latex_cmd=[sys.executable, compiler],
+        cfg["applier"].update(latex_cmd=[sys.executable, compiler],
                               output_dir=os.path.join(self.dir, "Applications"))
         with open(self.cfg_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
@@ -377,17 +337,20 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(err.exception.code, 409)
         result = self.post("/api/job/generate/cancel", {"id": jobs[0]["id"]})
         self.assertTrue(result["cancelled"])
-        self.assertEqual(result["engine"], "claude")
-        self.assertEqual(self.agent_restart_calls, 0)
         self.assertFalse(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
 
-    def test_cancel_with_nothing_running_reports_claude_engine(self):
-        """With the Claude engine there is no WorkyAI agent: "nothing running" must not look like an agent error."""
+    def test_cancel_with_nothing_running(self):
         self.use_claude()
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
-        result = self.post("/api/job/generate/cancel", {"id": jid})
-        self.assertFalse(result["cancelled"])
-        self.assertEqual(result["engine"], "claude")
+        self.assertEqual(self.post("/api/job/generate/cancel", {"id": jid}), {"cancelled": False, "running": False})
+
+    def test_failed_application_reports_the_reason(self):
+        self.use_claude("print('Reading the job ad')\nprint('Claude failed: usage limit reached')\nraise SystemExit(1)\n")
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "A job"})["started"])
+        status = self.wait_generate(jid)
+        self.assertEqual(status["exit_code"], 1)
+        self.assertTrue(status["output"].endswith("Claude failed: usage limit reached"))
 
     def make_application(self, jid):
         cfg = self.use_claude()
@@ -639,6 +602,26 @@ class DashboardTest(unittest.TestCase):
     def test_companies_validation(self):
         with self.assertRaises(urllib.error.HTTPError):
             self.post("/api/companies", {"text": "companies:\n  - {name: X}\n"})
+
+    def test_saving_companies_keeps_the_top_list(self):
+        """companies/top.yaml shares the folder with the ATS lists: saving the company list must not empty it."""
+        folder = os.path.join(self.dir, "companies")
+        os.makedirs(folder)
+        top = os.path.join(folder, "top.yaml")
+        with open(top, "w", encoding="utf-8") as f:
+            f.write("top: [SAP]\nnot_top: []\n")
+        with open(os.path.join(folder, "lever.yaml"), "w", encoding="utf-8") as f:
+            f.write("companies:\n  - {name: L, ats: lever, slug: l}\n")
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        for name, opts in cfg["sources"].items():
+            if name.startswith("ats_"):
+                opts["companies_file"] = folder
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+        self.post("/api/companies", {"text": "companies:\n  - {name: G, ats: greenhouse, slug: g}\n"})
+        self.assertEqual(open(top, encoding="utf-8").read(), "top: [SAP]\nnot_top: []\n")
+        self.assertIn("slug: g", open(os.path.join(folder, "greenhouse.yaml"), encoding="utf-8").read())
+        self.assertEqual(open(os.path.join(folder, "lever.yaml"), encoding="utf-8").read(), "companies: []\n")
 
     def test_application_profile_json_load_save_and_validation(self):
         names = {"personal_information", "profile_data", "experience_data"}

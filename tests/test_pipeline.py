@@ -10,7 +10,6 @@ from jobhunter.core import Job
 from jobhunter.db import DB
 
 CFG = yaml.safe_load(open("config.yaml", encoding="utf-8"))
-CFG["digest"]["write_file"] = False
 NOW = datetime(2026, 11, 18, 12, tzinfo=timezone.utc)
 
 
@@ -47,7 +46,7 @@ class PipelineTest(unittest.TestCase):
         for k, v in CFG["sources"].items():
             v["enabled"] = False
         CFG["sources"]["arbeitnow"]["enabled"] = True
-        CFG["sources"]["jobicy"]["enabled"] = True
+        CFG["sources"]["xing"]["enabled"] = True
         self.cfg = CFG
         self.real_sources = pipeline.SOURCES
 
@@ -55,20 +54,20 @@ class PipelineTest(unittest.TestCase):
         pipeline.SOURCES = self.real_sources
 
     def run_with(self, db, **srcs):
-        pipeline.SOURCES = {"arbeitnow": srcs["arbeitnow"], "jobicy": srcs["jobicy"]}
+        pipeline.SOURCES = {"arbeitnow": srcs["arbeitnow"], "xing": srcs["xing"]}
         run = pipeline.Run(self.cfg, db, http=None, force=True)
         run.run()
         return run
 
     def test_flow_and_failure_isolation(self):
         db = DB(":memory:")
-        run = self.run_with(db, arbeitnow=fake_source(JOBS()), jobicy=fake_source(boom=True))
+        run = self.run_with(db, arbeitnow=fake_source(JOBS()), xing=fake_source(boom=True))
         s = run.stats["arbeitnow"]
         self.assertEqual((s["fetched"], s["new"], s["dup"], s["filtered"]), (6, 2, 1, 3))
-        self.assertIn("API down", run.stats["jobicy"]["error"])   # one broken source did not stop the run
+        self.assertIn("API down", run.stats["xing"]["error"])   # one broken source did not stop the run
         self.assertEqual(db.count(), 2)
         # second run: everything already known
-        run2 = self.run_with(db, arbeitnow=fake_source(JOBS()), jobicy=fake_source([]))
+        run2 = self.run_with(db, arbeitnow=fake_source(JOBS()), xing=fake_source([]))
         self.assertEqual(run2.stats["arbeitnow"]["new"], 0)
         self.assertEqual(db.count(), 2)
 
@@ -139,8 +138,8 @@ class PipelineTest(unittest.TestCase):
 
     def test_zero_result_health_warning(self):
         db = DB(":memory:")
-        self.run_with(db, arbeitnow=fake_source(JOBS()), jobicy=fake_source([]))
-        run = self.run_with(db, arbeitnow=fake_source([]), jobicy=fake_source([]))
+        self.run_with(db, arbeitnow=fake_source(JOBS()), xing=fake_source([]))
+        run = self.run_with(db, arbeitnow=fake_source([]), xing=fake_source([]))
         self.assertIn("check API", run.stats["arbeitnow"]["error"])
 
     def test_description_relevance_does_not_depend_on_personal_skills(self):
@@ -248,23 +247,23 @@ class PipelineTest(unittest.TestCase):
 
     def test_failed_source_waits_its_rest_period_before_retrying(self):
         """A source that failed (rate limit, outage) is not retried on every run: its rest period applies too."""
-        CFG["sources"]["jobicy"]["enabled"] = True
-        rest = CFG["sources"]["jobicy"].get("min_interval_hours")
-        CFG["sources"]["jobicy"]["min_interval_hours"] = 12
+        CFG["sources"]["xing"]["enabled"] = True
+        rest = CFG["sources"]["xing"].get("min_interval_hours")
+        CFG["sources"]["xing"]["min_interval_hours"] = 12
         old_sources = pipeline.SOURCES
         try:
             db = DB(":memory:")
-            pipeline.SOURCES = {"jobicy": fake_source(boom=True)}
+            pipeline.SOURCES = {"xing": fake_source(boom=True)}
             first = pipeline.Run(self.cfg, db, http=None)
             first.run()
-            self.assertIn("API down", first.stats["jobicy"]["error"])
+            self.assertIn("API down", first.stats["xing"]["error"])
             second = pipeline.Run(self.cfg, db, http=None)
             second.run()
-            self.assertEqual(second.stats["jobicy"]["error"], "skipped (recent)")
+            self.assertEqual(second.stats["xing"]["error"], "skipped (recent)")
         finally:
             pipeline.SOURCES = old_sources
-            CFG["sources"]["jobicy"]["min_interval_hours"] = rest
-            CFG["sources"]["jobicy"]["enabled"] = False
+            CFG["sources"]["xing"]["min_interval_hours"] = rest
+            CFG["sources"]["xing"]["enabled"] = False
 
     def test_older_jobs_dropped_except_company_feeds(self):
         today = datetime.now(timezone.utc)
@@ -278,7 +277,7 @@ class PipelineTest(unittest.TestCase):
                       url="https://a/old", location="Berlin", posted=old.date().isoformat())
         try:
             db = DB(":memory:")
-            pipeline.SOURCES = {"arbeitnow": fake_source(jobs), "jobicy": fake_source([]),
+            pipeline.SOURCES = {"arbeitnow": fake_source(jobs), "xing": fake_source([]),
                                 "ats_greenhouse": fake_source([ats_job])}
             run = pipeline.Run(self.cfg, db, http=None, force=True, size="7d")
             run.run()
@@ -293,11 +292,11 @@ class PipelineTest(unittest.TestCase):
         db.meta_set("last_fetch:arbeitnow", (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
         CFG["sources"]["arbeitnow"]["min_interval_hours"] = 3
         try:
-            pipeline.SOURCES = {"arbeitnow": fake_source(JOBS()), "jobicy": fake_source([])}
+            pipeline.SOURCES = {"arbeitnow": fake_source(JOBS()), "xing": fake_source([])}
             auto = pipeline.Run(self.cfg, db, http=None, size="auto")
             auto.run()
             self.assertEqual(auto.stats["arbeitnow"]["error"], "skipped (recent)")
-            pipeline.SOURCES = {"arbeitnow": fake_source(JOBS()), "jobicy": fake_source([])}
+            pipeline.SOURCES = {"arbeitnow": fake_source(JOBS()), "xing": fake_source([])}
             sized = pipeline.Run(self.cfg, db, http=None, size="3d")
             sized.run()
             self.assertEqual(sized.stats["arbeitnow"]["fetched"], 6)
@@ -312,7 +311,7 @@ class PipelineTest(unittest.TestCase):
             ctx.cap_hit("'QA'")
             yield from []
         db = DB(":memory:")
-        pipeline.SOURCES = {"arbeitnow": SimpleNamespace(fetch=fetch), "jobicy": fake_source([])}
+        pipeline.SOURCES = {"arbeitnow": SimpleNamespace(fetch=fetch), "xing": fake_source([])}
         run = pipeline.Run(self.cfg, db, http=None, force=True, size="3d")
         run.run()
         start = datetime.fromisoformat(run.ts)

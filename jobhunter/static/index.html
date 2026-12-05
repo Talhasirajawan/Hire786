@@ -244,9 +244,6 @@
           <label class="sw-line">Ignore rest periods<span class="switch"><input type="checkbox" id="o-force"><span class="track"></span></span></label>
           <label class="sw-line">Dry run (save nothing)<span class="switch"><input type="checkbox" id="o-dry_run"><span class="track"></span></span></label>
           <label class="sw-line">Fill missing Bundesagentur descriptions<span class="switch"><input type="checkbox" id="o-backfill" checked><span class="track"></span></span></label>
-          <!-- shown only while the digest / Notion are switched on under Alerts & automation -->
-          <label class="sw-line" id="o-digest-row">Write job digest<span class="switch"><input type="checkbox" id="o-digest" checked><span class="track"></span></span></label>
-          <label class="sw-line" id="o-notion-row">Push to Notion<span class="switch"><input type="checkbox" id="o-notion" checked><span class="track"></span></span></label>
         </div>
 
         <div style="display:flex;gap:10px;margin-top:18px;align-items:center;flex-wrap:wrap;">
@@ -322,13 +319,6 @@
     </div>
   </div>
 
-  <div class="card">
-    <div class="card-header">
-      <h2>Latest digest</h2>
-      <span class="chip" id="dg-name"></span>
-    </div>
-    <div class="desc-viewer" id="dg-text" style="max-height:350px;"></div>
-  </div>
 </section>
 
 <!-- ============================== VIEW: UNIFIED SETTINGS ============================== -->
@@ -340,7 +330,7 @@
       <button class="settings-tab-btn" data-tab="exclusions"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span>Exclusions</span></button>
       <button class="settings-tab-btn" data-tab="sources"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span>Sources</span></button>
       <button class="settings-tab-btn" data-tab="companies"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="9" y1="22" x2="9" y2="18"/><line x1="15" y1="22" x2="15" y2="18"/><line x1="9" y1="7" x2="15" y2="7"/><line x1="9" y1="12" x2="15" y2="12"/></svg><span>Companies</span></button>
-      <button class="settings-tab-btn" data-tab="alerts"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span>Alerts &amp; automation</span></button>
+      <button class="settings-tab-btn" data-tab="alerts"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg><span>Automation</span></button>
       <button class="settings-tab-btn" data-tab="application-profile"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><path d="m8 9 2 2-2 2M12 13h4"/></svg><span>Application profile</span></button>
     </nav>
     <div class="settings-body">
@@ -499,7 +489,6 @@
               <select id="ac-ats">
                 <option value="greenhouse">Greenhouse</option>
                 <option value="lever">Lever</option>
-                <option value="ashby">Ashby</option>
                 <option value="personio">Personio</option>
                 <option value="smartrecruiters">SmartRecruiters</option>
               </select>
@@ -524,21 +513,10 @@
     </div>
   </div>
 
-  <!-- ALERTS & AUTOMATION: digest, Notion, auto-run -->
+  <!-- AUTOMATION: auto-run -->
   <div class="settings-section" id="st-alerts">
     <div class="grid-2">
       <div>
-        <div class="card">
-          <div class="card-header"><h2>Digest</h2></div>
-          <div id="digestcfg"></div>
-        </div>
-      </div>
-      <div>
-        <div class="card">
-          <div class="card-header"><h2>Notion</h2></div>
-          <div id="notioncfg"></div>
-        </div>
-
         <div class="card">
           <div class="card-header"><h2>Auto-run</h2></div>
           <div id="dashcfg"></div>
@@ -554,7 +532,7 @@
         <h2>Application profile</h2>
         <span class="chip" id="application-profile-state">Not loaded</span>
       </div>
-      <p class="card-desc">Edit the JSON files used by the WorkyAI application agent. These files contain personal details; changes are saved directly to the selected file.</p>
+      <p class="card-desc">Edit the JSON files the Claude applier writes your CV, cover letter and form answers from. These files contain personal details; changes are saved directly to the selected file.</p>
       <label for="application-profile-latex" style="display:block;margin:16px 0 8px;font-weight:600;">Import from LaTeX CV</label>
       <input id="application-profile-latex" type="file" accept=".tex,text/x-tex,text/plain" style="width:100%;margin-bottom:8px;">
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">

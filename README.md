@@ -1,8 +1,8 @@
 # job-hunter
 
 Germany-wide job aggregator: pulls from public APIs and company career feeds, dedupes, scores
-(German/English requirement, remote, seniority, skills) and gives you a ranked list. Optional Notion push and
-daily digest (file / Telegram / email). Runs locally first; deploying later = copy the folder + add a scheduler.
+(German/English requirement, remote, seniority, skills) and gives you a ranked list in a local dashboard.
+Runs locally; the cloud run (GitHub Actions) fetches while your computer is off.
 
 LinkedIn, StepStone and XING are read from their public search pages (no API, no login). That can break whenever
 they change their HTML, and it may be against their terms, so keep the polite delays in `config.yaml` and turn
@@ -25,18 +25,13 @@ was created using a Python installation that has since moved or been removed. Re
 1. `python -m unittest discover -s tests -t .`  -> logic tests (they pass offline).
 2. `python main.py inspect bundesagentur --query "QA Automation"` -> prints the **raw** API response.
    The code was written without live access to the APIs, so compare the real field names with
-   `jobhunter/sources/apis.py` (`Bundesagentur.parse_item`). Do the same for `arbeitnow`, `adzuna`, `jobicy`.
+   `jobhunter/sources/apis.py` (`Bundesagentur.parse_item`). Do the same for `arbeitnow`, `adzuna`, `jooble`.
 3. `python main.py run --dry-run --only bundesagentur` -> fetches and scores, saves nothing.
 4. Tune `config.yaml` until `top` looks right, then `python main.py run`.
 5. Add employers to `companies/`, split by ATS type, then `python main.py check-slugs`.
-6. Later: enable Notion / digest delivery.
 
 ## Dashboard
-`python main.py serve` opens http://127.0.0.1:8001 (localhost only). With
-`applier.engine: workyai` (and `AI Agent Backend\script_agent.exe` present) the command also starts the old local
-application agent on port 8000 and stops it when the dashboard exits; with the default `claude` engine it is not
-started. On Windows, the agent and its child processes are stopped together. No custom Windows
-Firewall rule is required to start the agent; existing Windows Firewall settings remain unchanged. Pages:
+`python main.py serve` opens http://127.0.0.1:8001 (localhost only). Pages:
 
 - **Jobs**: status tabs (New, Shortlisted, Applied, Interviewing, Offer, Archived), search
   (`playwright berlin -senior`), filters for language, work mode, seniority, source, minimum score, posted within,
@@ -45,14 +40,14 @@ Firewall rule is required to start the agent; existing Windows Firewall settings
 - **Top companies**: jobs at big employers get a *Top company* badge, a filter and `scoring.top_company` points
   (10). A company counts when it is on `companies/top.yaml` (`top:`; edit freely, then `main.py rescore`) or the
   AI ranking rated it large (about 1,000+ employees); `not_top:` overrules both. Recruiters and job boards never count.
-- **Working student**: Werkstudent jobs, the same list and filters as Jobs. They are left out of Jobs, the digest
-  and Notion, get no student penalty, and the AI ranking judges them like any other job (internships and thesis
+- **Working student**: Werkstudent jobs, the same list and filters as Jobs. They are left out of Jobs, get no
+  student penalty, and the AI ranking judges them like any other job (internships and thesis
   jobs stay in Jobs with the student penalty).
 - **Filter Review**: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
 - **Runs**: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
   results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect
   after the current request returns), and run history.
-- **Analytics**: totals, language / work mode / source / score / skill breakdowns, jobs per day, latest digest.
+- **Analytics**: totals, language / work mode / source / score / skill breakdowns, jobs per day.
 - **Settings**:
   - *Search*: keyword groups (add / remove / switch off), extra title words, skills, allowed locations.
   - *Scoring*: German-requirement rules (ratio, minimum words, your own regex patterns for English OK / German
@@ -63,7 +58,7 @@ Firewall rule is required to start the agent; existing Windows Firewall settings
   - *Companies*: edit the `companies/*.yaml` lists, add a company with a form, check all feeds. A company with
     `enabled: false` is parked (kept in the list, not fetched); `country: DE` marks a German company whose
     office names are small towns the location filter does not know.
-  - *Alerts & automation*: digest (file / Telegram / email), Notion, auto-run interval.
+  - *Automation*: auto-run interval.
   - *Application profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
     the applier; import a LaTeX CV to review before/after changes per file and save each file separately;
     **Restore defaults** brings back the original profiles. An education entry may have `"details": [...]` (for
@@ -77,27 +72,25 @@ a fetch on that interval while it is open.
 ## Commands
 | command | what it does |
 |---|---|
-| `run [--dry-run] [--only a,b] [--force] [--size auto\|6h\|1d\|3d\|7d\|15d]` | fetch, dedupe, score, notify. `--size`: how far back (default auto = new since each source's last fetch, max 15 days). Company feeds are `ats_<platform>` (e.g. `--only ats_personio`); they are off by default, switch them on in config.yaml or Settings first |
+| `run [--dry-run] [--only a,b] [--force] [--size auto\|6h\|1d\|3d\|7d\|15d]` | fetch, dedupe, score, save. `--size`: how far back (default auto = new since each source's last fetch, max 15 days). Company feeds are `ats_<platform>` (e.g. `--only ats_personio`) |
 | `top [--n 30] [--status new] [--min-score 40]` | best jobs in the database |
 | `status 12 applied` | track a job (new, interested, applied, interview, rejected, offer) |
 | `rescore` | re-evaluate stored jobs after editing config.yaml (also hides jobs matching new exclusions) |
 | `backfill [--limit 200]` | fetch missing Bundesagentur descriptions, re-score, close agency postings |
 | `inspect SOURCE` / `check-slugs` | verify API shapes / company slugs |
-| `serve [--port 8001]` | open the local dashboard (filters, Open & apply, status buttons); with `applier.engine: workyai` also starts the WorkyAI agent on port 8000 |
+| `serve [--port 8001]` | open the local dashboard (filters, Open & apply, status buttons) |
 | `export jobs.csv` | CSV export |
 | `rank [--limit N] [--all] [--model haiku]` | AI ranking of open new jobs with your Claude login (see below); `--all` ranks again |
+| `sync` / `snapshot FILE` | merge the cloud run's jobs into `data/jobs.db` / write the gzip copy the cloud run publishes |
+| `clear` | delete every job, filter reject and run from the database (fresh start) |
+| `apply-fill <job id>` | fill the form open in the HIRETRON browser for that job (never submits) |
 
 ## How it works
 fetch (each source isolated, failures logged and skipped) -> relevance + agency filters -> enrich -> dedupe
-(apply URL first, then company+title with m/w/d stripped) -> SQLite -> Notion / digest.
+(apply URL first, then company+title with m/w/d stripped) -> SQLite -> dashboard.
 Which file does what: see `CLAUDE.md`.
 Details are fetched only for jobs not already known. Company feeds mark vanished jobs as closed.
 `run` prints a health line per source and warns when a source suddenly returns 0 results.
-
-## Notion database properties (exact names)
-Title (title), Company (text), Location (text), Remote (select), Source (select), URL (url), Posted (date),
-Score (number), English OK (checkbox), Skills (multi-select), Status (select). Share the database with your
-integration, put token and database id in `.env`, set `notion.enabled: true`.
 
 ## Known limits
 - Unofficial APIs (Bundesagentur) can change without notice.
@@ -106,7 +99,6 @@ integration, put token and database id in `.env`, set `notion.enabled: true`.
 - Teamtailor, Join.com, softgarden, d.vinci, rexx, Workday, SAP SuccessFactors, Recruitee, Workable and Breezy
   are not supported (Remotive, Himalayas, Recruitee, Workable and Breezy were removed in Dec 2026: they never
   added a job).
-- Jobicy has a small free API: keep `min_interval_hours` and check their terms.
 
 ## Cloud fetch every 2 hours (GitHub Actions, free on public repos)
 `.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 2 hours and stores the database as
@@ -210,10 +202,9 @@ Without the dashboard: `python main.py apply <job id> --auto` runs the same flow
 the documents, which `apply-review` / `apply-rebuild` (or `/apply-job <job id>` inside Claude Code,
 `.claude/skills/apply-job`) let you review line by line.
 
-Files stay on your computer, all git-ignored: profiles in `AI Agent Frontend/`, applications in `Applications/`,
+Files stay on your computer, all git-ignored: profiles in `profile/`, applications in `Applications/`,
 approved lines, saved form answers, the HIRETRON browser profile and your signature in `data/applier/`. Claude never receives
-your portal password, date of birth, gender, address, salary or contact details. `applier.engine: workyai` brings
-back the old WorkyAI exe.
+your portal password, date of birth, gender, address, salary or contact details.
 
 Security: while the HIRETRON browser is open, programs on this computer can control it through its local debugging
 port (127.0.0.1, `applier.browser_port`, default 9333). It is a separate profile, so your normal browser is not
@@ -223,8 +214,3 @@ affected; close the window when you are done applying.
 Anyone can run this with their own account: clone the repo, do the setup above with **your own** Claude Code login
 and **your own** CV. Nothing personal is in the repo. One Claude account per person: never share a login, and do
 not run applications for other people on your subscription.
-
-## Deploying later (home server)
-Copy the folder, create the venv, copy `.env`, run `python main.py run --dry-run` once, then schedule
-`python main.py run` (cron / systemd timer with `Persistent=true` / Windows Task Scheduler) once or twice a day.
-Back up `data/jobs.db`. The program only makes outgoing requests, so no ports need opening.
