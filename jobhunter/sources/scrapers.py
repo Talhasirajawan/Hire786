@@ -184,7 +184,10 @@ class LinkedIn(_Scraper):
                 and ctx.relevant_title(job.title)):
             state["details_left"] -= 1
             time.sleep(c.get("delay", 1.5))
-            self.details(job, job_id, http)
+            if self.details(job, job_id, http) == "limited":
+                # LinkedIn says "too many requests": no more descriptions this run (the jobs are still kept)
+                log.warning("linkedin: descriptions rate limited (429), the rest of this run has none")
+                state["details_left"] = 0
         return True
 
     def details(self, job, job_id, http):
@@ -192,6 +195,8 @@ class LinkedIn(_Scraper):
             return False
         try:
             r = http.get(self.DETAIL.format(job_id=job_id), headers=self.headers)
+            if r.status_code == 429:
+                return "limited"
             if r.status_code != 200:
                 return False
             m = re.search(r'<div class="show-more-less-html__markup[^"]*"[^>]*>(.*?)</div>', r.text, re.DOTALL)

@@ -189,6 +189,29 @@ class Scoring(unittest.TestCase):
         self.assertNotIn("companies", top_file)          # load_companies (ATS feeds) never reads it
         self.assertGreater(len(top_file["top"]), 100)
 
+    def test_linkedin_stops_descriptions_after_429(self):
+        from unittest import mock
+        from jobhunter.sources.scrapers import LinkedIn
+
+        class Http429:
+            def __init__(self):
+                self.urls = []
+
+            def get(self, url, **kw):
+                self.urls.append(url)
+                return type("R", (), {"status_code": 429, "text": ""})()
+
+        ctx = type("C", (), {"known": staticmethod(lambda url: False),
+                             "relevant_title": staticmethod(lambda title: True)})
+        http, state, src = Http429(), {"details_left": 60}, LinkedIn()
+        jobs = [Job(source="linkedin", title=f"QA Engineer {i}", url=f"https://li/{i}") for i in range(2)]
+        with mock.patch("time.sleep"):
+            kept = [src.keep(j, str(100 + i), {"delay": 0}, http, ctx, state) for i, j in enumerate(jobs)]
+        self.assertEqual(kept, [True, True])                     # jobs are kept without a description
+        self.assertEqual(len(http.urls), 1)                      # no more description requests after the 429
+        self.assertEqual(state["details_left"], 0)
+        self.assertEqual(CFG["sources"]["linkedin"]["max_details_per_run"], 60)
+
     def test_working_student_seniority(self):
         for t in ["Werkstudent QA Automation (m/w/d)", "Working Student Software Testing",
                   "Studentische Hilfskraft Softwaretest"]:

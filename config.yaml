@@ -165,7 +165,7 @@ sources:
     pages: 5                       # safety ceiling (10 results per page); searches only cover hours, not days
     delay: 1.5                     # delay between requests in seconds
     fetch_details: true            # fetch job description for new relevant postings
-    max_details_per_run: 20        # max descriptions per run (they decide generic titles)
+    max_details_per_run: 60        # max descriptions per run (they decide generic titles); stops at the first 429
     min_interval_hours: 6          # 3 h still hit HTTP 429
   stepstone:
     enabled: true
