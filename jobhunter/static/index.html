@@ -152,6 +152,30 @@
 
 <!-- ============================== VIEW: JOBS ============================== -->
 <section class="view active" id="v-jobs" style="padding:0;">
+      <!-- Manual apply: a job link from anywhere -> CV, cover letter, form filled. The extra fields appear only
+           when the page lacks the ad text or the title / company. -->
+      <div class="manual-apply" id="manual-apply">
+        <div class="ma-row">
+          <span class="ma-label">Manual apply</span>
+          <input type="text" inputmode="url" id="ma-url" autocomplete="off"
+                 placeholder="Paste a job link (https://…): HIRETRON writes the CV and cover letter and fills the form">
+          <select id="ma-model" class="ai-app-model" title="Claude model: Sonnet uses less of your plan's limit, Opus writes best">
+            <option value="sonnet">Sonnet</option><option value="opus">Opus</option>
+          </select>
+          <button class="btn sm primary" id="ma-go">Apply</button>
+        </div>
+        <div class="ma-extra" id="ma-extra" hidden>
+          <p class="ma-reason" id="ma-reason"></p>
+          <div class="ma-fields">
+            <label id="ma-title-row">Job title<input type="text" id="ma-title"></label>
+            <label id="ma-company-row">Company<input type="text" id="ma-company"></label>
+          </div>
+          <label id="ma-description-row">Job ad text<textarea id="ma-description" rows="6"
+                 placeholder="Copy the whole job ad from the page and paste it here"></textarea></label>
+        </div>
+        <div id="ma-card"></div>
+      </div>
+
       <!-- Language chip bar -->
       <div class="yt-chip-bar" id="lang-quick-bar">
         <span class="yt-chip-bar-label">Language</span>

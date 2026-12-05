@@ -36,7 +36,7 @@ def fake(jobs):
 class FakeActions:
     """Stands in for the HIRETRON browser in dashboard tests."""
     def __init__(self):
-        self.opened, self.text, self.page_error, self.calls = [], "", None, []
+        self.opened, self.text, self.ld, self.page_error, self.calls = [], "", [], None, []
 
     def open(self, url):
         self.opened.append(url)
@@ -47,7 +47,8 @@ class FakeActions:
         return {"url": "https://acme.jobs.personio.de/job/1", "title": "QA Engineer - Acme"}
 
     def read(self):
-        return {"url": "https://acme.jobs.personio.de/job/1", "title": "QA Engineer - Acme", "text": self.text}
+        return {"url": "https://acme.jobs.personio.de/job/1", "title": "QA Engineer - Acme", "text": self.text,
+                "ld": self.ld}
 
     def fill(self, job, cfg, profile_dir, data_dir):
         self.calls.append(("fill", job["id"], job["title"]))
@@ -438,6 +439,58 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(self.post("/api/job/use-page", {"id": jid, "model": "opus"})["started"])
         self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
         self.assertEqual(self.get(f"/api/job?id={jid}")["description"], ("Full ad. " * 100).strip())
+
+    # ------------------------------------------------------------------ Manual apply (a pasted job link)
+    def manual_jobs(self):
+        return DB(os.path.join(self.dir, "t.db")).con.execute(
+            "SELECT id, title, company, location, status, url FROM jobs WHERE source='manual'").fetchall()
+
+    def test_manual_apply_asks_only_for_what_the_page_lacks(self):
+        self.use_claude("import sys\nprint(' '.join(sys.argv[1:]))\nprint('application: done')\n")
+        url = "https://careers.beta.example/jobs/42?utm_source=newsletter"
+        self.actions.text = "Please log in to see this job."
+        need = self.post("/api/job/manual", {"url": url})
+        self.assertEqual(need["need"], ["description", "title", "company"])
+        self.assertEqual(need["title"], "QA Engineer - Acme")                 # the page title as a suggestion
+        self.assertIn("does not show the job ad", need["reason"])
+        self.assertEqual(self.manual_jobs(), [])                              # nothing saved yet
+        started = self.post("/api/job/manual", {"url": url, "title": "Software Tester", "company": "Beta GmbH",
+                                                "description": "Full ad. " * 100, "model": "opus"})
+        self.assertTrue(started["started"])
+        self.assertEqual(self.wait_generate(started["job_id"])["exit_code"], 0)
+        self.assertEqual(len(self.actions.opened), 1)                         # all three given: page not read again
+        [row] = self.manual_jobs()
+        self.assertEqual((row["id"], row["title"], row["company"], row["status"], row["url"]),
+                         (started["job_id"], "Software Tester", "Beta GmbH", "interested",
+                          "https://careers.beta.example/jobs/42"))
+        log = open(os.path.join(self.dir, "data", f"ai_application_{row['id']}.log"), encoding="utf-8").read()
+        self.assertIn("--model opus", log)
+
+    def test_manual_apply_reads_job_posting_data_and_reuses_a_known_link(self):
+        self.use_claude("print('application: done')\n")
+        self.actions.text = "Menu"
+        self.actions.ld = [json.dumps({"@type": "JobPosting", "title": "QA Engineer (m/w/d)",
+                                       "hiringOrganization": {"name": "Acme GmbH"},
+                                       "jobLocation": {"address": {"addressLocality": "Berlin"}},
+                                       "description": "<p>" + "We test with Playwright. " * 20 + "</p>"})]
+        url = "https://jobs.example/acme/7"
+        first = self.post("/api/job/manual", {"url": url})
+        self.assertTrue(first["started"])
+        self.wait_generate(first["job_id"])
+        job = self.get(f"/api/job?id={first['job_id']}")
+        self.assertEqual((job["title"], job["company"], job["location"], job["sources"]),
+                         ("QA Engineer (m/w/d)", "Acme GmbH", "Berlin", "manual"))
+        self.assertTrue(job["description"].startswith("We test with Playwright."))
+        again = self.post("/api/job/manual", {"url": url + "/"})
+        self.assertEqual(again["job_id"], first["job_id"])                    # same job, no second row
+        self.wait_generate(first["job_id"])
+        self.assertEqual(len(self.manual_jobs()), 1)
+
+    def test_manual_apply_needs_a_web_link(self):
+        for url in ("", "jobs.example/1", "file:///C:/x.html"):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.post("/api/job/manual", {"url": url})
+            self.assertEqual(err.exception.code, 400)
 
     def test_fill_and_remember_endpoints(self):
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]

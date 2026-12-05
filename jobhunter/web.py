@@ -24,13 +24,14 @@ import yaml
 
 from . import ranking, scoring
 from .cv_import import merge_application_profiles
-from .core import Http, Job, redact
+from .core import Http, Job, content_key, norm_url, now_iso, redact, strip_tracking
 from .db import DB, MAIN_LIST
 from .pipeline import SIZES
 from .sources import SOURCES, ats
 from .applier import build as applier_build
 from .applier import flow as applier_flow
 from .applier import forms as applier_forms
+from .applier import manual as applier_manual
 from .applier import run as applier
 from .applier.browser import BrowserError
 
@@ -689,6 +690,48 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 ai_requests[job_id] = process
             return self._json({"started": True, "job_id": job_id})
 
+        def _manual_apply(self, c, body):
+            """Manual apply: a pasted job link -> the job (source "manual", Shortlisted) -> Generate application.
+            The page is read in the HIRETRON browser; what it does not give comes back as {"need": [...]} for the
+            user to fill in, and nothing is saved until then. A link already in the list reuses that job."""
+            url = strip_tracking(str(body.get("url") or "").strip())
+            if not url.lower().startswith(("http://", "https://")):
+                return self._json({"error": "Paste the job's web link (starting with https://)"}, 400)
+            given = {k: str(body.get(k) or "").strip() for k in ("title", "company", "description")}
+            if len(given["description"]) > 12000:
+                return self._json({"error": "description is too long"}, 400)
+            db, key = self._db(c), norm_url(url)
+            known = db.con.execute("SELECT id FROM jobs WHERE url_key=? UNION ALL "
+                                   "SELECT job_id FROM aliases WHERE url_key=?", (key, key)).fetchone()
+            if known:
+                db.con.execute("UPDATE jobs SET closed=0, status=CASE status WHEN 'new' THEN 'interested' "
+                               "ELSE status END WHERE id=?", (known[0],))
+                db.commit()
+                return self._start_application(c, known[0], given["description"], body)
+            page = {}
+            if not all(given.values()):
+                if not browser_lock.acquire(blocking=False):
+                    return self._json({"error": "Another browser action is running"}, 409)
+                try:
+                    actions = browser_actions(c, self._application_data_dir(c))
+                    actions.open(url)
+                    page = actions.read()
+                except BrowserError as e:
+                    return self._json({"error": str(e)}, 400)
+                finally:
+                    browser_lock.release()
+            info = applier_manual.job_from_page(page, given)
+            if info["need"]:
+                return self._json({k: info[k] for k in ("need", "reason", "title", "company")})
+            job = Job(source="manual", title=info["title"], company=info["company"], location=info["location"],
+                      url=url, description=info["description"], posted=info["posted"])
+            scoring.enrich(job, c, db.company_sizes())
+            db.upsert(job, key, content_key(job.company, job.title), now_iso(), by_content=False)
+            job_id = db.con.execute("SELECT id FROM jobs WHERE url_key=?", (key,)).fetchone()["id"]
+            db.set_status(job_id, "interested")  # chosen by hand: rescoring never closes it
+            db.commit()
+            return self._start_application(c, job_id, info["description"], body)
+
         def _application_data_dir(self, c):
             return Path(c["db_path"]).resolve().parent
 
@@ -870,6 +913,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     if len(description) > 12000:
                         return self._json({"error": "description is too long"}, 400)
                     return self._start_application(c, job_id, description, body)
+                if path == "/api/job/manual":
+                    return self._manual_apply(c, body)
                 if path == "/api/browser/open":
                     job = self._job_row(c, int(body.get("id", 0)))
                     if not job:

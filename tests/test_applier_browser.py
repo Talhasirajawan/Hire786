@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-from jobhunter.applier import answers, browser, flow, forms
+from jobhunter.applier import answers, browser, flow, forms, manual
 from tests.test_applier import FakeCompile, claude_content, profile_dir
 
 EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -441,6 +441,49 @@ class FlowLogic(unittest.TestCase):
         self.assertTrue(flow.last_stage('READY: {"filled": 1}\nAPPLIED\n')["applied"])
 
 
+AD = "We test our web shop with Playwright and Python. " * 10
+POSTING = json.dumps({"@context": "https://schema.org", "@graph": [
+    {"@type": "WebSite", "name": "Jobs"},
+    {"@type": "JobPosting", "title": "QA Engineer (m/w/d)", "datePosted": "2026-12-01T09:00:00+01:00",
+     "hiringOrganization": {"@type": "Organization", "name": "Acme GmbH"},
+     "jobLocation": [{"@type": "Place", "address": {"addressLocality": "Berlin", "addressCountry": "DE"}}],
+     "description": "<p>" + AD + "</p>"}]})
+
+
+class ManualApply(unittest.TestCase):
+    """manual.job_from_page: the job fields from a pasted link's page; asks only for what the page lacks."""
+
+    def page(self, text="", ld=(), title="QA Engineer - Acme | Jobs"):
+        return {"url": "https://jobs.example/1", "title": title, "text": text, "ld": list(ld)}
+
+    def test_job_posting_data_gives_everything(self):
+        info = manual.job_from_page(self.page("Menu Login", ["not json", POSTING]))
+        self.assertEqual(info["need"], [])
+        self.assertEqual((info["title"], info["company"], info["location"], info["posted"]),
+                         ("QA Engineer (m/w/d)", "Acme GmbH", "Berlin, DE", "2026-12-01"))
+        self.assertEqual(info["description"], AD.strip())
+
+    def test_page_text_without_job_data_asks_for_title_and_company(self):
+        info = manual.job_from_page(self.page(AD))
+        self.assertEqual(info["need"], ["title", "company"])
+        self.assertEqual(info["description"], AD.strip())
+        self.assertEqual(info["title"], "QA Engineer - Acme | Jobs")        # the page title as a suggestion
+        self.assertIn("title and company", info["reason"])
+
+    def test_short_or_expired_page_asks_for_the_ad(self):
+        short = manual.job_from_page(self.page("Please log in to see this job.", [POSTING.replace(AD, "Short.")]))
+        self.assertEqual(short["need"], ["description"])
+        self.assertIn("does not show the job ad", short["reason"])
+        gone = manual.job_from_page(self.page("This job is no longer available. " + AD))
+        self.assertIn("description", gone["need"])
+        self.assertIn("no longer available", gone["reason"])
+
+    def test_what_the_user_typed_fills_the_gaps(self):
+        info = manual.job_from_page(self.page("Log in"), {"title": "Tester", "company": "Beta", "description": AD})
+        self.assertEqual(info["need"], [])
+        self.assertEqual((info["title"], info["company"], info["description"]), ("Tester", "Beta", AD.strip()))
+
+
 class EmailDraft(unittest.TestCase):
     def test_build_eml_has_attachments_and_is_unsent(self):
         d = Path(tempfile.mkdtemp())
@@ -478,6 +521,13 @@ class BrowserLive(unittest.TestCase):
         self.assertIn("QA Automation Engineer", page["text"])
         self.assertNotIn("Menu Login", page["text"])
         self.assertTrue(self.b.is_running())  # reading must not close the window
+
+    def test_read_page_returns_job_posting_data(self):
+        self.b.open_url(write_pages(self.dir, {
+            "job.html": "<html><head><script type='application/ld+json'>" + POSTING + "</script></head>"
+                        "<body><main>" + AD + "</main></body></html>"}))
+        info = manual.job_from_page(self.b.read_page())
+        self.assertEqual((info["title"], info["company"], info["need"]), ("QA Engineer (m/w/d)", "Acme GmbH", []))
 
     def test_stop_closes_the_browser_it_started(self):
         # Edge's launcher process can exit right after starting the browser; stop must still end the browser,

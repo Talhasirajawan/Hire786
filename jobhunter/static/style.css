@@ -375,6 +375,25 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .results-sort { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-muted); }
 .results-sort select { width: auto; padding: 4px 10px; font-size: 12.5px; }
 
+/* ===================================================== MANUAL APPLY (a pasted job link, above jobs) */
+.manual-apply {
+  max-width: 1200px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.ma-row { display: flex; align-items: center; gap: 8px; }
+.ma-label { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ma-row input { flex: 1; padding: 6px 12px; }
+.ma-extra { display: grid; gap: 8px; margin-top: 10px; }
+.ma-extra[hidden], .ma-extra [hidden] { display: none; }
+.ma-reason { margin: 0; font-size: 12.5px; color: var(--accent-text); }
+.ma-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ma-extra label { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
+#ma-card .job-card { margin-top: 10px; }
+
 /* ===================================================== CHIP BAR (horizontal, above jobs) */
 .yt-chip-bar {
   display: flex;

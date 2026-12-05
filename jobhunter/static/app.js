@@ -690,6 +690,7 @@ const SRC = {  // name, one-line note, .env keys it needs
   stepstone: ["StepStone", "stepstone.de search results."],
   xing: ["XING", "xing.com job search."],
   englishjobs: ["EnglishJobs.de", "English-language jobs in Germany."],
+  manual: ["Manual", "Jobs you added with Manual apply (a pasted link)."],
   ats_greenhouse: ["Greenhouse", "Company feed: career boards of the Greenhouse companies under Companies."],
   ats_lever: ["Lever", "Company feed: career boards of the Lever companies under Companies."],
   ats_personio: ["Personio", "Company feed: career boards of the Personio companies under Companies."],
@@ -2345,3 +2346,58 @@ $("rank-btn").onclick = async () => {
 refreshRank();
 setSidebar(store.get("sidebar", window.innerWidth < 1024));
 updateFilterBadge();
+
+// --------------------------------------------------------------------------- Manual apply
+// A job link from anywhere: the server reads the page in the HIRETRON browser, adds the job (Shortlisted) and starts
+// Generate application. It answers {need: [...]} when the page lacks the ad text or the title / company: only those
+// fields are shown, and the next Apply sends them along. The started job's card shows the progress here.
+let maNeed = [];
+function maReset(){
+  maNeed = [];
+  $("ma-extra").hidden = true;
+  ["title", "company", "description"].forEach(k => { $("ma-" + k).value = ""; });
+  $("ma-go").textContent = "Apply";
+}
+async function manualApply(){
+  const url = $("ma-url").value.trim();
+  if(!url) return toast("Paste the job's link first", true);
+  const body = {url, model: $("ma-model").value};
+  ["title", "company", "description"].forEach(k => {  // empty unless the server asked (or suggested) them
+    const v = $("ma-" + k).value.trim();
+    if(v) body[k] = v;
+  });
+  const btn = $("ma-go");
+  btn.disabled = true;
+  try {
+    const r = await api("/api/job/manual", body);
+    if(r.need){
+      maNeed = r.need;
+      $("ma-reason").textContent = r.reason;
+      if(!$("ma-title").value) $("ma-title").value = r.title || "";
+      if(!$("ma-company").value) $("ma-company").value = r.company || "";
+      ["title", "company", "description"].forEach(k => { $("ma-" + k + "-row").hidden = !r.need.includes(k); });
+      $("ma-extra").hidden = false;
+      btn.textContent = "Continue";
+      $("ma-" + (r.need.includes("description") ? "description" : r.need[0])).focus();
+      return;
+    }
+    maReset();
+    $("ma-url").value = "";
+    const j = await api("/api/job?id=" + r.job_id);
+    aiAppStates.set(j.id, {phase: "running", startedAt: Date.now(), finishedAt: null,
+                           message: "Reading the job ad…", pollTimer: null, tickTimer: null});
+    const slot = $("ma-card");
+    slot.innerHTML = "";
+    slot.appendChild(createJobCard(j));
+    syncAiAppCardUI(j.id);
+    startAiAppPolling(j);
+    toast("Generating application…");
+  } catch(e){
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("ma-go").onclick = manualApply;
+$("ma-url").addEventListener("keydown", e => { if(e.key === "Enter") manualApply(); });
+$("ma-url").addEventListener("input", () => { if(maNeed.length) maReset(); });  // another link starts over

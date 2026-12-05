@@ -23,6 +23,7 @@ INTERNAL = ("edge://", "chrome://", "devtools://", "chrome-extension://", "about
 NOT_RUNNING = "Open the HIRETRON browser first (Open in HIRETRON browser on the job card)"
 
 # Visible text of the main part of a document, without scripts, styles and site navigation.
+_LD_JS = """() => [...document.querySelectorAll('script[type="application/ld+json"]')].map(s => s.textContent)"""
 _TEXT_JS = """() => {
   const root = document.querySelector('main, article, [role=main]') || document.body;
   if (!root) return '';
@@ -133,7 +134,11 @@ class HiretronBrowser:
                     blocks.append(frame.evaluate(_TEXT_JS))
                 except Exception:  # a frame that navigated away or blocks scripts
                     pass
-            return {"url": p.url, "title": p.title(), "text": best_text(blocks)}
+            try:  # schema.org job data (JobPosting) the page embeds: manual apply reads title / company from it
+                ld = p.evaluate(_LD_JS)
+            except Exception:
+                ld = []
+            return {"url": p.url, "title": p.title(), "text": best_text(blocks), "ld": ld}
 
     def stop(self):
         """End the Edge this object started (tests); the user's own window is closed by the user. Edge's launcher
