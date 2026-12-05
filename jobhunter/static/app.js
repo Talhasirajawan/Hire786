@@ -165,6 +165,7 @@ function switchView(k){
   });
   if(jobsLike(k)) loadJobs(true);
   if(k === "review") loadRelevanceReview(true);
+  if(k === "manual") loadManualJobs();
   if(k === "stats") loadStats();
   if(k === "run") loadHistory();
   if(k === "settings") {
@@ -1241,18 +1242,19 @@ function applyAiButtonState(btn, st){
   btn.disabled = disabled;
 }
 
+// Every card of the job: it can be in the Jobs list and on the Manual apply page at the same time.
 function syncAiAppCardUI(jobId){
-  const card = document.querySelector(`.job-card[data-job-card-id="${jobId}"]`);
-  if(!card) return;
   const st = aiAppStates.get(jobId);
-  const btn = card.querySelector(".ai-app-btn");
-  if(btn) applyAiButtonState(btn, st);
-  const slot = card.querySelector(".ai-app-progress-slot");
-  if(slot){
-    slot.innerHTML = "";
-    const bar = buildAiAppProgressEl(jobId, st);
-    if(bar) slot.appendChild(bar);
-  }
+  document.querySelectorAll(`.job-card[data-job-card-id="${jobId}"]`).forEach(card => {
+    const btn = card.querySelector(".ai-app-btn");
+    if(btn) applyAiButtonState(btn, st);
+    const slot = card.querySelector(".ai-app-progress-slot");
+    if(slot){
+      slot.innerHTML = "";
+      const bar = buildAiAppProgressEl(jobId, st);
+      if(bar) slot.appendChild(bar);
+    }
+  });
 }
 
 function buildAiAppProgressEl(jobId, st){
@@ -1631,10 +1633,10 @@ function renderReady(slot, jobId, r){
 }
 
 function renderReadySlot(jobId){
-  const card = document.querySelector(`.job-card[data-job-card-id="${jobId}"]`);
   const st = aiAppStates.get(jobId);
-  const slot = card && card.querySelector(".fill-report-slot");
-  if(slot && st && st.ready) renderReady(slot, jobId, st.ready);
+  if(!st || !st.ready) return;
+  document.querySelectorAll(`.job-card[data-job-card-id="${jobId}"] .fill-report-slot`)
+    .forEach(slot => renderReady(slot, jobId, st.ready));
 }
 
 async function openFolder(j){
@@ -2347,10 +2349,23 @@ refreshRank();
 setSidebar(store.get("sidebar", window.innerWidth < 1024));
 updateFilterBadge();
 
-// --------------------------------------------------------------------------- Manual apply
+// --------------------------------------------------------------------------- Manual apply (own view)
 // A job link from anywhere: the server reads the page in the HIRETRON browser, adds the job (Shortlisted) and starts
 // Generate application. It answers {need: [...]} when the page lacks the ad text or the title / company: only those
-// fields are shown, and the next Apply sends them along. The started job's card shows the progress here.
+// fields are shown, and the next Apply sends them along. Below the box: every job added or applied to by link.
+async function loadManualJobs(){
+  const box = $("ma-list");
+  try {
+    const d = await api("/api/manual-jobs");
+    box.innerHTML = "";
+    $("ma-count").textContent = d.jobs.length ? `${d.jobs.length} job${d.jobs.length === 1 ? "" : "s"} added by link` : "";
+    if(!d.jobs.length) box.appendChild(el("p", "card-desc", "Jobs you apply to by link show up here."));
+    d.jobs.forEach(j => box.appendChild(createJobCard(j)));
+    d.jobs.forEach(j => { syncAiAppCardUI(j.id); renderReadySlot(j.id); });
+  } catch(e){
+    toast(e.message, true);
+  }
+}
 let maNeed = [];
 function maReset(){
   maNeed = [];
@@ -2383,14 +2398,10 @@ async function manualApply(){
     }
     maReset();
     $("ma-url").value = "";
-    const j = await api("/api/job?id=" + r.job_id);
-    aiAppStates.set(j.id, {phase: "running", startedAt: Date.now(), finishedAt: null,
-                           message: "Reading the job ad…", pollTimer: null, tickTimer: null});
-    const slot = $("ma-card");
-    slot.innerHTML = "";
-    slot.appendChild(createJobCard(j));
-    syncAiAppCardUI(j.id);
-    startAiAppPolling(j);
+    aiAppStates.set(r.job_id, {phase: "running", startedAt: Date.now(), finishedAt: null,
+                               message: "Reading the job ad…", pollTimer: null, tickTimer: null});
+    await loadManualJobs();  // the new job's card comes first and shows the progress
+    startAiAppPolling({id: r.job_id, status: "interested"});
     toast("Generating application…");
   } catch(e){
     toast(e.message, true);

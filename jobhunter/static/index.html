@@ -58,6 +58,10 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10 12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
       <span class="yt-nav-label">Working student</span>
     </button>
+    <button class="yt-nav-item" data-view="manual">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      <span class="yt-nav-label">Manual apply</span>
+    </button>
     <button class="yt-nav-item" data-view="review">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M8 11h6"/></svg>
       <span class="yt-nav-label">Filter Review</span>
@@ -152,30 +156,6 @@
 
 <!-- ============================== VIEW: JOBS ============================== -->
 <section class="view active" id="v-jobs" style="padding:0;">
-      <!-- Manual apply: a job link from anywhere -> CV, cover letter, form filled. The extra fields appear only
-           when the page lacks the ad text or the title / company. -->
-      <div class="manual-apply" id="manual-apply">
-        <div class="ma-row">
-          <span class="ma-label">Manual apply</span>
-          <input type="text" inputmode="url" id="ma-url" autocomplete="off"
-                 placeholder="Paste a job link (https://…): HIRETRON writes the CV and cover letter and fills the form">
-          <select id="ma-model" class="ai-app-model" title="Claude model: Sonnet uses less of your plan's limit, Opus writes best">
-            <option value="sonnet">Sonnet</option><option value="opus">Opus</option>
-          </select>
-          <button class="btn sm primary" id="ma-go">Apply</button>
-        </div>
-        <div class="ma-extra" id="ma-extra" hidden>
-          <p class="ma-reason" id="ma-reason"></p>
-          <div class="ma-fields">
-            <label id="ma-title-row">Job title<input type="text" id="ma-title"></label>
-            <label id="ma-company-row">Company<input type="text" id="ma-company"></label>
-          </div>
-          <label id="ma-description-row">Job ad text<textarea id="ma-description" rows="6"
-                 placeholder="Copy the whole job ad from the page and paste it here"></textarea></label>
-        </div>
-        <div id="ma-card"></div>
-      </div>
-
       <!-- Language chip bar -->
       <div class="yt-chip-bar" id="lang-quick-bar">
         <span class="yt-chip-bar-label">Language</span>
@@ -225,6 +205,36 @@
         <button class="btn ghost" id="more" style="display:none;width:100%;padding:8px 24px;font-size:13px;">Load more</button>
       </div>
     </section>
+
+<!-- ============================== VIEW: MANUAL APPLY ============================== -->
+<!-- A job link from anywhere -> CV, cover letter, form filled. The extra fields appear only when the page lacks the
+     ad text or the title / company. Below: every job added or applied to by link, with its progress. -->
+<section class="view" id="v-manual">
+  <div class="card manual-apply">
+    <div class="card-header"><h2>Manual apply</h2></div>
+    <p class="card-desc">Found a job somewhere else? Paste its link: HIRETRON reads the page, writes your CV and cover
+      letter and fills the application form up to Submit. It asks for the job ad text only when the page does not
+      show it.</p>
+    <div class="ma-row">
+      <input type="text" inputmode="url" id="ma-url" autocomplete="off" placeholder="https://… (the job's page)">
+      <select id="ma-model" class="ai-app-model" title="Claude model: Sonnet uses less of your plan's limit, Opus writes best">
+        <option value="sonnet">Sonnet</option><option value="opus">Opus</option>
+      </select>
+      <button class="btn sm primary" id="ma-go">Apply</button>
+    </div>
+    <div class="ma-extra" id="ma-extra" hidden>
+      <p class="ma-reason" id="ma-reason"></p>
+      <div class="ma-fields">
+        <label id="ma-title-row">Job title<input type="text" id="ma-title"></label>
+        <label id="ma-company-row">Company<input type="text" id="ma-company"></label>
+      </div>
+      <label id="ma-description-row">Job ad text<textarea id="ma-description" rows="8"
+             placeholder="Copy the whole job ad from the page and paste it here"></textarea></label>
+    </div>
+  </div>
+  <div class="results-head"><span id="ma-count"></span></div>
+  <div id="ma-list"></div>
+</section>
 
 <!-- ============================== VIEW: FILTER REVIEW ============================== -->
 <section class="view" id="v-review">

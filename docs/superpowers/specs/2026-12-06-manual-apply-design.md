@@ -10,14 +10,16 @@ Submit, without first waiting for a fetch to pick the job up.
 
 ## Goals
 
-- A "Manual apply" box at the top of the Jobs page: the job link, the Sonnet / Opus choice, an Apply button.
+- A "Manual apply" page of its own (sidebar item after Working student; the user preferred a dashboard feature to a
+  box on the Jobs page): the job link, the Sonnet / Opus choice, an Apply button, and below it every job added or
+  applied to by link.
 - The link is enough in most cases: title, company, location and the ad are read from the page in the HIRETRON
   browser. The dashboard asks only for what the page does not give: the ad text (login wall, blocked or nearly empty
   page, expired page) and / or the title and company (no job data on the page).
 - The job lands in the job list (source "Manual", status Shortlisted) so statuses, notes and the application folder
   work like for any other job; a link already in the list reuses that job.
 - Then the normal Generate application flow runs (`main.py apply --auto` in the background) and its progress shows on
-  a job card inside the box.
+  the job's card in the page's list.
 
 ## Non-goals
 
@@ -46,9 +48,13 @@ Submit, without first waiting for a fetch to pick the job up.
   page (`flow.job_gone`).
 - `HiretronBrowser.read_page()` also returns `ld`: the page's `application/ld+json` script texts.
 - `POST /api/job/manual {url, model, lang?, title?, company?, description?}`: http(s) links only. A known link
-  (url key or alias) is reopened, shortlisted and started. Otherwise the page is read in the HIRETRON browser (skipped
+  (url key or alias) is reopened, shortlisted, gets "manual" added to its sources and is started. Otherwise the page is read in the HIRETRON browser (skipped
   when the user gave all three fields); missing parts -> `{"need": [...], "reason", "title", "company"}` (nothing is
   saved); complete -> the job is saved (source "manual", status "interested", scored like any job) and
   `_start_application` runs.
-- Dashboard: the box, the extra fields shown only after a `need` answer, and the started job's card rendered in the
-  box (same progress, Ready and Stop handling as the list's cards).
+- `GET /api/manual-jobs`: every job with "manual" in its sources (added by link, or a known job applied to by link),
+  newest first, at most 200.
+- Dashboard: the `v-manual` view (nav `data-view="manual"`) with the box, the extra fields shown only after a `need`
+  answer, and the list from `/api/manual-jobs` as normal job cards (same progress, Ready and Stop handling).
+  `syncAiAppCardUI` / `renderReadySlot` update every card of a job, so a job shown both here and in the Jobs list
+  stays in step.

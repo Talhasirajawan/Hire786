@@ -704,8 +704,10 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             known = db.con.execute("SELECT id FROM jobs WHERE url_key=? UNION ALL "
                                    "SELECT job_id FROM aliases WHERE url_key=?", (key, key)).fetchone()
             if known:
-                db.con.execute("UPDATE jobs SET closed=0, status=CASE status WHEN 'new' THEN 'interested' "
-                               "ELSE status END WHERE id=?", (known[0],))
+                db.con.execute("UPDATE jobs SET closed=0, status=CASE status WHEN 'new' THEN 'interested' ELSE status "
+                               "END, sources=CASE WHEN (',' || COALESCE(sources,'') || ',') LIKE '%,manual,%' "
+                               "THEN sources ELSE TRIM(COALESCE(sources,'') || ',manual', ',') END WHERE id=?",
+                               (known[0],))  # "manual" in sources: it shows on the Manual apply page
                 db.commit()
                 return self._start_application(c, known[0], given["description"], body)
             page = {}
@@ -784,6 +786,11 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                         "text/csv",
                         {"Content-Disposition": 'attachment; filename="filter-review.csv"'},
                     )
+                if u.path == "/api/manual-jobs":  # the Manual apply page: every job added or applied to by link
+                    rows = self._db(c).con.execute(
+                        "SELECT * FROM jobs WHERE (',' || COALESCE(sources,'') || ',') LIKE '%,manual,%' "
+                        "ORDER BY id DESC LIMIT 200").fetchall()
+                    return self._json({"jobs": [_job_dict(r) for r in rows]})
                 if u.path == "/api/job":
                     d = job_detail(self._db(c), c, int(qs.get("id", 0)))
                     return self._json(d or {"error": "not found"}, 200 if d else 404)

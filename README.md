@@ -188,12 +188,13 @@ Files, one folder per company: `Applications/<Company>/<Job title> <date>/` with
 profile, when there are any) and `content.json` (git-ignored; set
 `applier.output_dir` to keep them elsewhere).
 
-**Manual apply** (top of the Jobs page) does the same for a job found anywhere else: paste its link and press
+**Manual apply** (its own page in the sidebar) does the same for a job found anywhere else: paste its link and press
 Apply. HIRETRON reads the page in the HIRETRON browser: title, company and location from the job data most job
 sites embed (schema.org JobPosting), the ad from that data or the page text. It asks only for what the page does
 not show: the ad text (login wall, blocked, nearly empty or expired page) and / or the title and company. The job
 is added to your list (source Manual, Shortlisted; a link already in the list reuses that job) and Generate
-application starts; its progress shows on the job card under the box.
+application starts. Below the box the page lists every job you added or applied to by link, newest first, each
+card with its progress, Ready and Stop controls (the same job's card in the Jobs list shows the same progress).
 
 Setup:
 1. Install [Claude Code](https://code.claude.com) and log in once in a terminal (`claude`).

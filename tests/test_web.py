@@ -486,6 +486,22 @@ class DashboardTest(unittest.TestCase):
         self.wait_generate(first["job_id"])
         self.assertEqual(len(self.manual_jobs()), 1)
 
+    def test_manual_apply_page_lists_the_jobs_added_by_link(self):
+        self.use_claude("print('application: done')\n")
+        self.assertEqual(self.get("/api/manual-jobs")["jobs"], [])
+        fetched = self.get("/api/jobs?min_score=0")["jobs"][0]                # a job a source found
+        self.assertEqual(self.post("/api/job/manual", {"url": fetched["url"]})["job_id"], fetched["id"])
+        self.wait_generate(fetched["id"])
+        self.actions.text = "Menu"
+        self.actions.ld = [json.dumps({"@type": "JobPosting", "title": "Werkstudent QA (m/w/d)",
+                                       "hiringOrganization": {"name": "Acme GmbH"},
+                                       "description": "We test with Playwright. " * 20})]
+        new = self.post("/api/job/manual", {"url": "https://jobs.example/acme/8"})
+        self.wait_generate(new["job_id"])
+        listed = self.get("/api/manual-jobs")["jobs"]
+        self.assertEqual([j["id"] for j in listed], [new["job_id"], fetched["id"]])  # newest first, students too
+        self.assertIn("manual", listed[1]["sources"].split(","))
+
     def test_manual_apply_needs_a_web_link(self):
         for url in ("", "jobs.example/1", "file:///C:/x.html"):
             with self.assertRaises(urllib.error.HTTPError) as err:
