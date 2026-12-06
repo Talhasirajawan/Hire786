@@ -871,3 +871,66 @@ class DeadSourcesGone(unittest.TestCase):
         for name in ("remotive", "himalayas", "ats_recruitee", "ats_workable", "ats_breezy"):
             self.assertNotIn(name, SOURCES)
             self.assertNotIn(name, CFG["sources"])
+
+
+class ApplicantCounts(unittest.TestCase):
+    """LinkedIn's applicant note: "Be an early applicant" on its search cards, the count on the job page."""
+    CARD = '''<li><div class="base-card" data-entity-urn="urn:li:jobPosting:12345678">
+      <a class="base-card__full-link" href="https://de.linkedin.com/jobs/view/qa-12345678"></a>
+      <h3 class="base-search-card__title">QA Engineer</h3>
+      <h4 class="base-search-card__subtitle">Acme</h4>
+      <div class="job-posting-benefits text-sm"><span class="job-posting-benefits__text">
+        Be an early applicant
+      </span></div></div></li>'''
+
+    def test_levels(self):
+        from jobhunter.core import applicant_level
+        cases = {"Be an early applicant": "few", "Be among the first 25 applicants": "few", "12 applicants": "few",
+                 "38 applicants": "some", "Over 100 applicants": "many", "Over 200 applicants": "many",
+                 "1,204 applicants": "many", "": "", None: "", "Actively Hiring": ""}
+        for text, level in cases.items():
+            self.assertEqual(applicant_level(text), level, text)
+
+    def test_linkedin_card_says_early_applicant_or_nothing(self):
+        early = SOURCES["linkedin"].cards(self.CARD)[0][0]
+        self.assertEqual(early.applicants, "Be an early applicant")
+        plain = SOURCES["linkedin"].cards(self.CARD.replace("Be an early applicant", "Actively Hiring"))[0][0]
+        self.assertEqual(plain.applicants, "")                         # LinkedIn looked: not early any more
+        self.assertIsNone(Job(source="xing", title="QA").applicants)   # other sources never say
+
+    def test_linkedin_job_page_count(self):
+        from jobhunter.sources.scrapers import LinkedIn
+        first = ('<figcaption class="num-applicants__caption"> Be among the first 25 applicants </figcaption>'
+                 '<div class="show-more-less-html__markup">Test the app</div>')
+        busy = ('<span class="num-applicants__caption topcard__flavor--metadata topcard__flavor--bullet">\n'
+                '   Over 200 applicants\n  </span>')
+        for page, note in ((first, "Be among the first 25 applicants"), (busy, "Over 200 applicants")):
+            response = type("R", (), {"status_code": 200, "text": page})()
+            http = type("H", (), {"get": lambda self, url, **kw: response})()
+            job = Job(source="linkedin", title="QA", applicants="Be an early applicant")
+            LinkedIn().details(job, "123", http)
+            self.assertEqual(job.applicants, note)
+
+    def test_saved_and_refreshed_by_later_runs(self):
+        db = DB(":memory:")
+
+        def save(note, url="https://li/1"):
+            return db.upsert(Job(source="linkedin", title="QA Engineer", company="Acme", url=url, applicants=note),
+                             url, "acme|qa", "2026-12-06T10:00:00")
+
+        def stored():
+            return db.con.execute("SELECT applicants FROM jobs").fetchone()[0]
+
+        save("Be among the first 25 applicants")
+        self.assertEqual(stored(), "Be among the first 25 applicants")
+        save(None)                                    # a source that never says: unchanged
+        self.assertEqual(stored(), "Be among the first 25 applicants")
+        save("")                                      # LinkedIn's card no longer says early: no longer few
+        self.assertEqual(stored(), "")
+        db.con.execute("UPDATE jobs SET applicants='Over 200 applicants'")
+        save("")                                      # a count from the job page stays
+        self.assertEqual(stored(), "Over 200 applicants")
+        self.assertEqual(save("Be an early applicant", url="https://li/2"), "dup")   # same job, other link
+        self.assertEqual(stored(), "Be an early applicant")
+        save(None, url="https://x/3")
+        self.assertEqual(db.con.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)

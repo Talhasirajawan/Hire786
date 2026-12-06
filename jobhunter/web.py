@@ -24,7 +24,7 @@ import yaml
 
 from . import ranking, scoring
 from .cv_import import merge_application_profiles
-from .core import Http, Job, content_key, norm_url, now_iso, redact, strip_tracking
+from .core import Http, Job, applicant_level, content_key, norm_url, now_iso, redact, strip_tracking
 from .db import DB, MAIN_LIST
 from .pipeline import SIZES
 from .sources import SOURCES, ats
@@ -313,6 +313,7 @@ def _output_tail(path, lines=6, chars=600):
 
 # --------------------------------------------------------------------------- queries
 def _job_dict(r):
+    applicants = (r["applicants"] if "applicants" in r.keys() else "") or ""
     return {
         "id": r["id"], "title": r["title"], "company": r["company"], "location": r["location"],
         "link": r["apply_url"] or r["url"], "url": r["url"], "posted": r["posted"], "remote": r["remote"],
@@ -323,6 +324,7 @@ def _job_dict(r):
         "first_seen": r["first_seen"] or "", "first_seen_ts": r["first_seen"] or "",
         "closed": bool(r["closed"]), "has_notes": bool(r["notes"]), "has_description": bool(r["description"]),
         **{k: (r[k] if k in r.keys() else None) for k in ("ai_qa", "ai_german", "ai_fit", "ai_reason")},
+        "applicants": applicants, "applicants_level": applicant_level(applicants),  # LinkedIn's note, else ""
     }
 
 
@@ -566,6 +568,16 @@ def _progress(process):
         return {}
 
 
+def app_python(root):
+    """The Python for `main.py apply`: the project's .venv (only it has Playwright for the form filling), even when
+    the dashboard itself was started with another Python; without a .venv, the Python running the dashboard."""
+    for parts in (("Scripts", "python.exe"), ("bin", "python")):  # Windows, Linux / macOS
+        exe = Path(root, ".venv", *parts)
+        if exe.is_file():
+            return str(exe)
+    return sys.executable
+
+
 def stop_process_tree(root_pid):
     """End a process and all its children on Windows (taskkill /T), within 10 seconds."""
     try:
@@ -665,7 +677,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 desc_path.write_text(description, encoding="utf-8")
             settings = applier.settings(c)
             model = body.get("model") if body.get("model") in ("sonnet", "opus") else settings["model"]
-            args = [sys.executable, "-u", str(project_root / "main.py"),
+            args = [app_python(project_root), "-u", str(project_root / "main.py"),
                     "--config", str(Path(cfg_path).resolve()) if cfg_path else "config.yaml",
                     "apply", str(job_id), "--model", model, "--profile-dir", str(profile_dir), "--auto"]
             if body.get("lang") in ("en", "de"):

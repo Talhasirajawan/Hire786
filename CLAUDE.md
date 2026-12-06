@@ -16,7 +16,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `jobhunter/ranking.py` | AI ranking: Claude (`ranking.model`, Haiku) rates open new jobs in batches (software QA yes/no/unclear, German none/nice/required, fit, reason) into `ai_*` columns; `rank_pending` loop, `Ranker` thread for the dashboard (`/api/rank`, runs after each dashboard run); `main.py rank`. Design: `docs/superpowers/specs/2026-12-02-ai-ranking-design.md` |
 | `jobhunter/sources/__init__.py` | `SOURCES` registry: config key -> source object |
 | `jobhunter/sources/apis.py` | JSON APIs: Bundesagentur, Arbeitnow, Adzuna, Jooble |
-| `jobhunter/sources/scrapers.py` | HTML search pages: LinkedIn, StepStone, XING, EnglishJobs.de (shared loop in `_Scraper.fetch`); EnglishJobs jobs count as English OK unless the text asks for German |
+| `jobhunter/sources/scrapers.py` | HTML search pages: LinkedIn, StepStone, XING, EnglishJobs.de (shared loop in `_Scraper.fetch`); EnglishJobs jobs count as English OK unless the text asks for German; LinkedIn's applicant note -> `Job.applicants` (`core.applicant_level`, refreshed in `DB.upsert`) |
 | `jobhunter/sources/ats.py` | company career feeds (Greenhouse, Lever, Personio, SmartRecruiters), `load_companies`, `check_slugs` |
 | `jobhunter/web.py` | dashboard HTTP server: serves `static/`, JSON API under `/api/...` (`/api/jobs?students=1` = Working student view, otherwise working students are left out), background `Runner` (merges the cloud snapshot first, `Runner._sync_cloud`), Generate application start/status/cancel (`main.py apply --auto` in the background, `stop_process_tree` on cancel) |
 | `jobhunter/cv_import.py` | LaTeX CV -> the three application profile JSONs (dashboard import preview) |
@@ -26,7 +26,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `jobhunter/applier/browser.py`, `forms.py`, `answers.py` | part 2: the HIRETRON browser (Edge, own profile, Playwright over the local debugging port), reading the open page, form filling (`classify` / `plan` pure; `scan` / `apply` / `fill_open_page` on the page), saved answers. Design: `docs/superpowers/specs/2026-12-02-claude-applier-part2-design.md` |
 | `.claude/skills/apply-job/` | `/apply-job <job id>` in Claude Code: `main.py apply`, review in chat via `apply-review`, `apply-rebuild` |
 | `profile/` | the three application profile JSONs (`personal_information`, `profile_data`, `experience_data`) + `defaults/`; personal data, git-ignored |
-| `jobhunter/static/` | dashboard page: `index.html` (markup), `style.css`, `app.js` (all UI logic, plain JS, no build step) |
+| `jobhunter/static/` | dashboard page: `index.html` (markup), `style.css`, `app.js` (all UI logic, plain JS, no build step); color coding: `createJobCard` (stripes, New, applicants, status colors), `REASON_KINDS` (Filter Review) |
 | `tests/` | `test_core.py` (helpers, scoring, parsers, DB), `test_pipeline.py`, `test_web.py` (dashboard API), `test_cv_import.py`, `test_main.py` (serve, clear, sync, schedule), `test_sync.py` (cloud merge keeps statuses/notes), `test_ranking.py` (AI ranking, fake Claude), `test_applier.py` (Claude applier; no Claude call, Tectonic smoke test only when installed), `test_applier_browser.py` (part 2; live Edge tests only when Edge + Playwright are installed) |
 
 ## Conventions

@@ -175,8 +175,11 @@ class LinkedIn(_Scraper):
             # no <time> on the card: leave posted empty (first_seen stands in) instead of claiming "just now"
             posted = parse_relative_time(t.group(2), fallback_date=t.group(1)) if t else ""
             m = re.search(r'data-entity-urn="urn:li:jobPosting:(\d+)"', card) or re.search(r"-(\d{8,})(?:\?|$)", url)
+            # "Be an early applicant" while few have applied; "" (not None): LinkedIn says so on every card
+            early = re.search(r'class="job-posting-benefits__text">\s*([^<]*early applicant[^<]*?)\s*<', card, re.I)
             out.append((Job(source=self.name, title=title, company=company, location=location, url=url, posted=posted,
-                            remote_hint=_remote_hint(f"{title} {location}")), m.group(1) if m else ""))
+                            remote_hint=_remote_hint(f"{title} {location}"),
+                            applicants=" ".join(early.group(1).split()) if early else ""), m.group(1) if m else ""))
         return out
 
     def keep(self, job, job_id, c, http, ctx, state):
@@ -202,6 +205,9 @@ class LinkedIn(_Scraper):
             m = re.search(r'<div class="show-more-less-html__markup[^"]*"[^>]*>(.*?)</div>', r.text, re.DOTALL)
             if m:
                 job.description = strip_html(m.group(1))
+            n = re.search(r'class="num-applicants__caption[^"]*"[^>]*>\s*([^<]+?)\s*<', r.text)
+            if n:  # "Be among the first 25 applicants" / "Over 200 applicants": more exact than the card's note
+                job.applicants = " ".join(n.group(1).split())
             if not job.remote_hint:
                 if re.search(r"\b(remote|telecommute|home[- ]office)\b", r.text, re.I):
                     job.remote_hint = "remote"

@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import redact, strip_tracking
+from .core import applicant_level, redact, strip_tracking
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
@@ -49,14 +49,16 @@ def _filter_review_cutoff():
 # Job columns a fetch produces. When a synced (cloud) copy of a job is newer, these are taken from it;
 # status and notes are yours and are never overwritten by a sync (notion_page_id: unused, kept in old databases).
 FETCH_COLUMNS = ("source", "title", "company", "location", "url", "apply_url", "description", "posted", "remote",
-                 "german_required", "english_ok", "skills", "seniority", "visa", "score", "language", "german_reason")
+                 "german_required", "english_ok", "skills", "seniority", "visa", "score", "language", "german_reason",
+                 "applicants")
 
 MIGRATIONS = [("jobs", "notes", "TEXT DEFAULT ''"), ("jobs", "language", "TEXT"), ("jobs", "german_reason", "TEXT"),
               ("runs", "size", "TEXT DEFAULT 'auto'"),
               # AI ranking (jobhunter/ranking.py): local only, not fetch columns, so a sync never overwrites them
               ("jobs", "ai_qa", "TEXT"), ("jobs", "ai_german", "TEXT"), ("jobs", "ai_fit", "INTEGER"),
               ("jobs", "ai_reason", "TEXT"), ("jobs", "ai_at", "TEXT"),
-              ("jobs", "top_company", "INTEGER DEFAULT 0")]   # companies/top.yaml or AI size "large"
+              ("jobs", "top_company", "INTEGER DEFAULT 0"),   # companies/top.yaml or AI size "large"
+              ("jobs", "applicants", "TEXT DEFAULT ''")]      # LinkedIn's applicant note (Job.applicants)
 
 
 class DB:
@@ -140,7 +142,20 @@ class DB:
         res, job_id = self._upsert(job, url_key, ckey, ts, by_content)
         if alt_key and alt_key != url_key and job_id:
             self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)", (alt_key, job_id))
+        if res != "new" and job_id:
+            self._refresh_applicants(job_id, job.applicants)
         return res
+
+    def _refresh_applicants(self, job_id, note):
+        """A job seen again: LinkedIn's search card says "Be an early applicant" only while that is true, so a card
+        without it drops an earlier "few applicants" note; a count from the job page ("Over 200") stays."""
+        if note is None:  # the source never says
+            return
+        if not note:
+            old = self.con.execute("SELECT applicants FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not old or applicant_level(old[0]) != "few":
+                return
+        self.con.execute("UPDATE jobs SET applicants=? WHERE id=?", (note, job_id))
 
     def _upsert(self, job, url_key, ckey, ts, by_content):
         row = self.con.execute("SELECT id FROM jobs WHERE url_key=?", (url_key,)).fetchone()
@@ -162,13 +177,13 @@ class DB:
         cur = self.con.execute(
             """INSERT INTO jobs(url_key, content_key, source, sources, title, company, location, url,
                apply_url, description, posted, remote, german_required, english_ok, skills, seniority,
-               visa, score, first_seen, last_seen, language, german_reason, top_company)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               visa, score, first_seen, last_seen, language, german_reason, top_company, applicants)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (url_key, ckey, job.source, job.source.split(":")[0], job.title, job.company, job.location,
              job.url, job.apply_url, job.description, job.posted, job.remote, job.german_required,
              None if job.english_ok is None else int(job.english_ok), json.dumps(job.skills),
              job.seniority, int(job.visa), job.score, ts, ts,
-             job.language, job.german_reason, int(job.top_company)))
+             job.language, job.german_reason, int(job.top_company), job.applicants or ""))
         return "new", cur.lastrowid
 
     def close_missing(self, source, ts):

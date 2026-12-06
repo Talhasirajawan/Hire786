@@ -37,13 +37,21 @@ was created using a Python installation that has since moved or been removed. Re
   (`playwright berlin -senior`), filters for language, work mode, seniority, source, minimum score, posted within,
   skills, visa, notes, new in last run; sort; bulk status; per job: score breakdown, German-requirement reason,
   notes, **Generate application** (tailored résumé and cover letter via the Claude applier); CSV export.
+- **Colors** (legend above the list): a violet stripe = top company, a green stripe and *New* = posted in the last
+  24 hours (no posting date: found in the last 24 hours), green *Few applicants* / grey count / amber *Over 100*
+  = how many applied (LinkedIn jobs only: its search card says "Be an early applicant", the job page the count; later
+  runs keep it current), status tags in their own color (Shortlisted orange, Applied blue, Interviewing teal, Offer
+  green), closed and archived jobs faded.
 - **Top companies**: jobs at big employers get a *Top company* badge, a filter and `scoring.top_company` points
   (10). A company counts when it is on `companies/top.yaml` (`top:`; edit freely, then `main.py rescore`) or the
   AI ranking rated it large (about 1,000+ employees); `not_top:` overrules both. Recruiters and job boards never count.
 - **Working student**: Werkstudent jobs, the same list and filters as Jobs. They are left out of Jobs, get no
   student penalty, and the AI ranking judges them like any other job (internships and thesis
   jobs stay in Jobs with the student penalty).
+- **Manual apply**: paste a job link from anywhere; see the applier section below.
 - **Filter Review**: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
+  Each reason has its color: too old grey, location blue, not a QA title teal, hardware / lab amber, your exclusion
+  rules red, agency violet, German required pink.
 - **Runs**: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
   results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect
   after the current request returns), and run history.

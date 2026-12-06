@@ -30,6 +30,9 @@ class Job:
     posted: str = ""             # YYYY-MM-DD or ISO datetime
     remote_hint: str = ""        # "remote" | "hybrid" | "" (from source flags)
     agency: bool = False         # source says: staffing agency / temp work posting
+    # LinkedIn's applicant note ("Be an early applicant", "Over 200 applicants"); "" = LinkedIn shows none,
+    # None = the source never says (every other source). Kept up to date by later runs (DB.upsert).
+    applicants: Optional[str] = None
     # filled by scoring.enrich()
     remote: str = "unknown"      # remote | hybrid | onsite | unknown
     german_required: str = "unknown"  # required | likely | plus | no | unlikely | unknown
@@ -157,6 +160,18 @@ def norm_title(title):
 
 def norm_company(name):
     return _squash(_COMPANY_SUFFIX.sub(" ", (name or "").lower()))
+
+
+def applicant_level(note):
+    """LinkedIn's applicant note -> "few" (early applicant, under 25), "some" (25-99), "many" (100+) or ""."""
+    t = (note or "").lower()
+    if "early applicant" in t or "first 25" in t:
+        return "few"
+    m = re.search(r"(\d[\d,.]*)\s*applicants", t)
+    if not m:
+        return ""
+    n = int(re.sub(r"\D", "", m.group(1))) + ("over" in t)
+    return "few" if n < 25 else "some" if n < 100 else "many"
 
 
 def content_key(company, title):

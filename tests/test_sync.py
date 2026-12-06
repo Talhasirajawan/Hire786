@@ -65,6 +65,14 @@ class Merge(unittest.TestCase):
         self.assertEqual(jobs["https://x/new"]["status"], "new")
         self.assertEqual(self.local.meta_get("last_run_ts"), "2026-11-30T11:00:00+00:00")
 
+    def test_cloud_applicant_note_reaches_the_local_copy(self):
+        add(self.local, "https://li/7", source="linkedin", ts="2026-11-30T08:00:00+00:00")
+        add(self.cloud, "https://li/7", source="linkedin", ts="2026-11-30T11:00:00+00:00")
+        self.cloud.con.execute("UPDATE jobs SET applicants='Be an early applicant'")
+        self.cloud.commit()
+        self.local.merge_from(self.cloud_path)
+        self.assertEqual(self.jobs()["https://li/7"]["applicants"], "Be an early applicant")
+
     def test_same_job_from_another_url_is_merged_not_duplicated(self):
         add(self.local, "https://linkedin/1", source="linkedin")
         add(self.cloud, "https://stepstone/9", source="stepstone")   # same company + title

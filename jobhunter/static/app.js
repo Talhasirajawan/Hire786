@@ -1049,6 +1049,23 @@ let relevanceReviewTotal = 0;
 let relevanceReviewQuery = "";
 let relevanceReviewTimer = null;
 
+// Filter Review: the kind of reason a run left a job out (worded in pipeline.Run._judge / scoring), with its color.
+// First match wins: "hardware testing exclusion" is hardware, not one of your exclusion rules.
+const REASON_KINDS = [
+  [/run date window/i, "Too old", "rk-time"],
+  [/location is outside|on-site jobs/i, "Location", "rk-place"],
+  [/agency/i, "Agency", "rk-agency"],
+  [/exclusion rule/i, "Your exclusion rules", "rk-excluded"],
+  [/english is required/i, "German required", "rk-language"],
+  [/hardware|factor(y|ies)|\blabs?\b/i, "Hardware / lab", "rk-hardware"],
+  [/missing job url/i, "Incomplete", "rk-time"],
+  [/title/i, "Not a QA title", "rk-title"],
+];
+function reasonKind(reason){
+  const hit = REASON_KINDS.find(([rx]) => rx.test(reason || ""));
+  return hit ? [hit[1], hit[2]] : ["Other", "rk-time"];
+}
+
 async function loadRelevanceReview(reset){
   if(reset){
     relevanceReviewRows = [];
@@ -1070,7 +1087,8 @@ async function loadRelevanceReview(reset){
         relevanceReviewQuery ? "No filtered jobs match your search." : "No jobs were filtered out in the last 30 days."));
     }
     relevanceReviewRows.forEach(j => {
-      const card = el("article", "job-card");
+      const [kind, kcls] = reasonKind(j.reason);
+      const card = el("article", "job-card rk-card " + kcls);
       const head = el("div", "job-card-header");
       const title = el("a", "review-title", j.title || "Untitled job");
       title.href = safeUrl(j.apply_url || j.url);
@@ -1082,7 +1100,10 @@ async function loadRelevanceReview(reset){
       const meta = [j.company, j.location, sourceLabel(j.source), j.posted ? `Posted ${j.posted}` : "", `Filtered ${fmtTime(j.rejected_at)}`]
         .filter(Boolean).join(" · ");
       card.appendChild(el("div", "job-meta-text", meta));
-      card.appendChild(el("p", "review-reason", j.reason));
+      const why = el("p", "review-reason");
+      why.appendChild(el("span", "chip rk " + kcls, kind));
+      why.appendChild(document.createTextNode(j.reason || ""));
+      card.appendChild(why);
       if(j.description){
         const details = el("details", "review-description");
         details.appendChild(el("summary", "", "Description"));
@@ -1365,8 +1386,23 @@ function startAiAppPolling(j){
   }, 2000);
 }
 
+// Color coding: posted in the last 24 hours (a date without a time: today); no posting date: found in the last 24 hours
+function isNewJob(j){
+  const p = j.posted || "";
+  if(p && !p.includes("T") && !p.includes(" ")) return p.slice(0, 10) === localYMD(new Date());
+  const ts = p || j.first_seen || "";
+  if(!ts) return false;
+  const t = new Date(/Z$|[+-]\d\d:\d\d$/.test(ts) ? ts : ts.replace(" ", "T") + "Z").getTime();
+  return !isNaN(t) && Date.now() - t < 24 * 3600 * 1000;
+}
+// LinkedIn's applicant note (applicants_level from the server: few / some / many)
+const APPLICANT_CHIP = {few: "good", some: "muted", many: "warn"};
+const STATUS_CHIP = {interested: "primary", applied: "info", interview: "teal", offer: "offer", rejected: "muted"};
+
 function createJobCard(j){
-  const card = el("div", "job-card" + (selected.has(j.id) ? " selected" : ""));
+  const fresh = isNewJob(j);
+  const card = el("div", "job-card" + (selected.has(j.id) ? " selected" : "") +
+    (j.top_company ? " stripe-top" : fresh ? " stripe-new" : "") + (j.closed || j.status === "rejected" ? " dim" : ""));
   card.dataset.jobCardId = j.id;
   const scoreVal = Math.round(j.score);
   const scoreClass = scoreVal >= 60 ? "score-hi" : scoreVal >= 40 ? "score-mid" : "score-low";
@@ -1391,6 +1427,11 @@ function createJobCard(j){
     bulkbar();
   };
   hLeft.appendChild(cb);
+  if(fresh){
+    const nw = el("span", "chip new", "New");
+    nw.title = j.posted ? "Posted in the last 24 hours" : "Found in the last 24 hours";
+    hLeft.appendChild(nw);
+  }
 
   // Company Name
   hLeft.appendChild(el("span", "job-company", j.company || "Unknown company"));
@@ -1404,7 +1445,7 @@ function createJobCard(j){
   // Publication Recency
   if(tt){
     hLeft.appendChild(el("span", "job-dot", "•"));
-    hLeft.appendChild(el("span", "job-meta-text", tt));
+    hLeft.appendChild(el("span", "job-meta-text" + (fresh ? " fresh" : ""), tt));
   }
 
   // Source / Cross-post
@@ -1444,6 +1485,21 @@ function createJobCard(j){
   // 3. Chips Row
   const chips = el("div", "job-chips");
 
+  // Big employer (companies/top.yaml or AI-rated large)
+  if(j.top_company){
+    const top = el("span", "chip top", "★ Top company");
+    top.title = "Big employer: on companies/top.yaml or rated large by AI";
+    chips.appendChild(top);
+  }
+
+  // How many applied (LinkedIn only)
+  if(j.applicants_level){
+    const ap = el("span", "chip " + APPLICANT_CHIP[j.applicants_level],
+                  j.applicants_level === "few" ? "Few applicants" : j.applicants);
+    ap.title = "LinkedIn: " + j.applicants;
+    chips.appendChild(ap);
+  }
+
   // Language Requirement
   chips.appendChild(el("span", "chip " + lc, lt));
 
@@ -1452,9 +1508,6 @@ function createJobCard(j){
     const rc = j.remote === "remote" ? "good" : j.remote === "hybrid" ? "primary" : "";
     chips.appendChild(el("span", "chip " + rc, labelOf("remote", j.remote)));
   }
-
-  // Big employer (companies/top.yaml or AI-rated large)
-  if(j.top_company) chips.appendChild(el("span", "chip top", "Top company"));
 
   // Seniority
   if(j.seniority){
@@ -1467,7 +1520,7 @@ function createJobCard(j){
 
   // Status (if not new)
   if(j.status && j.status !== "new"){
-    chips.appendChild(el("span", "chip primary", labelOf("status", j.status)));
+    chips.appendChild(el("span", "chip " + (STATUS_CHIP[j.status] || "primary"), labelOf("status", j.status)));
   }
 
   // Personal Notes Indicator

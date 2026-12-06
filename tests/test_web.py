@@ -11,7 +11,9 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import yaml
 
@@ -329,6 +331,23 @@ class DashboardTest(unittest.TestCase):
         desc_file = log.split("--description-file ")[1].splitlines()[0].strip()
         self.assertEqual(open(desc_file, encoding="utf-8").read(), "Pasted ad")
 
+    def test_apply_runs_on_the_project_venv_python(self):
+        """The form filling needs Playwright, which only the project's .venv has: a dashboard started with another
+        Python (python3, VS Code's global interpreter) still runs `main.py apply` on the .venv Python."""
+        from jobhunter import web
+        root = tempfile.mkdtemp()
+        self.assertEqual(web.app_python(root), sys.executable)               # no .venv: the dashboard's Python
+        for parts in ((".venv", "bin", "python"), (".venv", "Scripts", "python.exe")):  # Linux / macOS, Windows
+            os.makedirs(os.path.join(root, *parts[:-1]), exist_ok=True)
+            open(os.path.join(root, *parts), "w").close()
+            self.assertEqual(web.app_python(root), os.path.join(root, *parts))
+        self.use_claude("print('application: done')\n")
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        with mock.patch.object(web, "app_python", return_value=sys.executable) as pick:
+            self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "Ad"})["started"])
+        self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
+        pick.assert_called_once_with(Path(self.dir).resolve())               # the .venv next to main.py
+
     def test_second_claude_run_refused(self):
         self.use_claude("import time\ntime.sleep(30)\n")
         jobs = self.get("/api/jobs?min_score=0")["jobs"]
@@ -501,6 +520,16 @@ class DashboardTest(unittest.TestCase):
         listed = self.get("/api/manual-jobs")["jobs"]
         self.assertEqual([j["id"] for j in listed], [new["job_id"], fetched["id"]])  # newest first, students too
         self.assertIn("manual", listed[1]["sources"].split(","))
+
+    def test_job_list_says_how_many_applied(self):
+        self._add_job("QA Engineer Early", url="https://x/early", applicants="Be an early applicant")
+        self._add_job("QA Engineer Busy", url="https://x/busy", applicants="Over 200 applicants")
+        jobs = {j["title"]: j for j in self.get("/api/jobs?status=all")["jobs"]}
+        self.assertEqual((jobs["QA Engineer Early"]["applicants"], jobs["QA Engineer Early"]["applicants_level"]),
+                         ("Be an early applicant", "few"))
+        self.assertEqual(jobs["QA Engineer Busy"]["applicants_level"], "many")
+        self.assertEqual((jobs["Software Tester"]["applicants"], jobs["Software Tester"]["applicants_level"]),
+                         ("", ""))
 
     def test_manual_apply_needs_a_web_link(self):
         for url in ("", "jobs.example/1", "file:///C:/x.html"):

@@ -36,6 +36,11 @@
   --warning:      #d97706; --warning-soft: #fffbeb; --warning-text: #92400e;
   --danger:       #dc2626; --danger-soft:  #fef2f2; --danger-text:  #991b1b;
   --accent:       #ea580c; --accent-soft:  rgba(234,88,12,0.1); --accent-text: #c2410c;
+  /* Color coding (job cards, Filter Review reasons) */
+  --info:   #2563eb; --info-soft:   #eff6ff; --info-text:   #1e40af;
+  --violet: #7c3aed; --violet-soft: #f5f3ff; --violet-text: #5b21b6;
+  --teal:   #0d9488; --teal-soft:   #f0fdfa; --teal-text:   #115e59;
+  --pink:   #db2777; --pink-soft:   #fdf2f8; --pink-text:   #9d174d;
 
   /* Shadows */
   --shadow-sm: 0 1px 2px rgba(0,0,0,0.06);
@@ -83,6 +88,10 @@
   --warning: #f59e0b; --warning-soft: rgba(245,158,11,0.15);  --warning-text: #fcd34d;
   --danger:  #ef4444; --danger-soft:  rgba(239,68,68,0.15);   --danger-text:  #fca5a5;
   --accent:  #f97316; --accent-soft:  rgba(249,115,22,0.16);  --accent-text:  #fdba74;
+  --info:   #3b82f6; --info-soft:   rgba(59,130,246,0.16); --info-text:   #93c5fd;
+  --violet: #8b5cf6; --violet-soft: rgba(139,92,246,0.18); --violet-text: #c4b5fd;
+  --teal:   #14b8a6; --teal-soft:   rgba(20,184,166,0.15); --teal-text:   #5eead4;
+  --pink:   #ec4899; --pink-soft:   rgba(236,72,153,0.15); --pink-text:   #f9a8d4;
 
   --shadow-sm: 0 1px 2px rgba(0,0,0,0.5);
   --shadow:    0 1px 4px rgba(0,0,0,0.6);
@@ -1135,9 +1144,59 @@ input[type="range"] { accent-color: var(--primary); width: 100%; }
 }
 .chip.primary { background: var(--primary-soft); color: var(--primary-text); }
 .chip.good    { background: var(--success-soft); color: var(--success-text); }
-.chip.top     { background: var(--accent-soft);  color: var(--accent-text); font-weight: 600; }
+.chip.top     { background: var(--violet-soft);  color: var(--violet-text); font-weight: 700; }
 .chip.bad     { background: var(--danger-soft);  color: var(--danger-text); }
 .chip.warn    { background: var(--warning-soft); color: var(--warning-text); }
+.chip.new     { background: var(--success);      color: #fff; font-weight: 700; letter-spacing: .02em; }
+.chip.info    { background: var(--info-soft);    color: var(--info-text); }
+.chip.teal    { background: var(--teal-soft);    color: var(--teal-text); }
+.chip.muted   { background: var(--chip-bg);      color: var(--text-muted); }
+.chip.offer   { background: var(--success);      color: #fff; font-weight: 700; }
+
+/* ===================================================== COLOR CODING (job cards, Filter Review) */
+/* A stripe on the card's left edge: violet = top company, green = new (posted in the last 24 h);
+   in Filter Review the reason's color. Faded = closed or archived. */
+.job-card.stripe-top { --stripe: var(--violet); }
+.job-card.stripe-new { --stripe: var(--success); }
+.job-card.stripe-top::before, .job-card.stripe-new::before, .job-card.rk-card::before {
+  content: "";
+  position: absolute;
+  left: -1px; top: -1px; bottom: -1px;
+  width: 4px;
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+  background: var(--stripe);
+}
+.job-card.dim { opacity: .6; }
+.job-card.dim:hover { opacity: 1; }
+.job-meta-text.fresh { color: var(--success-text); font-weight: 700; }
+/* Filter Review reason kinds */
+.rk-time     { --stripe: var(--text-dim); }
+.rk-place    { --stripe: var(--info); }
+.rk-title    { --stripe: var(--teal); }
+.rk-hardware { --stripe: var(--warning); }
+.rk-excluded { --stripe: var(--danger); }
+.rk-agency   { --stripe: var(--violet); }
+.rk-language { --stripe: var(--pink); }
+.chip.rk { margin-right: 6px; }
+.chip.rk-time     { background: var(--chip-bg);      color: var(--text-muted); }
+.chip.rk-place    { background: var(--info-soft);    color: var(--info-text); }
+.chip.rk-title    { background: var(--teal-soft);    color: var(--teal-text); }
+.chip.rk-hardware { background: var(--warning-soft); color: var(--warning-text); }
+.chip.rk-excluded { background: var(--danger-soft);  color: var(--danger-text); }
+.chip.rk-agency   { background: var(--violet-soft);  color: var(--violet-text); }
+.chip.rk-language { background: var(--pink-soft);    color: var(--pink-text); }
+.color-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  max-width: 1200px;
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.color-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.lg-stripe { display: inline-block; width: 4px; height: 14px; border-radius: 2px; background: var(--stripe); }
 button.chip { cursor: pointer; transition: background 0.15s, color 0.15s; }
 button.chip:hover { background: var(--chip-hover); }
 button.chip.primary:hover { background: var(--primary-soft); filter: brightness(1.1); }
