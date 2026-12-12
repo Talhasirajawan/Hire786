@@ -48,8 +48,10 @@ PROFILE_FILES = {
     "profile_data": "profile_data.json",
     "experience_data": "experience_data.json",
 }
-SORTS = {"ai": ("CASE WHEN ai_qa='yes' AND ai_german='none' THEN 0 WHEN ai_qa='yes' AND ai_german='nice' THEN 1 "
-               "WHEN ai_qa='yes' THEN 2 WHEN ai_qa='no' THEN 4 ELSE 3 END, "
+# AI rank: QA + English OK first, newest day first. A job the AI has not ranked yet sorts by its rules verdict
+# (English OK -> with the best), so fresh jobs never sink below old ones while they wait for the ranking.
+SORTS = {"ai": ("CASE WHEN ai_qa='yes' AND ai_german='none' THEN 0 WHEN ai_qa IS NULL AND english_ok=1 THEN 0 "
+               "WHEN ai_qa='yes' AND ai_german='nice' THEN 1 WHEN ai_qa='yes' THEN 2 WHEN ai_qa='no' THEN 4 ELSE 3 END, "
                "substr(COALESCE(NULLIF(posted,''), first_seen), 1, 10) DESC, COALESCE(ai_fit, -1) DESC, score DESC"),
          "score": "score DESC, COALESCE(NULLIF(posted,''), first_seen) DESC",
          "newest": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
@@ -187,6 +189,7 @@ class Runner:
         self.http_factory = http_factory
         self.after_run = None  # called with (result, options) after a run that did not fail (AI ranking)
         self.lock = threading.Lock()
+        self.sync_lock = threading.Lock()  # one cloud merge at a time (a run's and CloudSync's)
         self.thread = None
         self.run = None
         self.log = deque(maxlen=800)
@@ -233,9 +236,13 @@ class Runner:
         except Exception as e:
             log.info("cloud sync skipped: %s", redact(f"{type(e).__name__}: {e}")[:200])
             return
+        if n.get("unchanged"):
+            log.info("cloud sync: no new cloud run since the last sync")
+            return n
         log.info("cloud sync: %d new, %d updated", n["new"], n["updated"])
         if n["new"] or n["updated"]:
             rescore_all(db, cfg)
+        return n
 
     def _work(self, opts):
         from .pipeline import Run, rescore_all
@@ -250,7 +257,8 @@ class Runner:
             http = (self.http_factory or Http)(cfg)
             size = opts.get("size") or "auto"
             if not dry and not opts.get("backfill_only"):
-                self._sync_cloud(cfg, db, http)
+                with self.sync_lock:
+                    self._sync_cloud(cfg, db, http)
             run = Run(cfg, db, http, force=bool(opts.get("force")), size=size)
             self.run = run
             self.state["run_ts"] = run.ts
@@ -556,6 +564,44 @@ class AutoRun(threading.Thread):
             time.sleep(30)
 
 
+class CloudSync(threading.Thread):
+    """While the dashboard is open: every sync.check_minutes (15) merge the cloud run's new jobs (sync.url; an
+    unchanged snapshot is not downloaded, see pipeline.sync_from), then `after_sync` (the AI ranks what waits).
+    The first check runs when the dashboard opens. The page polls `state` via /api/run and reloads on a merge."""
+
+    def __init__(self, store, runner, http_factory=None, after_sync=None):
+        super().__init__(daemon=True)
+        self.store, self.runner, self.http_factory, self.after_sync = store, runner, http_factory, after_sync
+        self.state = {"checked": None, "merged": None, "new": 0}  # merged: last sync that brought new / updated jobs
+
+    def check(self):
+        cfg = self.store.load()
+        if (cfg.get("sync") or {}).get("url") and not self.runner.state["running"]:  # a run merges first itself
+            with self.runner.sync_lock:
+                db = DB(cfg["db_path"])
+                try:
+                    n = Runner._sync_cloud(cfg, db, (self.http_factory or Http)(cfg))
+                finally:
+                    db.con.close()
+            self.state["checked"] = _now()
+            if n and (n["new"] or n["updated"]):
+                self.state.update(merged=_now(), new=n["new"])
+        if self.after_sync:
+            self.after_sync()
+
+    def run(self):
+        while True:
+            try:
+                self.check()
+            except Exception:
+                log.exception("cloud sync check failed")
+            try:
+                minutes = float((self.store.load().get("sync") or {}).get("check_minutes") or 15)
+            except Exception:
+                minutes = 15
+            time.sleep(max(0.05, minutes) * 60)
+
+
 # --------------------------------------------------------------------------- HTTP
 def _progress(process):
     """STAGE / READY / APPLIED lines of an application run (empty without a log)."""
@@ -620,6 +666,13 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         if s["enabled"] and s["auto_after_run"] and not opts.get("dry_run") and not result.get("cancelled"):
             ranker.start()
     runner.after_run = rank_after_run
+
+    def rank_waiting():
+        """After a cloud sync and when the dashboard opens: the AI ranks every job that waits (ranking.auto_after_run)."""
+        s = ranking.settings(store.load())
+        if s["enabled"] and s["auto_after_run"] and not runner.state["running"] and ranker.pending():
+            ranker.start()
+    cloud = CloudSync(store, runner, http_factory, after_sync=rank_waiting)
     defaults_dir = profile_dir / "defaults"
     with profile_lock:
         defaults_dir.mkdir(parents=True, exist_ok=True)
@@ -635,6 +688,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
     browser_lock = threading.Lock()
     if auto_run:
         sched.start()
+        cloud.start()
 
     class H(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype="application/json", extra=None):
@@ -860,7 +914,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                             profiles[name] = profile
                     return self._json({"profiles": profiles})
                 if u.path == "/api/run":
-                    return self._json(runner.status(qs.get("after", 0)))
+                    return self._json({**runner.status(qs.get("after", 0)), "sync": cloud.state})
                 if u.path == "/api/rank":
                     return self._json({**ranker.status(), "enabled": bool(ranking.settings(c)["enabled"])})
                 if u.path == "/api/stats":
@@ -1154,6 +1208,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
     srv.daemon_threads = True
     srv.runner = runner
     srv.ranker = ranker
+    srv.cloud = cloud
     return srv
 
 

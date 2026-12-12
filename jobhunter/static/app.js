@@ -1907,13 +1907,22 @@ function poll(){
   }, 700);
 }
 
-// The server also starts runs on its own (dashboard.auto_run_hours). Check now and then so those show up live
-// and the job list refreshes when they finish, without a page reload.
-let lastFinished = null;
+// The server also starts runs on its own (dashboard.auto_run_hours) and merges the cloud run's new jobs
+// (CloudSync, every sync.check_minutes). Check now and then so those show up live and the job list refreshes,
+// without a page reload.
+let lastFinished = null, lastSyncMerged = null;
+const pageLoadedAt = Date.now();
 setInterval(async () => {
   if(polling) return;
   try {
     const s = await api("/api/run?after=" + seq);
+    const merged = (s.sync || {}).merged || null;  // when the last merge brought new or updated jobs
+    if(merged && merged !== lastSyncMerged && new Date(merged).getTime() > pageLoadedAt){
+      if(s.sync.new) toast(`${s.sync.new} new job${s.sync.new === 1 ? "" : "s"} from the cloud`);
+      if(jobsLike(currentView)) loadJobs(true);
+      refreshRank();  // the AI ranking starts right after a merge
+    }
+    lastSyncMerged = merged;
     if(s.running){
       renderRun(s);
       poll();

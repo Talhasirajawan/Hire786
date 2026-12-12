@@ -111,9 +111,11 @@ Details are fetched only for jobs not already known. Company feeds mark vanished
 ## Cloud fetch every 2 hours (GitHub Actions, free on public repos)
 `.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 2 hours and stores the database as
 `jobs.db.gz` on the repo's `data` branch (one file, replaced each run). `Play.bat` runs `main.py sync` before the
-dashboard, and every dashboard run (the Run button; `dashboard.auto_run_hours: 0` = no timed runs) merges it first: new
-jobs are added to your local `data/jobs.db`, merged jobs are rescored with your local company sizes, your statuses
-and notes stay local, and sources the cloud fetched recently are skipped.
+dashboard, the open dashboard checks for a new cloud run every `sync.check_minutes` (15; the 27 MB file is downloaded
+only when it changed), and every dashboard run (the Run button; `dashboard.auto_run_hours: 0` = no timed runs)
+merges it first: new jobs are added to your local `data/jobs.db`, merged jobs are rescored with your local company
+sizes, your statuses and notes stay local, and sources the cloud fetched recently are skipped. When new jobs arrive
+the page says so, reloads the list and the AI ranks them.
 
 1. Settings › Secrets and variables › Actions: add `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`, `JOOBLE_API_KEY`.
 2. Actions › Fetch jobs › Run workflow, once, to test it and create the `data` branch.
@@ -141,11 +143,13 @@ Claude (Haiku by default, your own Claude Code login, as for the applier) reads 
 says per job: software QA or not (factory, lab and hardware quality roles are not), how much German it needs, fit
 0-100 against your profile, and a one-line reason. Each job is ranked once and the answer is kept; the cloud sync
 never overwrites it. The dashboard sorts by **AI rank** (software QA without German first, then German a plus,
-then German required, each newest first, best fit first within a day), shows an AI pill on every card (hover for
-the reason) and hides jobs that are not QA (switch "Hide non-QA (AI)" off to see them).
+then German required, each newest first, best fit first within a day; a job not ranked yet that the rules call
+English OK sorts with the first group, so new jobs never wait at the bottom), shows an AI pill on every card (hover
+for the reason) and hides jobs that are not QA (switch "Hide non-QA (AI)" off to see them).
 
-Ranking runs after every dashboard run, from the **Rank with AI (N)** button, or with `python main.py rank`; never in
-the GitHub cloud run. It saves after every batch; a Claude usage limit stops it with a message, and the next run goes
+Ranking starts by itself (`ranking.auto_after_run`) when the dashboard opens, after a cloud sync brings new jobs and
+after every dashboard run; also from the **Rank with AI (N)** button, or with `python main.py rank`; never in the
+GitHub cloud run. It saves after every batch; a Claude usage limit stops it with a message, and the next run goes
 on. Claude gets job titles, companies, locations, the start of each ad and your profile summary (job titles, skills,
 languages, no contact details). Settings: `ranking:` in config.yaml (`enabled: false` turns it off).
 

@@ -65,6 +65,33 @@ class Merge(unittest.TestCase):
         self.assertEqual(jobs["https://x/new"]["status"], "new")
         self.assertEqual(self.local.meta_get("last_run_ts"), "2026-11-30T11:00:00+00:00")
 
+    def test_unchanged_snapshot_is_not_downloaded_again(self):
+        """The open dashboard checks every few minutes: GitHub answers 304 (nothing sent) until a new cloud run."""
+        add(self.cloud, "https://x/1")
+        snap = os.path.join(self.dir, "s.db.gz")
+        self.cloud.snapshot(snap)
+        body = open(snap, "rb").read()
+
+        class Http:
+            def __init__(self):
+                self.sent = []
+
+            def get(self, url, headers=None, **kw):
+                tag = (headers or {}).get("If-None-Match")
+                self.sent.append(tag)
+                if tag == '"v1"':
+                    return SimpleNamespace(status_code=304, headers={}, content=b"", raise_for_status=lambda: None)
+                return SimpleNamespace(status_code=200, headers={"ETag": '"v1"'}, content=body,
+                                       raise_for_status=lambda: None)
+
+        http = Http()
+        self.assertEqual(sync_from("https://raw/jobs.db.gz", self.local, http)["new"], 1)
+        again = sync_from("https://raw/jobs.db.gz", self.local, http)
+        self.assertEqual((again["new"], again["updated"], again.get("unchanged")), (0, 0, True))
+        self.assertEqual(http.sent, [None, '"v1"'])                       # asked "changed since v1?" the 2nd time
+        self.local.clear()                                                # a cleared database downloads it again
+        self.assertEqual(sync_from("https://raw/jobs.db.gz", self.local, http)["new"], 1)
+
     def test_cloud_applicant_note_reaches_the_local_copy(self):
         add(self.local, "https://li/7", source="linkedin", ts="2026-11-30T08:00:00+00:00")
         add(self.cloud, "https://li/7", source="linkedin", ts="2026-11-30T11:00:00+00:00")

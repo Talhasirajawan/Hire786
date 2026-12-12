@@ -279,22 +279,34 @@ class Run:
 
 
 # --------------------------------------------------------------------------- cloud sync
+SYNC_ETAG = "sync_etag"  # meta key: the version (HTTP ETag) of the cloud snapshot merged last
+
+
 def sync_from(source, db, http, by_content=True):
     """Merge the cloud run's database snapshot (jobs.db.gz on the repo's data branch: a URL or a local path)
-    into db. Your statuses and notes are kept (see DB.merge_from). Returns the merge counts."""
+    into db. Your statuses and notes are kept (see DB.merge_from). Returns the merge counts; a URL whose snapshot
+    has not changed since the last merge is not downloaded again (ETag): {"unchanged": True, "new": 0, ...}."""
+    etag = None
     if source.startswith(("http://", "https://")):
-        r = http.get(source)
+        known = db.meta_get(SYNC_ETAG)
+        r = http.get(source, **({"headers": {"If-None-Match": known}} if known else {}))
+        if r.status_code == 304:
+            return {"new": 0, "updated": 0, "runs": 0, "unchanged": True}
         r.raise_for_status()
-        data = r.content
+        data, etag = r.content, r.headers.get("ETag")
     else:
         data = Path(source).read_bytes()
     fd, tmp = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     try:
         Path(tmp).write_bytes(gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data)
-        return db.merge_from(tmp, by_content)
+        counts = db.merge_from(tmp, by_content)
     finally:
         os.remove(tmp)
+    if etag:  # only after a merge that worked
+        db.meta_set(SYNC_ETAG, etag)
+        db.commit()
+    return counts
 
 
 # --------------------------------------------------------------------------- re-scoring

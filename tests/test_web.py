@@ -588,12 +588,64 @@ class DashboardTest(unittest.TestCase):
                                (qa, german, ids[name]))
         db.commit()
         jobs = self.get("/api/jobs?status=all&sort=ai&ai_hide_nonqa=1")["jobs"]
-        self.assertEqual([j["id"] for j in jobs][:4], [ids["B"], ids["C"], ids["A"], ids["E"]])
+        mine = [j["id"] for j in jobs if j["id"] in ids.values()]  # setUp's unranked English OK job sorts with B
+        self.assertEqual(mine, [ids["B"], ids["C"], ids["A"], ids["E"]])   # E: not ranked, language unclear
         self.assertNotIn(ids["D"], [j["id"] for j in jobs])
         self.assertEqual(jobs[0]["ai_qa"], "yes")
         self.assertEqual(jobs[0]["ai_fit"], 70)
         jobs = self.get("/api/jobs?status=all&sort=ai")["jobs"]
         self.assertEqual(jobs[-1]["id"], ids["D"])
+
+    def _cloud_snapshot_with(self, company):
+        """A cloud snapshot (sync.url = a local file) holding one new job at `company`."""
+        cloud = DB(os.path.join(self.dir, "cloud.db"))
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        j = scoring.enrich(Job(source="adzuna", title="QA Automation Engineer (m/w/d)", company=company,
+                               location="Berlin", url="https://x/fresh", description="English is our working language."),
+                           cfg)
+        cloud.upsert(j, "https://x/fresh", "fresh", "2026-01-01T00:00:00")
+        snap = os.path.join(self.dir, "jobs.db.gz")
+        cloud.snapshot(snap)
+        cloud.con.close()
+        self._set_sync(snap)
+
+    def test_open_dashboard_merges_new_cloud_jobs_and_ranks_them(self):
+        """No run needed: the open dashboard pulls the cloud run's new jobs and the AI ranks them right away."""
+        self.set_ranking(auto_after_run=True)
+        self._cloud_snapshot_with("Fresh GmbH")
+        self.srv.cloud.check()
+        sync = self.get("/api/run")["sync"]
+        self.assertEqual(sync["new"], 1)
+        self.assertTrue(sync["merged"])
+        self.assertEqual(self.wait_rank()["pending"], 0)
+        fresh = [j for j in self.get("/api/jobs?status=all")["jobs"] if j["company"] == "Fresh GmbH"]
+        self.assertEqual(fresh[0]["ai_qa"], "yes")
+        merged = sync["merged"]
+        self.srv.cloud.check()                                     # nothing new: the page does not reload
+        self.assertEqual(self.get("/api/run")["sync"]["merged"], merged)
+
+    def test_open_dashboard_ranks_waiting_jobs_only_when_auto_is_on(self):
+        self.srv.cloud.check()                                     # auto_after_run off (setUp): nothing starts
+        time.sleep(0.2)
+        self.assertIsNone(self.get("/api/rank")["started"])
+        self.set_ranking(auto_after_run=True)
+        self.srv.cloud.check()                                     # no sync.url: still ranks the waiting jobs
+        self.assertEqual(self.wait_rank()["pending"], 0)
+
+    def test_ai_sort_keeps_fresh_unranked_english_jobs_up_front(self):
+        """Jobs the AI has not ranked yet but the rules call English OK sort with the best by date, so new jobs
+        never sink below old ones while they wait for the ranking."""
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        db = DB(cfg["db_path"])
+        old = add_job(db, "Ranked old", "2026-12-01")
+        fresh = add_job(db, "Fresh not ranked", "2026-12-12")
+        unclear = add_job(db, "Fresh language unclear", "2026-12-12")
+        db.con.execute("UPDATE jobs SET ai_qa='yes', ai_german='none', ai_fit=90, english_ok=1 WHERE id=?", (old,))
+        db.con.execute("UPDATE jobs SET english_ok=1 WHERE id=?", (fresh,))
+        db.commit()
+        ids = [j["id"] for j in self.get("/api/jobs?status=all&sort=ai")["jobs"]]
+        self.assertLess(ids.index(fresh), ids.index(old))
+        self.assertLess(ids.index(old), ids.index(unclear))
 
     def test_rank_api_start_status(self):
         self.assertEqual(self.get("/api/rank")["pending"], 2)

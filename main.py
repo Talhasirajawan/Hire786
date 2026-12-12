@@ -95,6 +95,8 @@ def cmd_sync(a, cfg):
         n = sync_from(source, DB(cfg["db_path"]), Http(cfg), by_content=cfg.get("dedupe_by_content", True))
     except Exception as e:
         return print(f"sync: skipped, could not load {source} ({type(e).__name__}: {e})")
+    if n.get("unchanged"):
+        return print("sync: no new cloud run since the last sync")
     print(f"sync: {n['new']} new jobs, {n['updated']} updated, {n['runs']} cloud runs")
     if n["new"] or n["updated"]:  # the cloud has no AI company sizes: score merged jobs with the local ones
         print(f"rescored {rescore_all(DB(cfg['db_path']), cfg)} jobs")

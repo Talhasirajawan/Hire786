@@ -214,10 +214,12 @@ dashboard:
   rescore_on_save: true
 
 # Cloud fetch: .github/workflows/fetch-jobs.yml runs every 2 hours on GitHub and keeps the database on the repo's
-# `data` branch. `main.py sync` (Play.bat) and every dashboard run merge it into data/jobs.db; your statuses
-# and notes stay local. url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz  (empty = off)
+# `data` branch. `main.py sync` (Play.bat), the open dashboard (every check_minutes) and every dashboard run merge
+# it into data/jobs.db; your statuses and notes stay local. The snapshot is downloaded only when it changed.
+# url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz  (empty = off)
 sync:
   url: https://raw.githubusercontent.com/Talhasirajawan/hire786/data/jobs.db.gz
+  check_minutes: 15       # the open dashboard looks for a new cloud run this often
 
 # Generate application: tailored CV + cover letter via Claude Code (`claude -p`) on this computer's own Claude
 # login (Pro/Max). Your profile: Settings › Application profile. Output: data/applications/ (git-ignored).
@@ -243,4 +245,4 @@ ranking:
   effort: low
   batch_size: 25          # jobs per Claude call
   desc_chars: 1500        # how much of each ad Claude reads
-  auto_after_run: true    # rank the new jobs when a dashboard run finishes
+  auto_after_run: true    # rank new jobs by themselves: when the dashboard opens, after a cloud sync and a run
