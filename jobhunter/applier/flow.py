@@ -349,8 +349,10 @@ def agent_finish(report, *, job, facts, files, cfg, port, claude_run=None):
     tmp = Path(tempfile.mkdtemp(prefix="hiretron_agent_"))
     mcp = tmp / "mcp.json"
     _mcp_config(mcp, port)
+    s = run.settings(cfg)
     try:
-        answer = (claude_run or claude.run)(request, model=run.settings(cfg)["model"], effort="low", timeout=600,
+        answer = (claude_run or claude.run)(request, model=s["model"], effort=s["effort"],
+                                            timeout=max(600, 2 * int(s["timeout_seconds"])),
                                             workdir=tmp / "claude", system=claude.agent_system_prompt(),
                                             schema=claude.AGENT_SCHEMA, mcp_config=mcp,
                                             allowed_tools=["mcp__playwright"], cwd=folder)
@@ -381,6 +383,8 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
     Prints STAGE / READY / APPLIED lines through `out`. Returns the READY report (plus "applied")."""
     from . import build, claude, run
     from .browser import HiretronBrowser
+    if model:  # the model picked for this job also answers the form questions and finishes the form
+        cfg = {**(cfg or {}), "applier": {**((cfg or {}).get("applier") or {}), "model": model}}
     browser = browser or HiretronBrowser(cfg, data_dir)
     url = job.get("apply_url") or job.get("url") or ""
 

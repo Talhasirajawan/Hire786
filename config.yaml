@@ -224,9 +224,9 @@ sync:
 # Generate application: tailored CV + cover letter via Claude Code (`claude -p`) on this computer's own Claude
 # login (Pro/Max). Your profile: Settings › Application profile. Output: data/applications/ (git-ignored).
 applier:
-  model: sonnet           # sonnet | opus (the dashboard can pick per job)
-  effort: medium
-  timeout_seconds: 300
+  model: opus             # opus | sonnet (the dashboard can pick per job; that model also answers and finishes the form)
+  effort: max             # low | medium | high | xhigh | max: CV, cover letter, form answers and the form agent
+  timeout_seconds: 1200   # per Claude call (the form agent gets twice this); max effort thinks long
   latex_cmd: ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"]
   browser_path: ""        # Microsoft Edge for the HIRETRON browser ("" = the standard install path)
   browser_port: 9333      # local debugging port of the HIRETRON browser (127.0.0.1 only)

@@ -1601,8 +1601,8 @@ function createJobCard(j){
   };
   // Claude applier choices
   const modelSel = el("select", "ai-app-model");
-  modelSel.title = "Claude model: Sonnet uses less of your plan's limit, Opus writes best";
-  for(const [v, t] of [["sonnet", "Sonnet"], ["opus", "Opus"]]){
+  modelSel.title = "Claude model (max effort): Opus writes best, Sonnet uses less of your plan's limit";
+  for(const [v, t] of [["opus", "Opus"], ["sonnet", "Sonnet"]]){
     const o = el("option", "", t); o.value = v; modelSel.appendChild(o);
   }
   actLeft.appendChild(modelSel);

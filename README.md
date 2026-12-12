@@ -175,7 +175,12 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    Personal questions (salary, visa, gender, ...) come from your own `personal_information.json` and are never sent
    to Claude. Salary: the range the ad gives, else your `expected_salary` range ("55000 to 65000"); a field that
    takes one number gets the middle (60000); a monthly field gets it divided by 12. Hourly or daily rates come only
-   from `expected_hourly_rate` (else left for you). Street, postal code and city fill separate fields. What the rules
+   from `expected_hourly_rate` (else left for you). Street, postal code and city fill separate fields. Dropdowns are
+   chosen like a person does, also the searchable ones Greenhouse and many other sites build from a text box: open
+   the list, click the option (several for "select all that apply"), type to search when the list fills only while
+   typing (a city). Where two options could mean your answer ("No, I am an EU citizen" / "No, I hold a permit"),
+   nothing is guessed. A dropdown that asks to keep your data for later ("Stay in the know", talent pool) counts as
+   consent: never answered for you. What the rules
    cannot do (custom dropdowns, leftover questions, an Apply flow it does not recognise) is finished by Claude as
    a browser agent in the same window (Claude Code with the Playwright browser tool, on your plan; it reads the
    page, so it sees what is already filled in, personal answers included; it may upload files only from the
@@ -183,8 +188,9 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    Fields left over get a red outline; consent boxes stay for you. Email applications: the
    email is prepared in Gmail (or as a draft in your mail program) with both PDFs attached;
 4. stops. The card says **Application filled – ready to submit** and lists what needs you. Change anything in the
-   window yourself, then submit. When the site shows its thank-you page, HIRETRON marks the job Applied and saves
-   the answers you typed or changed in `data/applier/answers.json` (local, never sent to Claude), so the same
+   window yourself, then submit. When the site shows its thank-you page (watched for 30 minutes after the card says
+   ready), HIRETRON marks the job Applied and saves the answers you typed, picked or changed (dropdowns included) in
+   `data/applier/answers.json` (local, never sent to Claude), so the same
    question is filled for you next time (personal questions only on the exact same wording; never files, consent
    boxes, profile fields or a yearly salary, which is worked out per job).
 

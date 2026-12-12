@@ -194,6 +194,65 @@ class FormLogic(unittest.TestCase):
         self.assertEqual([(x["id"], x["reason"]) for x in p["left"]],
                          [("q1", "no answer"), ("q2", "no answer"), ("q3", "no answer")])
 
+    def test_input_dropdowns_are_choice_questions(self):
+        # React-Select and the like: options are read by opening the list; a list that fills only while typing
+        # (a city search) has none yet
+        fields = [field("Can you commute?", kind="combo", fid="c1", options=["Yes", "No"]),
+                  field("Languages (select all that apply)", kind="combo", fid="c2",
+                        options=["English", "German", "French"]),
+                  field("Nearest office", kind="combo", fid="c3")]
+        p = forms.plan(fields, {}, [])
+        self.assertEqual([(q["id"], q["kind"], q["options"]) for q in p["ask_claude"]],
+                         [("c1", "combo", ["Yes", "No"]), ("c2", "combo", ["English", "German", "French"]),
+                          ("c3", "combo", [])])
+        p = forms.plan(fields, {}, [], claude_answers={"c1": "yes", "c2": "English; German", "c3": "Berlin"})
+        self.assertEqual([(a["id"], a["value"]) for a in p["actions"]],
+                         [("c1", "Yes"), ("c2", "English; German"), ("c3", "Berlin")])
+        p = forms.plan(fields[:1], {}, [], claude_answers={"c1": "Maybe"})
+        self.assertEqual([(x["id"], x["reason"]) for x in p["left"]], [("c1", "no answer")])
+        p = forms.plan([field("How did you hear about us?*", kind="combo", options=["Referral", "Job Board - LinkedIn"])],
+                       {"found_via": "LinkedIn"}, [])
+        self.assertEqual([a["value"] for a in p["actions"]], ["Job Board - LinkedIn"])
+
+    def test_profile_value_that_is_none_of_the_options_makes_it_a_question(self):
+        # "location" in the label makes this the city field, but no option is a city: Claude picks one
+        relocate = field("Do you currently live or are you willing to relocate to the job's location?*", kind="combo",
+                         fid="r1", options=["I currently live in this job's location.",
+                                            "I am willing to relocate to this job's location.",
+                                            "I do not live and not willing to relocate to this job's location."])
+        country = field("Country*", kind="select", fid="c1", options=["France", "Germany"])
+        p = forms.plan([relocate, country], VALUES, [])
+        self.assertEqual([q["id"] for q in p["ask_claude"]], ["r1", "c1"])
+        p = forms.plan([field("City", kind="combo", fid="c2", options=["Hamburg", "Berlin (Mitte)"])], VALUES, [])
+        self.assertEqual([(a["id"], a["value"], a["source"]) for a in p["actions"]],
+                         [("c2", "Berlin (Mitte)", "profile")])
+
+    def test_pick_option_matches_whole_words_and_never_guesses_between_two_noes(self):
+        self.assertIsNone(forms.pick_option(["I do not know", "Yes"], "No"))
+        self.assertEqual(forms.pick_option(["Female", "Male (he/him)"], "Male"), "Male (he/him)")
+        self.assertEqual(forms.pick_option(["Yes, I need a visa", "No, I hold a valid work permit"], "No"),
+                         "No, I hold a valid work permit")
+        self.assertIsNone(forms.pick_option(["Yes", "No, I am an EU citizen", "No, I hold a work permit"], "No"))
+        self.assertEqual(forms.pick_option(["New Berlin, Wisconsin", "Berlin, Germany"], "Berlin"), "Berlin, Germany")
+        self.assertEqual(forms.pick_many(["English", "German", "French"], "English, German"), ["English", "German"])
+        long = "No, because I hold a valid work permit (student permit)."
+        self.assertEqual(forms.pick_many(["Yes", long], long), [long])
+        self.assertEqual(forms.pick_many(["Yes", "No"], "Maybe"), [])
+
+    def test_stay_in_touch_dropdowns_are_consent_and_citizenship_is_personal(self):
+        yes = "Yes, I would like to stay in touch about future job opportunities."
+        self.assertEqual(forms.classify(field("Stay in the know!*", kind="combo", options=[yes, "No"])), "consent")
+        self.assertEqual(forms.classify(field("Updates", kind="combo", options=[yes, "No"])), "consent")
+        self.assertEqual(forms.classify(field("Do you accept our privacy policy?", kind="select",
+                                              options=["Yes", "No"])), "consent")
+        self.assertEqual(forms.classify(field("How did you hear about us?", kind="combo",
+                                              options=["Talent pool", "LinkedIn"])), "found_via")
+        self.assertEqual(forms.classify(field("Your Citizenship(s) (select all that apply)*", kind="combo")),
+                         "sensitive")
+        saved = answers.remember([], "Stay in the know!*", yes, "combo")
+        p = forms.plan([field("Stay in the know!*", kind="combo", options=[yes, "No"])], VALUES, saved)
+        self.assertEqual((p["actions"], [x["reason"] for x in p["left"]]), ([], ["consent"]))
+
     def test_sensitive_from_personal_file(self):
         personal = {"expected_salary": "55000", "sponsorship_needed": False, "gender": "Male",
                     "date_of_birth": "01.01.1990"}
@@ -402,6 +461,7 @@ class FlowLogic(unittest.TestCase):
                                    files={"cv": "C:/a/Alex_Muster_CV.pdf", "letter": "C:/a/Alex_Muster_Cover_Letter.pdf"},
                                    cfg={}, port=9333, claude_run=fake_run)
         stdin, kw = calls[0]
+        self.assertEqual((kw["model"], kw["effort"], kw["timeout"]), ("opus", "max", 2400))  # the applier's settings
         self.assertIn("How did you hear about us?", stdin)
         self.assertIn("Alex_Muster_CV.pdf", stdin)
         self.assertNotIn("expected_salary", stdin)
@@ -496,6 +556,97 @@ class EmailDraft(unittest.TestCase):
         self.assertEqual([part.get_filename() for part in msg.iter_attachments()], ["A_CV.pdf", "A_Cover_Letter.pdf"])
 
 
+# A small stand-in for React-Select as Greenhouse job boards use it: the input's value stays empty, the choice shows
+# next to it, the options exist only while the list is open (the city list only after typing), and a hidden required
+# input sits next to each dropdown.
+REACT_SELECT = r"""<html><body><form>
+<label for="fn">First name</label><input id="fn">
+<div><label id="q1-label" for="q1">Can you commute to Düsseldorf?*</label><div class="rs" data-id="q1" data-options="Yes|No"></div></div>
+<div><label id="q2-label" for="q2">Which language(s) can you write and speak fluently?*</label>
+<div class="rs" data-id="q2" data-multi="1" data-options="English|German|French"></div></div>
+<div><label id="q3-label" for="q3">How did you hear about us?*</label>
+<div class="rs" data-id="q3" data-options="Referral|Job Board - LinkedIn|Other"></div></div>
+<div><label id="q4-label" for="q4">Location (City)*</label>
+<div class="rs" data-id="q4" data-async="1" data-options="New Berlin, Wisconsin, United States|Berlin, Germany|Hamburg, Germany"></div></div>
+<div><label id="q5-label" for="q5">Stay in the know!*</label>
+<div class="rs" data-id="q5" data-options="Yes, I would like to stay in touch about future job opportunities.|No, thank you."></div></div>
+</form><script>
+for (const rs of document.querySelectorAll('.rs')) {
+  const id = rs.dataset.id, multi = !!rs.dataset.multi, isAsync = !!rs.dataset.async;
+  const all = rs.dataset.options.split('|');
+  rs.innerHTML = '<div class="select__control"><div class="select__value-container">'
+    + '<div class="select__input-container" data-value=""><input id="' + id + '" role="combobox" type="text"'
+    + ' aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="' + id + '-label"'
+    + ' autocomplete="off"></div></div><div class="select__indicators">v</div></div>'
+    + '<input class="requiredInput" tabindex="-1" aria-hidden="true" required value="">';
+  const input = rs.querySelector('input[role=combobox]'), box = rs.querySelector('.select__value-container');
+  const hidden = rs.querySelector('.requiredInput');
+  let chosen = [], menu = null;
+  const render = () => {
+    box.querySelectorAll('.select__placeholder, .select__single-value, .select__multi-value').forEach(e => e.remove());
+    const at = box.querySelector('.select__input-container');
+    if (!chosen.length && !input.value) {
+      const ph = document.createElement('div');
+      ph.className = 'select__placeholder'; ph.id = 'react-select-' + id + '-placeholder'; ph.textContent = 'Select...';
+      box.insertBefore(ph, at);
+    } else if (multi) {
+      for (const c of chosen) {
+        const chip = document.createElement('div');
+        chip.className = 'select__multi-value';
+        chip.innerHTML = '<div class="select__multi-value__label"></div><div role="button" aria-label="Remove"></div>';
+        chip.firstChild.textContent = c;
+        box.insertBefore(chip, at);
+      }
+    } else if (chosen.length && !input.value) {
+      const v = document.createElement('div');
+      v.className = 'select__single-value'; v.textContent = chosen[0];
+      box.insertBefore(v, at);
+    }
+    hidden.value = chosen.join(',');
+  };
+  const close = () => {
+    if (menu) menu.remove();
+    menu = null;
+    input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls');
+  };
+  const open = () => {
+    close();
+    const q = input.value.toLowerCase();
+    const opts = isAsync && !q ? [] : all.filter(o => o.toLowerCase().includes(q) && !chosen.includes(o));
+    menu = document.createElement('div');
+    menu.id = 'react-select-' + id + '-listbox'; menu.setAttribute('role', 'listbox');
+    if (!opts.length) menu.innerHTML = '<div class="select__menu-notice">' + (q ? 'No options' : 'Start typing') + '</div>';
+    for (const o of opts) {
+      const d = document.createElement('div');
+      d.setAttribute('role', 'option'); d.textContent = o;
+      d.addEventListener('mousedown', e => e.preventDefault());
+      d.addEventListener('click', () => { chosen = multi ? chosen.concat([o]) : [o]; input.value = ''; close(); render(); });
+      menu.appendChild(d);
+    }
+    rs.appendChild(menu);
+    input.setAttribute('aria-expanded', 'true'); input.setAttribute('aria-controls', menu.id);
+  };
+  rs.querySelector('.select__control').addEventListener('mousedown', () => { if (!menu) open(); });
+  input.addEventListener('input', () => {
+    render();
+    if (!isAsync) return open();
+    close();
+    const q = input.value;  // a search result that comes late (the text changed since) is dropped
+    setTimeout(() => { if (input.value === q && document.activeElement === input) open(); }, 300);
+  });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { input.value = ''; close(); render(); }
+    if (e.key === 'ArrowDown' && !menu) open();
+  });
+  input.addEventListener('blur', () => { input.value = ''; close(); render(); });
+  render();
+}
+</script></body></html>"""
+COMMUTE, LANGUAGES, HEARD = ("Can you commute to Düsseldorf?*", "Which language(s) can you write and speak fluently?*",
+                             "How did you hear about us?*")
+CITY, STAY = "Location (City)*", "Stay in the know!*"
+
+
 @unittest.skipUnless(HAVE_BROWSER, "Edge and Playwright not installed")
 class BrowserLive(unittest.TestCase):
     def setUp(self):
@@ -577,7 +728,7 @@ class BrowserLive(unittest.TestCase):
 
     def fake_claude(self, stdin, **kw):
         questions = json.loads(stdin)["questions"]
-        self.asked = questions
+        self.asked, self.claude_kw = questions, kw
         return {"content": {"answers": [{"id": q["id"], "answer": "Job board" if q.get("options")
                                          else "Your QA culture fits my work."} for q in questions]},
                 "usage": {}, "cost_usd": 0}
@@ -590,6 +741,8 @@ class BrowserLive(unittest.TestCase):
                                       cfg={}, profile_dir=profile_dir(), data_dir=data_dir,
                                       claude_run=self.fake_claude)
         self.assertEqual([q["label"] for q in self.asked], ["Why do you want to work with us?"])
+        self.assertEqual({k: self.claude_kw[k] for k in ("model", "effort", "timeout")},
+                         {"model": "opus", "effort": "max", "timeout": 1200})
         with self.b.page() as page:
             get = lambda sel: page.evaluate(f"document.querySelector('{sel}').value")
             self.assertEqual((get("#fn"), get("[name=ln]"), get("[name=c]")), ("Alex", "Muster", "Berlin"))
@@ -652,8 +805,11 @@ document.getElementById('s2').style.display='block'">Next</button></div>
                 (Path(out_dir_) / f"{name}.pdf").write_bytes(b"%PDF")
                 return super().__call__(tex, out_dir_, name, cmd, signature)
 
+        models = []
+
         def fake_claude(stdin, **kw):
             request = json.loads(stdin)
+            models.append(kw["model"])
             if "questions" in request:
                 return {"content": {"answers": [{"id": q["id"], "answer": "Your payment platform."}
                                                 for q in request["questions"]]}, "usage": {}, "cost_usd": 0}
@@ -665,7 +821,9 @@ document.getElementById('s2').style.display='block'">Next</button></div>
                "description": "short", "url": url, "apply_url": ""}
         report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=Path(self.dir) / "data",
                                browser=self.b, claude_run=fake_claude, compile=WritingCompile([2]),
-                               out=lines.append, watch_seconds=0, on_description=descriptions.append)
+                               out=lines.append, watch_seconds=0, on_description=descriptions.append, model="sonnet")
+        self.assertEqual(set(models), {"sonnet"})  # the model picked for the job also answers the form questions
+        self.assertGreaterEqual(len(models), 2)
         self.assertIn("Playwright and Python", descriptions[0])
         self.assertEqual([l for l in lines if l.startswith("STAGE: ")],
                          ["STAGE: Reading the job ad", "STAGE: Writing CV and cover letter",
@@ -768,6 +926,72 @@ Auf diesen Job bewerben</a></main>
         report = forms.fill_open_page(self.b, job={"id": 1}, cfg={}, profile_dir=profile_dir(),
                                       data_dir=Path(self.dir) / "data")
         self.assertEqual(report["custom"], 1)
+
+    def pick(self, page, combo, option):
+        """What a person does: open the dropdown, click the option."""
+        page.click(f"#{combo}")
+        page.locator(f"#react-select-{combo}-listbox [role=option]", has_text=option).click()
+
+    def test_input_dropdowns_are_scanned_with_their_question_and_choice(self):
+        self.b.open_url(write_pages(self.dir, {"rs.html": REACT_SELECT}))
+        with self.b.page() as page:
+            fields = {f["label"]: f for f in forms.scan(page)}
+            self.assertEqual(sorted(fields), sorted(["First name", COMMUTE, LANGUAGES, HEARD, CITY, STAY]))
+            self.assertEqual({fields[l]["kind"] for l in (COMMUTE, LANGUAGES, HEARD, CITY, STAY)}, {"combo"})
+            self.assertEqual(fields[COMMUTE]["value"], "")
+            self.pick(page, "q1", "No")
+            self.pick(page, "q2", "English")
+            self.pick(page, "q2", "German")
+            values = {f["label"]: f["value"] for f in forms.scan(page)}
+        self.assertEqual((values[COMMUTE], values[LANGUAGES], values[HEARD]), ("No", "English, German", ""))
+
+    def test_input_dropdowns_are_filled_by_clicking_their_options(self):
+        data_dir = self.make_application()
+        self.b.open_url(write_pages(self.dir, {"rs.html": REACT_SELECT}))
+        asked = []
+
+        def fake_claude(stdin, **kw):
+            questions = json.loads(stdin)["questions"]
+            asked.extend(questions)
+            given = {COMMUTE: "yes", LANGUAGES: "English; German"}
+            return {"content": {"answers": [{"id": q["id"], "answer": given.get(q["label"], "")} for q in questions]},
+                    "usage": {}, "cost_usd": 0}
+
+        report = forms.fill_open_page(self.b, job={"id": 7, "title": "QA", "company": "Acme", "description": "Ad",
+                                                   "source": "linkedin"},
+                                      cfg={}, profile_dir=profile_dir(), data_dir=data_dir, claude_run=fake_claude)
+        self.assertEqual({q["label"]: (q["kind"], q["options"]) for q in asked},
+                         {COMMUTE: ("combo", ["Yes", "No"]), LANGUAGES: ("combo", ["English", "German", "French"])})
+        with self.b.page() as page:
+            values = {f["label"]: f["value"] for f in forms.scan(page)}
+            self.assertEqual(page.locator("[role=listbox]").count(), 0)  # every list closed again
+        self.assertEqual([values[l] for l in (COMMUTE, LANGUAGES, HEARD, CITY, STAY)],
+                         ["Yes", "English, German", "Job Board - LinkedIn", "Berlin, Germany", ""])
+        filled = {f["label"]: f["value"] for f in report["filled"]}
+        self.assertEqual((filled[HEARD], filled[CITY]), ("Job Board - LinkedIn", "Berlin, Germany"))
+        self.assertEqual([(x["label"], x["reason"]) for x in report["left"]], [(STAY, "consent")])
+
+    def test_dropdown_without_the_saved_answer_is_left_for_the_claude_agent(self):
+        data_dir = self.make_application()
+        answers.save(forms.answers_path(data_dir), answers.remember([], COMMUTE, "Maybe", "combo"))
+        self.b.open_url(write_pages(self.dir, {"rs.html": REACT_SELECT}))
+        report = forms.fill_open_page(self.b, job={"id": 7, "source": "linkedin"}, cfg={}, profile_dir=profile_dir(),
+                                      data_dir=data_dir, claude_run=lambda stdin, **kw: {
+                                          "content": {"answers": []}, "usage": {}, "cost_usd": 0})
+        self.assertIn((COMMUTE, "could not fill"), [(x["label"], x["reason"]) for x in report["left"]])
+        with self.b.page() as page:
+            self.assertEqual(page.evaluate("document.getElementById('q1').value"), "")  # nothing half typed
+            self.assertEqual(page.locator("[role=listbox]").count(), 0)
+
+    def test_watch_keeps_the_dropdown_answers_the_user_picks(self):
+        self.b.open_url(write_pages(self.dir, {"rs.html": REACT_SELECT}))
+        tracker = forms.AnswerTracker()
+        flow.watch_for_thank_you(self.b, seconds=0.5, every=0.2, on_fields=tracker.see)
+        with self.b.page() as page:
+            self.pick(page, "q1", "No")
+            self.pick(page, "q5", "Yes, I would like")
+        flow.watch_for_thank_you(self.b, seconds=0.5, every=0.2, on_fields=tracker.see)
+        self.assertEqual(tracker.answers(), [(COMMUTE, "No", "combo")])  # never the stay-in-touch consent
 
 
 

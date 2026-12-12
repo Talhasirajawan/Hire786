@@ -15,10 +15,13 @@ REFUSED = ("linkedin.com", "xing.com", "stepstone.", "indeed.", "glassdoor.")
 
 _SENSITIVE = re.compile(
     r"salary|gehalt|vergütung|verguetung|compensation|\bwage|visa|visum|work permit|arbeitserlaubnis|aufenthalt"
-    r"|sponsor|gender|geschlecht|pronoun|\banrede|\brace\b|ethnic|herkunft|nationalit|disab|behinder|veteran"
-    r"|date of birth|birth ?date|geburt|\bage\b|\balter\b", re.I)
+    r"|sponsor|gender|geschlecht|pronoun|\banrede|\brace\b|ethnic|herkunft|nationalit|citizenship|staatsangeh"
+    r"|staatsbürger|disab|behinder|veteran|date of birth|birth ?date|geburt|\bage\b|\balter\b", re.I)
 _CONSENT = re.compile(r"privacy|datenschutz|consent|einwillig|\bterms\b|\bagb\b|gdpr|dsgvo|i agree|ich stimme"
-                      r"|zustimm|akzeptier|\baccept|confirm|bestätig", re.I)
+                      r"|zustimm|akzeptier|\baccept|confirm|bestätig|talent ?pool", re.I)
+# "Stay in the know!": yes = keep my data to contact me later, a consent too (in the label or in its options)
+_OPT_IN = re.compile(r"stay in (touch|the know)|keep (me|you) (informed|updated|posted|in touch)"
+                     r"|future (job )?(opportunit|vacanc|opening)|in kontakt bleiben|auf dem laufenden", re.I)
 _LETTER = re.compile(r"cover ?letter|anschreiben|motivationsschreiben|motivation letter|letter of motivation", re.I)
 _START = re.compile(r"available from|availability|verfügbar|eintrittstermin|eintrittsdatum|start ?date|earliest start"
                     r"|frühest|starting date|beginn|ab wann", re.I)
@@ -67,7 +70,12 @@ def _pick_found_via(options, value):
     return None
 FREE_TEXT = {"text", "textarea"}
 YES = {"yes", "ja", "true", "on", "1", "x"}
-CHOICE = {"select", "radio", "checkbox"}
+CHOICE = {"select", "radio", "checkbox", "combo"}  # combo = a dropdown built from an input (React-Select)
+
+
+def _listed(field):
+    """A choice field whose options are known (a combo's list may fill only while typing: then none yet)."""
+    return field["kind"] in ("select", "radio") or (field["kind"] == "combo" and bool(field.get("options")))
 
 
 def refused_domain(url):
@@ -85,7 +93,9 @@ def classify(field):
     text = f"{field.get('label') or ''} {field.get('name') or ''}"
     if kind == "file":
         return "letter_file" if _LETTER.search(text) else "cv_file" if _RESUME.search(text) else "other_file"
-    if kind in ("checkbox", "radio") and _CONSENT.search(text):
+    if kind in ("checkbox", "radio", "select", "combo") and (
+            _CONSENT.search(text) or _OPT_IN.search(text)
+            or (not _FOUND_VIA.search(text) and _OPT_IN.search(" ".join(field.get("options") or [])))):
         return "consent"
     if _SENSITIVE.search(text):
         return "sensitive"
@@ -154,24 +164,58 @@ _PERMISSION = re.compile(r"authori[sz]ed|eligible|right to work|berechtigt|have 
 _GERMAN = re.compile(r"[äöüß]|benötig|visum|anrede|geschlecht|arbeitserlaubnis|gehalt|sind sie|haben sie", re.I)
 
 
+def _has_words(text, words):
+    """`words` stand in `text` as whole words ("no" is not in "i do not know", "male" not in "female")."""
+    return bool(re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text))
+
+
 def pick_option(options, value):
-    """The option that means `value` (exact, then yes/ja, male/Herr and the like, then containment), or None."""
+    """The option that means `value`, or None: the same text; yes/ja, male/Herr and the like, also as an option's
+    first word ("No, I hold a work permit"), but never a guess between two such options ("No, I am an EU citizen" /
+    "No, I have a permit" is the user's call); an option that starts with it ("Berlin, Germany" for Berlin); then
+    one that holds it, or is held by it, as whole words."""
     v = answers.normalize(str(value))
     if not v:
         return None
-    for o in options or []:
-        if answers.normalize(o) == v:
+    norms = [(o, answers.normalize(o)) for o in options or []]
+    for o, n in norms:
+        if n == v:
             return o
     group = next((g for k, g in _SYNONYMS.items() if v == k or v in g), None)
     if group:
-        for o in options or []:
-            if answers.normalize(o) in group:
+        for o, n in norms:
+            if n in group:
                 return o
-    for o in options or []:
-        n = answers.normalize(o)
-        if len(n) > 1 and (v in n or n in v):
+        starts = [o for o, n in norms if n.split(" ", 1)[0] in group]
+        if len(starts) == 1:
+            return starts[0]
+        if starts:
+            return None
+    for o, n in norms:
+        if n.startswith(v + " "):
+            return o
+    for o, n in norms:
+        if len(n) > 1 and (_has_words(n, v) or _has_words(v, n)):
             return o
     return None
+
+
+def pick_many(options, value):
+    """The options `value` names, for dropdowns that take several ("select all that apply"): one option, or several
+    separated by ";" or ","; [] when it names none."""
+    v = answers.normalize(str(value or ""))
+    if not v:
+        return []
+    exact = next((o for o in options or [] if answers.normalize(o) == v), None)
+    if exact:
+        return [exact]
+    parts = [p for p in re.split(r"\s*[;,]\s*", str(value)) if p.strip()]
+    if len(parts) > 1:
+        hits = [pick_option(options, p) for p in parts]
+        if all(hits):
+            return list(dict.fromkeys(hits))
+    hit = pick_option(options, value)
+    return [hit] if hit else []
 
 
 _SAL_NUM = r"\d{1,3}(?:[.,\u202f\u00a0 ]\d{3})+|\d{1,6}"
@@ -288,6 +332,28 @@ def plan(fields, values, saved, claude_answers=None, personal=None, job_text="")
     def leave(f, reason):
         left.append({"id": f["id"], "label": f["label"], "reason": reason})
 
+    def question(f):
+        hit = answers.match(saved, f["label"])
+        if hit:
+            act(f, hit["answer"], "saved")
+        elif f["kind"] in FREE_TEXT | CHOICE | {"number"}:
+            if claude_answers is None:
+                ask.append({"id": f["id"], "label": f["label"], "kind": f["kind"], "options": f.get("options") or []})
+                return
+            answer = str(claude_answers.get(f["id"]) or "").strip()
+            if f["kind"] == "combo" and f.get("options"):
+                answer = "; ".join(pick_many(f["options"], answer))
+            elif f["kind"] in ("select", "radio"):
+                answer = pick_option(f.get("options"), answer) or ""
+            elif f["kind"] == "checkbox":
+                answer = "yes" if answer.lower() in YES else ""
+            if answer:
+                act(f, answer, "claude")
+            else:
+                leave(f, "no answer")
+        else:
+            leave(f, "no answer")
+
     for f in fields:
         if str(f.get("value") or "").strip():
             continue  # never overwrite what the user (or the site) already filled
@@ -313,41 +379,51 @@ def plan(fields, values, saved, claude_answers=None, personal=None, job_text="")
         elif key == "letter_text" and not values.get(key):
             leave(f, "no CV yet: Generate first")
         elif key in PROFILE_KEYS:
-            if values.get(key):
-                value = values[key]
-                if key == "availability" and _GERMAN_START.search(f["label"]):
-                    value = "Ab sofort"
-                if key == "found_via" and f["kind"] in ("select", "radio"):
-                    value = _pick_found_via(f.get("options"), value)
-                    if not value:
-                        leave(f, "no answer")
-                        continue
+            value = values.get(key)
+            if value and key == "availability" and _GERMAN_START.search(f["label"]):
+                value = "Ab sofort"
+            if _listed(f):
+                value = value and (_pick_found_via if key == "found_via" else pick_option)(f.get("options"), value)
+                if not value and key != "found_via":
+                    question(f)  # no option is the profile's value ("willing to relocate to the job's location?")
+                    continue
+            if value:
                 act(f, value, "profile")
             else:
                 leave(f, "no answer")
         else:
-            hit = answers.match(saved, f["label"])
-            if hit:
-                act(f, hit["answer"], "saved")
-            elif f["kind"] in FREE_TEXT | CHOICE | {"number"}:
-                if claude_answers is None:
-                    ask.append({"id": f["id"], "label": f["label"], "kind": f["kind"], "options": f.get("options") or []})
-                    continue
-                answer = str(claude_answers.get(f["id"]) or "").strip()
-                if f["kind"] in ("select", "radio"):
-                    answer = pick_option(f.get("options"), answer) or ""
-                elif f["kind"] == "checkbox":
-                    answer = "yes" if answer.lower() in YES else ""
-                if answer:
-                    act(f, answer, "claude")
-                else:
-                    leave(f, "no answer")
-            else:
-                leave(f, "no answer")
+            question(f)
     return {"actions": actions, "left": left, "ask_claude": ask}
 
 
 # ============================================================================ the page side (Playwright)
+# Dropdowns built from an input (kind "combo": React-Select on Greenhouse job boards and many other sites): the
+# input's value stays empty, the choice shows next to it (a "single-value", or one "multi-value" chip per choice; a
+# placeholder while nothing is chosen) and the options exist only while the list is open. Widgets without that box
+# keep the choice in the input itself.
+_COMBO_VALUE_JS = r"""(el) => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  let box = el.closest('[class*="value-container"], [class*="valueContainer"], [class*="ValueContainer"]');
+  if (!box && el.parentElement && el.parentElement.hasAttribute('data-value')) box = el.parentElement.parentElement;
+  if (!box || box.querySelectorAll('input:not([type=hidden]):not([aria-hidden=true])').length > 1) return clean(el.value);
+  if (box.querySelector('[class*="placeholder"], [id$="-placeholder"]')) return '';
+  return box.innerText.split('\n').map(clean).filter(Boolean).join(', ');
+}"""
+# The options of an open dropdown: in the list its input controls, else any list on the page while the input says
+# it is expanded. Tagged with data-hiretron-option so the fill step can click one.
+_COMBO_OPTIONS_JS = r"""(el) => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const owners = [el, el.closest('[role=combobox]')].filter(Boolean);
+  const ids = owners.flatMap(o => ((o.getAttribute('aria-controls') || '') + ' ' + (o.getAttribute('aria-owns') || ''))
+    .split(/\s+/)).filter(Boolean);
+  const list = ids.map(i => document.getElementById(i)).find(l => l && l.querySelector('[role=option]'));
+  if (!list && !owners.some(o => o.getAttribute('aria-expanded') === 'true')) return [];
+  const opts = [...(list || document).querySelectorAll('[role=option]')]
+    .filter(o => o.getClientRects().length && o.getAttribute('aria-disabled') !== 'true');
+  document.querySelectorAll('[data-hiretron-option]').forEach(o => o.removeAttribute('data-hiretron-option'));
+  opts.forEach((o, i) => o.setAttribute('data-hiretron-option', String(i)));
+  return opts.map(o => clean(o.innerText));
+}"""
 # Every visible field of one document, in page order. Each field (a radio group counts as one) is tagged with
 # data-hiretron-id so the fill step can find it again in the same connection.
 _SCAN_JS = r"""(start) => {
@@ -406,12 +482,17 @@ _SCAN_JS = r"""(start) => {
     }
     return '';
   };
+  const comboValue = COMBO_VALUE_JS;
   const seenRadio = new Set();
   for (const el of document.querySelectorAll('input, textarea, select')) {
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || (tag === 'textarea' ? 'textarea' : tag === 'select' ? 'select' : 'text')).toLowerCase();
-    if (['hidden', 'submit', 'button', 'reset', 'image', 'search', 'password'].includes(type)) continue;
-    if (el.disabled || el.readOnly) continue;
+    // a dropdown built from an input: role=combobox on the input (React-Select) or on an element around it
+    const combo = tag === 'input' && ['text', 'search'].includes(type) && (el.getAttribute('role') === 'combobox'
+      || !!(el.parentElement && el.parentElement.closest('[role=combobox]')));
+    if (['hidden', 'submit', 'button', 'reset', 'image', 'password'].includes(type) || (type === 'search' && !combo)) continue;
+    if (el.disabled || (el.readOnly && !combo)) continue;
+    if (el.getAttribute('aria-hidden') === 'true' && type !== 'file') continue;  // a hidden stand-in next to a dropdown
     const style = getComputedStyle(el);
     const shown = el.getClientRects().length > 0 && style.visibility !== 'hidden';
     if (!shown && type !== 'file') continue;  // file inputs often hide behind a styled button
@@ -432,11 +513,13 @@ _SCAN_JS = r"""(start) => {
     }
     const id = String(n++);
     el.setAttribute('data-hiretron-id', id);
-    const kind = tag === 'select' ? 'select' : tag === 'textarea' ? 'textarea' : type === 'checkbox' ? 'checkbox'
-      : type === 'file' ? 'file' : (['email', 'tel', 'url', 'number', 'date'].includes(type) ? type : 'text');
+    const kind = combo ? 'combo' : tag === 'select' ? 'select' : tag === 'textarea' ? 'textarea'
+      : type === 'checkbox' ? 'checkbox' : type === 'file' ? 'file'
+      : (['email', 'tel', 'url', 'number', 'date'].includes(type) ? type : 'text');
     const value = kind === 'checkbox' ? (el.checked ? 'on' : '')
       : kind === 'file' ? (el.files && el.files.length ? el.files[0].name : '')
       : kind === 'select' ? (el.selectedIndex > 0 ? clean(el.options[el.selectedIndex].text) : '')
+      : kind === 'combo' ? comboValue(el)
       : el.value;
     let label = labelOf(el);
     if (kind === 'checkbox') {
@@ -449,14 +532,16 @@ _SCAN_JS = r"""(start) => {
               ctx: ctxOf(el), in_form: !!el.closest('form')});
   }
   return out;
-}"""
+}""".replace("COMBO_VALUE_JS", _COMBO_VALUE_JS)
 _OPTION_LABEL_JS = r"""(el) => {
   const byFor = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
   const wrap = el.closest('label');
   return ((byFor && byFor.innerText) || (wrap && wrap.innerText) || el.getAttribute('aria-label') || el.value || '')
     .replace(/\s+/g, ' ').trim();
 }"""
-_MARK_JS = "(el, colour) => { el.style.outline = '2px solid ' + colour; el.style.outlineOffset = '1px'; }"
+_MARK_JS = """(el, colour) => {
+  if (el.getAttribute('role') === 'combobox') el = el.closest('[class*="control"], [class*="Control"]') || el;
+  el.style.outline = '2px solid ' + colour; el.style.outlineOffset = '1px'; }"""
 COLOURS = {"profile": "#1e78b4", "saved": "#1e78b4", "file": "#1e78b4", "claude": "#b7791f"}
 YES = {"yes", "ja", "true", "on", "1", "x"}
 REFUSED_MESSAGE = "HIRETRON does not fill forms on {}: their terms forbid automation. Fill this one by hand."
@@ -511,6 +596,77 @@ def scan(page):
     return fields
 
 
+def _combo_options(el, wait, want=None):
+    """The options of the open dropdown, waiting up to `wait` seconds for some (for `want` among them, if given)."""
+    import time
+    end = time.time() + wait
+    while True:
+        texts = el.evaluate(_COMBO_OPTIONS_JS)
+        if (texts and (want is None or pick_many(texts, want))) or time.time() >= end:
+            return texts
+        time.sleep(0.15)
+
+
+def _combo_open(el):
+    """Open a dropdown built from an input with a click, as a person does, and return its options."""
+    texts = el.evaluate(_COMBO_OPTIONS_JS)
+    if texts:
+        return texts
+    el.click()
+    texts = _combo_options(el, 0.8)
+    if not texts and el.get_attribute("aria-expanded") != "true":
+        el.press("ArrowDown")  # lists that open from the keyboard only
+        texts = _combo_options(el, 0.5)
+    return texts
+
+
+def combo_options(page, fields, limit=300):
+    """Fill in the options of the empty input dropdowns: they exist only while the list is open, so each one is
+    opened, read and closed again (Escape)."""
+    for f in fields:
+        if f["kind"] != "combo" or str(f.get("value") or "").strip():
+            continue
+        fi, hid = f["id"].split(":", 1)
+        el = page.frames[int(fi)].locator(f'[data-hiretron-id="{hid}"]').first
+        try:
+            f["options"] = _combo_open(el)[:limit]
+            el.press("Escape")
+        except Exception:  # a field that went away
+            f["options"] = []
+    return fields
+
+
+def _choose_combo(frame, el, wanted):
+    """Choose `wanted` in a dropdown built from an input: open it and click the option (or each of several, separated
+    by ; or ,), typing to search when the list does not show it (a city search fills only while typing). Returns
+    what the dropdown shows then. Raises when it has no such option or does not take the choice; nothing is left
+    half typed."""
+    before = el.evaluate(_COMBO_VALUE_JS)
+    texts = _combo_open(el)
+    picks = pick_many(texts, wanted)
+    if not picks:
+        el.press_sequentially(str(wanted)[:30], delay=40)
+        texts = _combo_options(el, 1.5 if texts else 5, want=wanted)
+        picks = pick_many(texts, wanted)[:1]
+    if not picks:
+        typed = " ".join(el.input_value().split())
+        if typed and not texts and el.evaluate(_COMBO_VALUE_JS) == typed:
+            el.fill(str(wanted))  # no list at all: a text field with suggestions, which keeps what is typed
+            return str(wanted)
+        el.press("Escape")
+        raise ValueError(f"no option {wanted!r}")
+    for n, pick in enumerate(picks):
+        if n:
+            texts = _combo_open(el)
+            if pick not in texts:
+                raise ValueError(f"no option {pick!r}")
+        frame.locator(f'[data-hiretron-option="{texts.index(pick)}"]').first.click()
+    shown = el.evaluate(_COMBO_VALUE_JS)
+    if not shown or shown == before:
+        raise ValueError("the dropdown did not take the choice")
+    return shown
+
+
 def _check_radio(frame, loc, wanted):
     for i in range(loc.count()):
         option = loc.nth(i)
@@ -535,6 +691,8 @@ def apply(page, actions):
                 loc.first.set_input_files(a["value"])
             elif a["kind"] == "select":
                 loc.first.select_option(label=a["value"])
+            elif a["kind"] == "combo":
+                a["value"] = _choose_combo(frame, loc.first, a["value"])  # the report shows what was chosen
             elif a["kind"] == "radio":
                 _check_radio(frame, loc, a["value"])
             elif a["kind"] == "checkbox":
@@ -584,6 +742,7 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
         custom = count_custom(page)
         if not fields:
             return {"url": url, "filled": [], "left": [], "message": NO_FORM, "custom": custom}
+        combo_options(page, fields)
         prof = profiles.load(profile_dir)
         folder = applications.folder(job.get("id"), data_dir)
         values = profile_values(prof, folder)
@@ -598,8 +757,9 @@ def fill_open_page(browser, *, job, cfg, profile_dir, data_dir, claude_run=None)
         if result["ask_claude"]:
             workdir = Path(tempfile.mkdtemp(prefix="hiretron_answers_"))
             try:
+                s = applications.settings(cfg)
                 answer = claude_run(claude.answers_request(profiles.facts(prof), job, result["ask_claude"]),
-                                    model=applications.settings(cfg)["model"], effort="low", timeout=120,
+                                    model=s["model"], effort=s["effort"], timeout=int(s["timeout_seconds"]),
                                     workdir=workdir, system=claude.answers_system_prompt(),
                                     schema=claude.ANSWERS_SCHEMA)
                 given = {a["id"]: a["answer"] for a in (answer.get("content") or {}).get("answers") or []}

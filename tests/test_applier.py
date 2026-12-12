@@ -667,12 +667,17 @@ class Orchestrator(unittest.TestCase):
         return run.generate(job, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data,
                             claude_run=fake or FakeClaude(), compile=compile or FakeCompile([2]), today=TODAY, **kw)
 
+    def test_applying_defaults_to_opus_at_max_effort(self):
+        s = run.settings({})
+        self.assertEqual((s["model"], s["effort"]), ("opus", "max"))
+        self.assertGreaterEqual(int(s["timeout_seconds"]), 1200)  # max effort thinks long
+
     def test_generate_writes_folder_and_index(self):
         folder = self.generate()
         self.assertEqual(folder, self.out / "Zeta & Co" / "QA Automation Engineer 2026-12-02")
         self.assertEqual(run.index(self.data), {"7": str(folder)})
         saved = run.load(7, self.data)
-        self.assertEqual(saved["model"], "sonnet")
+        self.assertEqual(saved["model"], "opus")
         self.assertEqual(saved["labels"], {"w0": "Acme GmbH · QA Engineer", "w1": "Beta Inc. · Junior Tester",
                                            "p0": "Test Library"})
         self.assertEqual(saved["content"]["work"][0]["bullets"][2]["status"], "new")

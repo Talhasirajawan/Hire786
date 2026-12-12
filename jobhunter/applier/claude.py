@@ -86,7 +86,9 @@ with the job ad (`job`), the applicant's facts (`facts`) and the questions (`que
 - A checkbox labelled "Question: option": answer "yes" when that option is true for the applicant and fits this
   job, otherwise "".
 - No greeting, no sign-off, no clichés, no flattery.
-- A question with options: answer with exactly one of the options (copy its text), or "".
+- A question with options: answer with exactly one of the options (copy its text), or "". If the label asks for
+  all that apply, give every option that is true for the applicant, each copied exactly, separated by "; ".
+- A "combo" question without options is a search box: answer with the plain value to search for (a city, a country).
 - A number question: answer with the number only (for example years of experience from the facts), or "".
 - Return one entry per question id.
 """
