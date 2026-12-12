@@ -731,9 +731,11 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 desc_path.write_text(description, encoding="utf-8")
             settings = applier.settings(c)
             model = body.get("model") if body.get("model") in ("sonnet", "opus") else settings["model"]
+            effort = body.get("effort") if body.get("effort") in ("high", "xhigh") else settings["effort"]  # the picker
             args = [app_python(project_root), "-u", str(project_root / "main.py"),
                     "--config", str(Path(cfg_path).resolve()) if cfg_path else "config.yaml",
-                    "apply", str(job_id), "--model", model, "--profile-dir", str(profile_dir), "--auto"]
+                    "apply", str(job_id), "--model", model, "--effort", effort, "--profile-dir", str(profile_dir),
+                    "--auto"]
             if body.get("lang") in ("en", "de"):
                 args += ["--lang", body["lang"]]
             if description:

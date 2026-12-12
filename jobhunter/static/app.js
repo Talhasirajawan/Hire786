@@ -1207,6 +1207,7 @@ function timeTag(j){
 
 
 
+const OPUS_EFFORTS = [["high", "Opus · high"], ["xhigh", "Opus · extra high"]];  // Generate application picker
 const RESET = ["new", "Reset status"];
 const NEXT_STATUS = {  // status -> [status, button label] shown on the job card
   new: [["interested", "Shortlist"], ["applied", "Mark applied"], ["rejected", "Not a fit"]],
@@ -1583,7 +1584,7 @@ function createJobCard(j){
     try {
       const detail = await api("/api/job?id=" + j.id);
       const description = String(detail.description || "").trim();  // the flow reads the full ad from the job page
-      await api("/api/job/generate", {id: j.id, description, model: modelSel.value});
+      await api("/api/job/generate", {id: j.id, description, model: "opus", effort: modelSel.value});
       st.phase = "running";
       st.startedAt = Date.now();
       st.message = "Reading the job ad…";
@@ -1601,8 +1602,8 @@ function createJobCard(j){
   };
   // Claude applier choices
   const modelSel = el("select", "ai-app-model");
-  modelSel.title = "Claude model (max effort): Opus writes best, Sonnet uses less of your plan's limit";
-  for(const [v, t] of [["opus", "Opus"], ["sonnet", "Sonnet"]]){
+  modelSel.title = "Claude Opus effort: high = faster, uses less of your plan's limit; extra high = thinks longer";
+  for(const [v, t] of OPUS_EFFORTS){
     const o = el("option", "", t); o.value = v; modelSel.appendChild(o);
   }
   actLeft.appendChild(modelSel);
@@ -2438,7 +2439,7 @@ function maReset(){
 async function manualApply(){
   const url = $("ma-url").value.trim();
   if(!url) return toast("Paste the job's link first", true);
-  const body = {url, model: $("ma-model").value};
+  const body = {url, model: "opus", effort: $("ma-model").value};
   ["title", "company", "description"].forEach(k => {  // empty unless the server asked (or suggested) them
     const v = $("ma-" + k).value.trim();
     if(v) body[k] = v;

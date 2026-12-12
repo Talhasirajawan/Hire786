@@ -132,6 +132,8 @@ def cmd_apply(a, cfg):
         _apply_fail(f"job {a.job_id} not found")
     job = dict(row)
     job["url"] = job.pop("apply_url") or job["url"]
+    if getattr(a, "effort", None):  # the dashboard's choice for this job: every Claude call of the application
+        cfg = {**cfg, "applier": {**(cfg.get("applier") or {}), "effort": a.effort}}
     if a.description_file:
         job["description"] = Path(a.description_file).read_text(encoding="utf-8")
     if getattr(a, "auto", False):
@@ -272,6 +274,8 @@ def parse_args():
     ap = sub.add_parser("apply", help="tailored CV + cover letter for one job via Claude Code (your own login)")
     ap.add_argument("job_id", type=int)
     ap.add_argument("--model", choices=["sonnet", "opus"], help="default: applier.model in config.yaml")
+    ap.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"],
+                    help="default: applier.effort in config.yaml")
     ap.add_argument("--lang", choices=["en", "de"], help="default: the job ad's language")
     ap.add_argument("--description-file", help="use this job description instead of the stored one")
     ap.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")

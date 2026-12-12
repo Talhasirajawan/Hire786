@@ -416,6 +416,9 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
         report = email_application(browser, folder, application)
     else:
         out("STAGE: Opening the application form")  # from the ad page already open (no second tab)
+        if url.lower().startswith(("http://", "https://", "file:")) and not browser.is_running():
+            out("The HIRETRON window was closed while Claude wrote: opening the job ad again.")
+            browser.open_url(url)
         found, note = go_to_form(browser)
         out("STAGE: Filling the form")
         if found:

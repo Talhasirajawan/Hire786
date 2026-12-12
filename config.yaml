@@ -225,8 +225,9 @@ sync:
 # login (Pro/Max). Your profile: Settings › Application profile. Output: data/applications/ (git-ignored).
 applier:
   model: opus             # opus | sonnet (the dashboard can pick per job; that model also answers and finishes the form)
-  effort: max             # low | medium | high | xhigh | max: CV, cover letter, form answers and the form agent
-  timeout_seconds: 1200   # per Claude call (the form agent gets twice this); max effort thinks long
+  effort: high            # low | medium | high | xhigh | max: CV, cover letter, form answers and the form agent
+                          # (the dashboard offers Opus at high = this default, or at xhigh = extra high, per job)
+  timeout_seconds: 1200   # per Claude call (the form agent gets twice this); extra high effort thinks long
   latex_cmd: ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"]
   browser_path: ""        # Microsoft Edge for the HIRETRON browser ("" = the standard install path)
   browser_port: 9333      # local debugging port of the HIRETRON browser (127.0.0.1 only)

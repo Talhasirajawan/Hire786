@@ -461,7 +461,7 @@ class FlowLogic(unittest.TestCase):
                                    files={"cv": "C:/a/Alex_Muster_CV.pdf", "letter": "C:/a/Alex_Muster_Cover_Letter.pdf"},
                                    cfg={}, port=9333, claude_run=fake_run)
         stdin, kw = calls[0]
-        self.assertEqual((kw["model"], kw["effort"], kw["timeout"]), ("opus", "max", 2400))  # the applier's settings
+        self.assertEqual((kw["model"], kw["effort"], kw["timeout"]), ("opus", "high", 2400))  # the applier's settings
         self.assertIn("How did you hear about us?", stdin)
         self.assertIn("Alex_Muster_CV.pdf", stdin)
         self.assertNotIn("expected_salary", stdin)
@@ -647,6 +647,12 @@ COMMUTE, LANGUAGES, HEARD = ("Can you commute to Düsseldorf?*", "Which language
 CITY, STAY = "Location (City)*", "Stay in the know!*"
 
 
+class WritingCompile(FakeCompile):  # also writes the PDFs, so the form's file inputs get them
+    def __call__(self, tex, out_dir_, name, cmd, signature=None):
+        (Path(out_dir_) / f"{name}.pdf").write_bytes(b"%PDF")
+        return super().__call__(tex, out_dir_, name, cmd, signature)
+
+
 @unittest.skipUnless(HAVE_BROWSER, "Edge and Playwright not installed")
 class BrowserLive(unittest.TestCase):
     def setUp(self):
@@ -742,7 +748,7 @@ class BrowserLive(unittest.TestCase):
                                       claude_run=self.fake_claude)
         self.assertEqual([q["label"] for q in self.asked], ["Why do you want to work with us?"])
         self.assertEqual({k: self.claude_kw[k] for k in ("model", "effort", "timeout")},
-                         {"model": "opus", "effort": "max", "timeout": 1200})
+                         {"model": "opus", "effort": "high", "timeout": 1200})
         with self.b.page() as page:
             get = lambda sel: page.evaluate(f"document.querySelector('{sel}').value")
             self.assertEqual((get("#fn"), get("[name=ln]"), get("[name=c]")), ("Alex", "Muster", "Berlin"))
@@ -799,12 +805,6 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         lines, descriptions = [], []
         out_dir = Path(self.dir) / "Applications"
         cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(out_dir)}}
-
-        class WritingCompile(FakeCompile):
-            def __call__(self, tex, out_dir_, name, cmd, signature=None):
-                (Path(out_dir_) / f"{name}.pdf").write_bytes(b"%PDF")
-                return super().__call__(tex, out_dir_, name, cmd, signature)
-
         models = []
 
         def fake_claude(stdin, **kw):
@@ -840,6 +840,35 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         self.assertIn("ready to submit", report["message"])
         folder = out_dir / "Acme" / f"QA Engineer {__import__('datetime').date.today().isoformat()}"
         self.assertIn("Your payment platform.", (folder / "form_answers.txt").read_text(encoding="utf-8"))
+
+    def test_flow_opens_the_ad_again_when_the_window_was_closed(self):
+        url = self.flow_fixture()
+        lines = []
+        cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(Path(self.dir) / "Applications")}}
+
+        def fake_claude(stdin, **kw):
+            request = json.loads(stdin)
+            if "questions" in request:
+                return {"content": {"answers": [{"id": q["id"], "answer": "Your payment platform."}
+                                                for q in request["questions"]]}, "usage": {}, "cost_usd": 0}
+            self.b.stop()  # the user closes the HIRETRON window while Claude writes the CV
+            for _ in range(40):
+                if not self.b.is_running():
+                    break
+                time.sleep(0.25)
+            content = claude_content()
+            content["application"] = {"method": "form", "email": "", "subject": "", "body": ""}
+            return {"content": content, "usage": {}, "cost_usd": 0}
+
+        job = {"id": 8, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
+               "description": "short", "url": url, "apply_url": ""}
+        flow.run_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=Path(self.dir) / "data", browser=self.b,
+                      claude_run=fake_claude, compile=WritingCompile([2]), out=lines.append, watch_seconds=0)
+        self.assertIn("STAGE: Filling the form", lines)
+        self.assertTrue(lines[-1].startswith("READY: "))
+        with self.b.page() as page:
+            self.assertTrue(page.url.endswith("form.html"))
+            self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Alex")
 
     def test_watch_sees_the_thank_you_page(self):
         url = self.flow_fixture()

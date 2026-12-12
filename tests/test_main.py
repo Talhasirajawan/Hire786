@@ -23,6 +23,23 @@ class ProcessTreeTest(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 10)
 
 
+class ApplyCommandTest(unittest.TestCase):
+    """The dashboard's choice (Opus at high or extra high effort) reaches every Claude call of an application."""
+
+    def test_effort_option_overrides_the_config(self):
+        with patch("sys.argv", ["main.py", "apply", "7", "--effort", "xhigh"]):
+            a = main.parse_args()
+        d = tempfile.mkdtemp()
+        db = DB(os.path.join(d, "test.db"))
+        db.upsert(Job(source="arbeitnow", title="QA", company="Acme", url="https://x/1"), "https://x/1", "c1",
+                  "2026-01-01")
+        db.commit()
+        a.job_id = db.con.execute("SELECT id FROM jobs").fetchone()[0]
+        with patch("jobhunter.applier.run.generate", return_value=d) as generate:
+            main.cmd_apply(a, {"db_path": os.path.join(d, "test.db"), "applier": {"effort": "high"}})
+        self.assertEqual(generate.call_args.kwargs["cfg"]["applier"]["effort"], "xhigh")
+
+
 class ServeCommandTest(unittest.TestCase):
     """`main.py serve` only opens the dashboard: no local agent process is started."""
 

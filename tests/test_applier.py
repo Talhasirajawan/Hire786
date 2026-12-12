@@ -667,10 +667,10 @@ class Orchestrator(unittest.TestCase):
         return run.generate(job, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data,
                             claude_run=fake or FakeClaude(), compile=compile or FakeCompile([2]), today=TODAY, **kw)
 
-    def test_applying_defaults_to_opus_at_max_effort(self):
+    def test_applying_defaults_to_opus_at_high_effort(self):
         s = run.settings({})
-        self.assertEqual((s["model"], s["effort"]), ("opus", "max"))
-        self.assertGreaterEqual(int(s["timeout_seconds"]), 1200)  # max effort thinks long
+        self.assertEqual((s["model"], s["effort"]), ("opus", "high"))
+        self.assertGreaterEqual(int(s["timeout_seconds"]), 1200)  # extra high effort thinks long
 
     def test_generate_writes_folder_and_index(self):
         folder = self.generate()

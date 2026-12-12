@@ -322,10 +322,10 @@ class DashboardTest(unittest.TestCase):
         self.use_claude("import sys\nprint(' '.join(sys.argv[1:]))\nprint('application: done')\n")
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
         self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "Pasted ad", "model": "opus",
-                                                        "lang": "de"})["started"])
+                                                        "effort": "xhigh", "lang": "de"})["started"])
         self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
         log = open(os.path.join(self.dir, "data", f"ai_application_{jid}.log"), encoding="utf-8").read()
-        self.assertIn(f"apply {jid} --model opus --profile-dir", log)
+        self.assertIn(f"apply {jid} --model opus --effort xhigh --profile-dir", log)
         self.assertIn("--auto", log)
         self.assertIn("--lang de", log)
         desc_file = log.split("--description-file ")[1].splitlines()[0].strip()
@@ -483,7 +483,7 @@ class DashboardTest(unittest.TestCase):
                          (started["job_id"], "Software Tester", "Beta GmbH", "interested",
                           "https://careers.beta.example/jobs/42"))
         log = open(os.path.join(self.dir, "data", f"ai_application_{row['id']}.log"), encoding="utf-8").read()
-        self.assertIn("--model opus", log)
+        self.assertIn("--model opus --effort high", log)  # no choice sent: the config's effort
 
     def test_manual_apply_reads_job_posting_data_and_reuses_a_known_link(self):
         self.use_claude("print('application: done')\n")
