@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ..core import Job, Source, first, strip_tracking, to_iso, to_iso_datetime
+from ..core import Job, RetryNextRun, Source, first, strip_tracking, to_iso, to_iso_datetime
 
 log = logging.getLogger("jobhunter")
 OPEN_TO_GERMANY = re.compile(r"\b(germany|deutschland|dach|europe|european|eu|emea)\b", re.I)
@@ -186,10 +186,13 @@ class Adzuna(Source):
     """Adzuna API (Germany). Needs free ADZUNA_APP_ID / ADZUNA_APP_KEY in .env (developer.adzuna.com).
     More keys: ADZUNA_APP_ID_2 / ADZUNA_APP_KEY_2, _3 ... One key per run: a run that hits the key's usage limit
     (HTTP 429 "Usage limits exceeded") fails as usual and the next run takes the next key, after the last one the
-    first again. The key in use is remembered in meta `adzuna:key` (0 = the first key)."""
+    first again. The key in use is remembered in meta `adzuna:key` (0 = the first key).
+    A switch to a key that has not failed yet skips the rest period (RetryNextRun: the very next run uses it); once
+    every key failed in a row (`adzuna:failed`), the rest period applies until a run works again."""
     name = "adzuna"
     URL = "https://api.adzuna.com/v1/api/jobs/de/search/{page}"
     KEY_META = "adzuna:key"
+    FAILED_META = "adzuna:failed"  # usage-limit failures in a row, any key; a good run sets it back to 0
 
     def parse(self, data):
         for it in data.get("results", []):
@@ -248,9 +251,16 @@ class Adzuna(Source):
             if len(pairs) == 1:
                 raise RuntimeError(f"key {num} hit its usage limit; add another key or wait for the reset") from None
             nxt = (i + 1) % len(pairs)
+            failed = int((meta_get(self.FAILED_META, 0) if meta_get else 0) or 0) + 1
             if meta_set:
                 meta_set(self.KEY_META, nxt)
-            raise RuntimeError(f"key {num} hit its usage limit; the next run uses key {pairs[nxt][0]}") from None
+                meta_set(self.FAILED_META, failed)
+            msg = f"key {num} hit its usage limit; the next run uses key {pairs[nxt][0]}"
+            if failed < len(pairs):  # the next key is still fresh: try it on the very next run
+                raise RetryNextRun(msg) from None
+            raise RuntimeError(msg) from None
+        if meta_set and meta_get and str(meta_get(self.FAILED_META, 0) or 0) != "0":
+            meta_set(self.FAILED_META, 0)
 
     def raw_sample(self, cfg, http, query):
         pairs = self._key_pairs()

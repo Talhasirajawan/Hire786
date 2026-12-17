@@ -6,7 +6,7 @@
 # The database lives on the `data` branch as one file (jobs.db.gz) that each run replaces, so the repo stays small.
 # Locally, `main.py sync` (Play.bat) and every dashboard run merge it into data/jobs.db; statuses and notes stay local.
 # API keys: repository secrets ADZUNA_APP_ID, ADZUNA_APP_KEY, JOOBLE_API_KEY (sources without them are skipped).
-# A second Adzuna key (ADZUNA_APP_ID_2, ADZUNA_APP_KEY_2) takes over for the next run when the first hits its limit.
+# A second Adzuna key (ADZUNA_APP_ID_2, ADZUNA_APP_KEY_2) takes over on the very next run when the first hits its limit.
 name: Fetch jobs
 
 on:

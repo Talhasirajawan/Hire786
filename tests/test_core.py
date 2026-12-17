@@ -805,6 +805,29 @@ class AdzunaKeys(unittest.TestCase):
             self.fetch(self.Http(error=err), meta)
         self.assertEqual(str(meta["adzuna:key"]), "1")
 
+    def test_switch_to_a_fresh_key_is_retried_on_the_next_run(self):
+        """The next key gets the very next run (no rest period): the failure asks for a retry next run."""
+        from jobhunter.core import RetryNextRun
+        meta = {}
+        with self.assertRaises(RetryNextRun):
+            self.fetch(self.Http(limited={"appid0001"}), meta)
+        self.assertEqual(str(meta["adzuna:failed"]), "1")
+
+    def test_every_key_failed_in_a_row_waits_the_rest_period(self):
+        """Key 1 failed, then key 2 failed too: all keys are used up, so no quick retry (the rest period applies)."""
+        from jobhunter.core import RetryNextRun
+        meta = {"adzuna:key": "1", "adzuna:failed": "1"}
+        with self.assertRaisesRegex(Exception, "key 2 hit its usage limit") as cm:
+            self.fetch(self.Http(limited={"appid0002"}), meta)
+        self.assertNotIsInstance(cm.exception, RetryNextRun)
+        self.assertEqual(str(meta["adzuna:key"]), "0")
+        self.assertEqual(str(meta["adzuna:failed"]), "2")
+
+    def test_good_run_clears_the_failed_count(self):
+        meta = {"adzuna:key": "1", "adzuna:failed": "1"}
+        self.assertEqual(len(self.fetch(self.Http(), meta)), 2)
+        self.assertEqual(str(meta["adzuna:failed"]), "0")
+
     def test_other_errors_keep_the_key(self):
         meta, r = {}, requests.Response()
         r.status_code = 500
@@ -816,8 +839,10 @@ class AdzunaKeys(unittest.TestCase):
         os.environ.pop("ADZUNA_APP_ID_2")
         os.environ.pop("ADZUNA_APP_KEY_2")
         meta = {}
-        with self.assertRaisesRegex(Exception, "key 1 hit its usage limit; add another key or wait for the reset"):
+        from jobhunter.core import RetryNextRun
+        with self.assertRaisesRegex(Exception, "key 1 hit its usage limit; add another key or wait for the reset") as cm:
             self.fetch(self.Http(limited={"appid0001"}), meta)
+        self.assertNotIsInstance(cm.exception, RetryNextRun)             # no other key: the rest period applies
         self.assertEqual(str(meta.get("adzuna:key", "0")), "0")
 
     def test_saved_key_number_beyond_the_keys_starts_over(self):
