@@ -1264,12 +1264,54 @@ function applyAiButtonState(btn, st){
   btn.disabled = disabled;
 }
 
+// Resume: shown once the job has an application (or a run in this session); off while a run is working. A run
+// that only waits for Submit makes room for it.
+function applyResumeButtonState(btn, st){
+  btn.hidden = !(btn.dataset.hasApp === "1" || st);
+  btn.disabled = !!(st && (st.phase === "preparing" || st.phase === "stopping" || (st.phase === "running" && !st.ready)));
+}
+
+// Start a Claude application run for a card (Generate application or Resume) and follow its progress.
+async function startAiApp(j, makeBody, message, note){
+  const old = aiAppStates.get(j.id);
+  if(old) clearAiAppTimers(old);
+  const st = {
+    phase: "preparing",
+    startedAt: Date.now(),
+    finishedAt: null,
+    message: "Starting…",
+    pollTimer: null,
+    tickTimer: null,
+  };
+  aiAppStates.set(j.id, st);
+  document.querySelectorAll(`.job-card[data-job-card-id="${j.id}"] .fill-report-slot`).forEach(s => { s.innerHTML = ""; });
+  syncAiAppCardUI(j.id);
+  try {
+    await api("/api/job/generate", {id: j.id, ...(await makeBody())});
+    st.phase = "running";
+    st.startedAt = Date.now();
+    st.message = message;
+    syncAiAppCardUI(j.id);
+    toast(note);
+    startAiAppPolling(j);
+  } catch(e){
+    clearAiAppTimers(st);
+    st.phase = "failed";
+    st.finishedAt = Date.now();
+    st.message = "Failed: " + e.message;
+    syncAiAppCardUI(j.id);
+    toast(e.message, true);
+  }
+}
+
 // Every card of the job: it can be in the Jobs list and on the Manual apply page at the same time.
 function syncAiAppCardUI(jobId){
   const st = aiAppStates.get(jobId);
   document.querySelectorAll(`.job-card[data-job-card-id="${jobId}"]`).forEach(card => {
     const btn = card.querySelector(".ai-app-btn");
     if(btn) applyAiButtonState(btn, st);
+    const resume = card.querySelector(".ai-app-resume-btn");
+    if(resume) applyResumeButtonState(resume, st);
     const slot = card.querySelector(".ai-app-progress-slot");
     if(slot){
       slot.innerHTML = "";
@@ -1570,36 +1612,20 @@ function createJobCard(j){
       return;
     }
 
-    const st = {
-      phase: "preparing",
-      startedAt: Date.now(),
-      finishedAt: null,
-      message: "Starting…",
-      pollTimer: null,
-      tickTimer: null,
-    };
-    aiAppStates.set(j.id, st);
-    syncAiAppCardUI(j.id);
-
-    try {
+    await startAiApp(j, async () => {
       const detail = await api("/api/job?id=" + j.id);
       const description = String(detail.description || "").trim();  // the flow reads the full ad from the job page
-      await api("/api/job/generate", {id: j.id, description, model: "opus", effort: modelSel.value});
-      st.phase = "running";
-      st.startedAt = Date.now();
-      st.message = "Reading the job ad…";
-      syncAiAppCardUI(j.id);
-      toast("Generating application…");
-      startAiAppPolling(j);
-    } catch(e){
-      clearAiAppTimers(st);
-      st.phase = "failed";
-      st.finishedAt = Date.now();
-      st.message = "Failed: " + e.message;
-      syncAiAppCardUI(j.id);
-      toast(e.message, true);
-    }
+      return {description, model: "opus", effort: modelSel.value};
+    }, "Reading the job ad…", "Generating application…");
   };
+  // Resume: Claude fills what is missing on the page open in the HIRETRON window, with the CV already made
+  const resumeBtn = el("button", "btn sm ai-app-resume-btn", "Resume");
+  resumeBtn.title = "Claude checks the page open in the HIRETRON window, fills what is missing there and on the "
+    + "pages after it (no new CV), then waits for your Submit";
+  resumeBtn.dataset.hasApp = j.has_application ? "1" : "";
+  resumeBtn.onclick = () => startAiApp(j, async () => ({model: "opus", effort: modelSel.value, resume: true}),
+    "Filling the open page…", "Resume: Claude checks the page open in the HIRETRON window…");
+  applyResumeButtonState(resumeBtn, aiAppStates.get(j.id));
   // Claude applier choices
   const modelSel = el("select", "ai-app-model");
   modelSel.title = "Claude Opus effort: high = faster, uses less of your plan's limit; extra high = thinks longer";
@@ -1608,6 +1634,7 @@ function createJobCard(j){
   }
   actLeft.appendChild(modelSel);
   actLeft.appendChild(generateBtn);
+  actLeft.appendChild(resumeBtn);
 
   // Status buttons: only the next steps from the current status (bulk bar and Reset cover the rest)
   (NEXT_STATUS[j.status] || NEXT_STATUS.new).forEach(([s, label]) => {

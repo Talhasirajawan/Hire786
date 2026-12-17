@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from jobhunter.applier import answers, browser, flow, forms, manual
+from jobhunter.applier import run as applier_run
 from tests.test_applier import FakeCompile, claude_content, profile_dir
 
 EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -433,6 +434,12 @@ class FlowLogic(unittest.TestCase):
             self.assertTrue(flow.is_submit(t), t)
             self.assertFalse(flow.is_next(t), t)
         self.assertFalse(flow.is_submit("Next"))
+
+    def test_resume_needs_an_application(self):
+        with self.assertRaises(ValueError) as err:
+            flow.resume_flow({"id": 99}, cfg={}, profile_dir=profile_dir(), data_dir=Path(tempfile.mkdtemp()),
+                             browser=FakeBrowser(), out=lambda line: None)
+        self.assertIn("Generate application first", str(err.exception))
 
     def test_needs_agent(self):
         done = {"filled": [{"label": "Vorname"}], "left": [{"label": "Privacy", "reason": "consent"},
@@ -869,6 +876,38 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         with self.b.page() as page:
             self.assertTrue(page.url.endswith("form.html"))
             self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Alex")
+
+    def test_resume_fills_what_is_missing_on_the_open_page(self):
+        url = self.flow_fixture()
+        cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(Path(self.dir) / "Applications")}}
+        data = Path(self.dir) / "data"
+        job = {"id": 9, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
+               "description": "short", "url": url, "apply_url": ""}
+        applier_run.generate(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, compile=WritingCompile([2]),
+                             claude_run=lambda stdin, **kw: {"content": claude_content(), "usage": {}, "cost_usd": 0})
+        self.b.open_url(url.replace("ad.html", "form.html"))  # a form page the first run did not fill
+        with self.b.page() as page:
+            page.fill("#fn", "Sam")  # what the user typed stays
+        requests, lines = [], []
+
+        def fake_claude(stdin, **kw):  # form questions only: Resume never writes a new CV
+            request = json.loads(stdin)
+            requests.append(request)
+            return {"content": {"answers": [{"id": q["id"], "answer": "Your payment platform."}
+                                            for q in request["questions"]]}, "usage": {}, "cost_usd": 0}
+
+        report = flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, browser=self.b,
+                                  claude_run=fake_claude, out=lines.append, watch_seconds=0)
+        self.assertTrue(requests and all("questions" in r for r in requests))
+        self.assertIn("STAGE: Filling the form", lines)
+        self.assertTrue(lines[-1].startswith("READY: "))
+        self.assertIn("ready to submit", report["message"])
+        with self.b.page() as page:
+            self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Sam")
+            self.assertEqual(page.evaluate("document.getElementById('em').value"), "alex@example.com")
+            self.assertEqual(page.evaluate("document.getElementById('cv').files[0].name"), "Alex_Muster_CV.pdf")
+            self.assertEqual(page.evaluate("document.getElementById('why').value"), "Your payment platform.")
+            self.assertIsNone(page.evaluate("window.__submitted || null"))
 
     def test_watch_sees_the_thank_you_page(self):
         url = self.flow_fixture()

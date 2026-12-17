@@ -331,6 +331,26 @@ class DashboardTest(unittest.TestCase):
         desc_file = log.split("--description-file ")[1].splitlines()[0].strip()
         self.assertEqual(open(desc_file, encoding="utf-8").read(), "Pasted ad")
 
+    def test_resume_runs_apply_on_the_open_page(self):
+        self.use_claude("import sys\nprint(' '.join(sys.argv[1:]))\nprint('application: done')\n")
+        jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+        self.assertTrue(self.post("/api/job/generate", {"id": jid, "resume": True, "effort": "high"})["started"])
+        self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
+        log = open(os.path.join(self.dir, "data", f"ai_application_{jid}.log"), encoding="utf-8").read()
+        self.assertIn(f"apply {jid} --model opus --effort high", log)
+        self.assertIn("--resume", log)
+        self.assertNotIn("--description-file", log)
+
+    def test_jobs_say_which_have_an_application(self):
+        jobs = self.get("/api/jobs?min_score=0")["jobs"]
+        done, other = jobs[0]["id"], jobs[1]["id"]
+        apps = Path(self.dir) / "applications"
+        apps.mkdir(parents=True, exist_ok=True)
+        (apps / "index.json").write_text(json.dumps({str(done): "Acme/QA Engineer 2026-12-12"}), encoding="utf-8")
+        flags = {j["id"]: j["has_application"] for j in self.get("/api/jobs?min_score=0")["jobs"]}
+        self.assertTrue(flags[done])   # its card offers Resume
+        self.assertFalse(flags[other])
+
     def test_apply_runs_on_the_project_venv_python(self):
         """The form filling needs Playwright, which only the project's .venv has: a dashboard started with another
         Python (python3, VS Code's global interpreter) still runs `main.py apply` on the .venv Python."""

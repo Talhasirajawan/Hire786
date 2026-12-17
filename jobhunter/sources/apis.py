@@ -6,6 +6,8 @@ import os
 import re
 from urllib.parse import urlsplit
 
+import requests
+
 from ..core import Job, Source, first, strip_tracking, to_iso, to_iso_datetime
 
 log = logging.getLogger("jobhunter")
@@ -181,9 +183,13 @@ class Arbeitnow(Source):
 
 # --------------------------------------------------------------------------- Adzuna
 class Adzuna(Source):
-    """Adzuna API (Germany). Needs free ADZUNA_APP_ID / ADZUNA_APP_KEY in .env (developer.adzuna.com)."""
+    """Adzuna API (Germany). Needs free ADZUNA_APP_ID / ADZUNA_APP_KEY in .env (developer.adzuna.com).
+    More keys: ADZUNA_APP_ID_2 / ADZUNA_APP_KEY_2, _3 ... One key per run: a run that hits the key's usage limit
+    (HTTP 429 "Usage limits exceeded") fails as usual and the next run takes the next key, after the last one the
+    first again. The key in use is remembered in meta `adzuna:key` (0 = the first key)."""
     name = "adzuna"
     URL = "https://api.adzuna.com/v1/api/jobs/de/search/{page}"
+    KEY_META = "adzuna:key"
 
     def parse(self, data):
         for it in data.get("results", []):
@@ -194,31 +200,63 @@ class Adzuna(Source):
                       description=it.get("description", ""),
                       posted=to_iso_datetime(it.get("created")))
 
-    def _keys(self):
-        return {"app_id": os.getenv("ADZUNA_APP_ID"), "app_key": os.getenv("ADZUNA_APP_KEY")}
+    @staticmethod
+    def _key_pairs():
+        """[(number, {"app_id", "app_key"})] for every complete key pair in the environment, in order 1, 2, 3 ..."""
+        pairs = []
+        for n in range(1, 10):
+            sfx = "" if n == 1 else f"_{n}"
+            app_id, app_key = os.getenv(f"ADZUNA_APP_ID{sfx}"), os.getenv(f"ADZUNA_APP_KEY{sfx}")
+            if app_id and app_key:
+                pairs.append((n, {"app_id": app_id, "app_key": app_key}))
+        return pairs
+
+    @staticmethod
+    def _usage_limit(e):
+        """True when Adzuna refused the request because the key's usage limit is reached (HTTP 429). The HTTP client
+        retries 429s first, so it usually arrives as a RetryError ("too many 429 error responses")."""
+        if isinstance(e, requests.HTTPError):
+            return getattr(e.response, "status_code", None) == 429
+        return isinstance(e, requests.exceptions.RetryError) and "429" in str(e)
 
     def fetch(self, cfg, http, ctx):
-        keys = self._keys()
-        if not all(keys.values()):
+        pairs = self._key_pairs()
+        if not pairs:
             log.warning("adzuna: ADZUNA_APP_ID / ADZUNA_APP_KEY not set, skipping")
             return
+        meta_get, meta_set = getattr(ctx, "meta_get", None), getattr(ctx, "meta_set", None)
+        i = int((meta_get(self.KEY_META, 0) if meta_get else 0) or 0) % len(pairs)
+        num, keys = pairs[i]
+        if len(pairs) > 1:
+            log.info("adzuna: using key %d of %d", num, len(pairs))
         c = self.opts(cfg)
         days = _window(ctx)[1]
-        for kw in ctx.keywords:
-            for page in range(1, c.get("pages", 20) + 1):
-                params = {**keys, "what": kw, "results_per_page": 50, "sort_by": "date",
-                          **({"max_days_old": days} if days else {})}
-                jobs = list(self.parse(http.json(self.URL.format(page=page), params=params)))
-                yield from jobs
-                if len(jobs) < 50:
-                    break
-            else:
-                _cap(ctx, f"'{kw}'")
+        try:
+            for kw in ctx.keywords:
+                for page in range(1, c.get("pages", 20) + 1):
+                    params = {**keys, "what": kw, "results_per_page": 50, "sort_by": "date",
+                              **({"max_days_old": days} if days else {})}
+                    jobs = list(self.parse(http.json(self.URL.format(page=page), params=params)))
+                    yield from jobs
+                    if len(jobs) < 50:
+                        break
+                else:
+                    _cap(ctx, f"'{kw}'")
+        except (requests.HTTPError, requests.exceptions.RetryError) as e:
+            if not self._usage_limit(e):
+                raise
+            if len(pairs) == 1:
+                raise RuntimeError(f"key {num} hit its usage limit; add another key or wait for the reset") from None
+            nxt = (i + 1) % len(pairs)
+            if meta_set:
+                meta_set(self.KEY_META, nxt)
+            raise RuntimeError(f"key {num} hit its usage limit; the next run uses key {pairs[nxt][0]}") from None
 
     def raw_sample(self, cfg, http, query):
-        keys = self._keys()
-        if not all(keys.values()):
+        pairs = self._key_pairs()
+        if not pairs:
             return {"error": "set ADZUNA_APP_ID and ADZUNA_APP_KEY in .env"}
+        keys = pairs[0][1]
         params = {**keys, "what": query or "QA Automation", "results_per_page": 2}
         return _sample(http.json(self.URL.format(page=1), params=params), "results")
 

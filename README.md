@@ -118,6 +118,9 @@ sizes, your statuses and notes stay local, and sources the cloud fetched recentl
 the page says so, reloads the list and the AI ranks them.
 
 1. Settings › Secrets and variables › Actions: add `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`, `JOOBLE_API_KEY`.
+   A second Adzuna key goes in `ADZUNA_APP_ID_2` / `ADZUNA_APP_KEY_2` (same names in `.env` for local runs): one key
+   is used per run, and when a run hits its usage limit ("adzuna: key 1 hit its usage limit; the next run uses key 2"
+   in the run errors), the next run takes the other key.
 2. Actions › Fetch jobs › Run workflow, once, to test it and create the `data` branch.
 3. config.yaml: `sync.url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz`.
 
@@ -193,6 +196,11 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    `data/applier/answers.json` (local, never sent to Claude), so the same
    question is filled for you next time (personal questions only on the exact same wording; never files, consent
    boxes, profile fields or a yearly salary, which is worked out per job).
+
+**Resume** (on the card once the job has an application): when the form shows a page HIRETRON missed, or you
+logged in or solved a captcha, open that page in the HIRETRON window and click Resume. Claude fills what is
+missing there and on the pages after it (never what is already filled), finishes the rest as the form agent and
+waits for your Submit again. It uses the CV and cover letter already made: no new CV, and nothing is submitted.
 
 If the job page says the job is gone (expired, filled, "nicht mehr verfügbar"), its text is not used as the ad: the
 stored ad is kept and the card says so.

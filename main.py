@@ -136,7 +136,7 @@ def cmd_apply(a, cfg):
         cfg = {**cfg, "applier": {**(cfg.get("applier") or {}), "effort": a.effort}}
     if a.description_file:
         job["description"] = Path(a.description_file).read_text(encoding="utf-8")
-    if getattr(a, "auto", False):
+    if getattr(a, "auto", False) or getattr(a, "resume", False):
         return _apply_auto(a, cfg, job, profile_dir, data_dir)
     try:
         folder = run.generate(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model, lang=a.lang)
@@ -155,8 +155,13 @@ def _apply_auto(a, cfg, job, profile_dir, data_dir):
         db.commit()
 
     try:
-        report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model, lang=a.lang,
-                               out=lambda line: print(line, flush=True), on_description=save_description)
+        if getattr(a, "resume", False):  # Resume: the page open in the HIRETRON window, with the CV already made
+            report = flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model,
+                                      out=lambda line: print(line, flush=True))
+        else:
+            report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model,
+                                   lang=a.lang, out=lambda line: print(line, flush=True),
+                                   on_description=save_description)
     except Exception as e:  # every failure becomes one line the dashboard can show
         _apply_fail(str(e) or type(e).__name__)
     if report.get("applied"):
@@ -281,6 +286,9 @@ def parse_args():
     ap.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
     ap.add_argument("--auto", action="store_true",
                     help="the whole flow: read the full ad, fill the form in the HIRETRON browser, wait for Submit")
+    ap.add_argument("--resume", action="store_true",
+                    help="fill what is missing on the page open in the HIRETRON browser and the pages after it, "
+                         "with the CV already made (no new CV), then wait for Submit")
     ar = sub.add_parser("apply-review", help="approve, edit or remove one line of a generated application")
     ar.add_argument("job_id", type=int)
     ar.add_argument("key", help='line key from content.json, e.g. w0.2, profile, letter.1')

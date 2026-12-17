@@ -205,6 +205,7 @@ def html_line(s):
 # API keys that may sit inside request URLs: the Jooble key is part of its URL path, Adzuna's are query parameters.
 # A failed request's error message repeats that URL.
 SECRET_ENV_KEYS = ("ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY")
+_EXTRA_KEY_NAME = re.compile(r"^ADZUNA_APP_(?:ID|KEY)_\d+$")                # more Adzuna keys: ADZUNA_APP_ID_2 ...
 _SECRET_PATTERNS = [
     (re.compile(r"(/api/)[0-9A-Fa-f][0-9A-Fa-f-]{7,}"), r"\1***"),        # Jooble key in the URL path (also cut short)
     (re.compile(r"((?:app_id|app_key)=)[^&\s)'\"]+"), r"\1***"),          # Adzuna keys in the query string
@@ -215,7 +216,8 @@ def redact(text):
     """Text with API keys replaced by ***. Use it on anything shown or stored (run errors, run history): it is run
     BEFORE shortening, because a key cut in half no longer matches GitHub's log masking or an exact replace."""
     text = str(text)
-    for name in SECRET_ENV_KEYS:
+    names = set(SECRET_ENV_KEYS) | {k for k in os.environ if _EXTRA_KEY_NAME.match(k)}
+    for name in names:
         value = (os.getenv(name) or "").strip()
         if len(value) >= 6:
             text = text.replace(value, "***")

@@ -736,6 +736,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     "--config", str(Path(cfg_path).resolve()) if cfg_path else "config.yaml",
                     "apply", str(job_id), "--model", model, "--effort", effort, "--profile-dir", str(profile_dir),
                     "--auto"]
+            if body.get("resume") is True:  # Resume: the page open in the HIRETRON window, no new CV
+                args.append("--resume")
             if body.get("lang") in ("en", "de"):
                 args += ["--lang", body["lang"]]
             if description:
@@ -805,6 +807,16 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         def _application_data_dir(self, c):
             return Path(c["db_path"]).resolve().parent
 
+        def _mark_applications(self, c, jobs):
+            """has_application on each job: its card offers Resume once Generate application made the CV."""
+            try:
+                made = applier.index(self._application_data_dir(c))
+            except (OSError, ValueError):  # a broken index must not break the job list
+                made = {}
+            for j in jobs:
+                j["has_application"] = str(j["id"]) in made
+            return jobs
+
         def _browser(self, c, action):
             """Run one HIRETRON-browser action; its BrowserError becomes a 400 with the message."""
             if not browser_lock.acquire(blocking=False):
@@ -835,7 +847,9 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     return self._send(200, f.read_bytes(), STATIC_TYPES[f.suffix])
                 c = store.load()
                 if u.path == "/api/jobs":
-                    return self._json(query_jobs(self._db(c), qs))
+                    d = query_jobs(self._db(c), qs)
+                    self._mark_applications(c, d["jobs"])
+                    return self._json(d)
                 if u.path == "/api/filter-rejected":
                     db = self._db(c)
                     try:
@@ -858,7 +872,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     rows = self._db(c).con.execute(
                         "SELECT * FROM jobs WHERE (',' || COALESCE(sources,'') || ',') LIKE '%,manual,%' "
                         "ORDER BY id DESC LIMIT 200").fetchall()
-                    return self._json({"jobs": [_job_dict(r) for r in rows]})
+                    return self._json({"jobs": self._mark_applications(c, [_job_dict(r) for r in rows])})
                 if u.path == "/api/job":
                     d = job_detail(self._db(c), c, int(qs.get("id", 0)))
                     return self._json(d or {"error": "not found"}, 200 if d else 404)

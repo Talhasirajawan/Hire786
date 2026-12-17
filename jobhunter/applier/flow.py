@@ -146,7 +146,7 @@ def _login_note(url):
     from urllib.parse import urlsplit
     host = (urlsplit(url).hostname or "this site").replace("www.", "")
     return (f"{host} wants you to log in first: log in once in the HIRETRON window (it remembers it), then click "
-            f"Generate application again.")
+            f"Resume.")
 
 
 def _follow(page, target):
@@ -371,10 +371,88 @@ def agent_finish(report, *, job, facts, files, cfg, port, claude_run=None):
     return merged
 
 
-def _write_answers(folder, report):
+def _write_answers(folder, report, resumed=False):
     lines = [f"{f['label']}: {f.get('value', '')} ({f['source']})" for f in report["filled"]]
     lines += [f"{f['label']}: [left for you: {f['reason']}]" for f in report["left"]]
-    (Path(folder) / "form_answers.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path = Path(folder) / "form_answers.txt"
+    if resumed and path.is_file():  # Resume adds to what the first run filled
+        with path.open("a", encoding="utf-8") as f:
+            f.write("\nResumed " + time.strftime("%Y-%m-%d %H:%M") + ":\n" + "\n".join(lines) + "\n")
+    else:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _with_model(cfg, model):
+    """The model picked for this job also answers the form questions and finishes the form."""
+    return {**(cfg or {}), "applier": {**((cfg or {}).get("applier") or {}), "model": model}} if model else cfg
+
+
+def _fill_form(browser, folder, *, job, cfg, profile_dir, data_dir, claude_run, out):
+    """Click through to the application form, fill every page, let the Claude agent finish what is left."""
+    from . import run
+    found, note = go_to_form(browser)
+    out("STAGE: Filling the form")
+    if found:
+        report = fill_all_pages(browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
+                                claude_run=claude_run)
+    else:
+        report = {"filled": [], "left": [],
+                  "message": note or "No application form found: the ad may ask you to apply another way. The "
+                                     "CV and cover letter are ready in the folder."}
+    if run.settings(cfg).get("agent", True) and needs_agent(report, found, note):
+        out("STAGE: Claude is finishing the form")
+        from . import profile as profiles
+        report = agent_finish(report, job=job, facts=profiles.facts(profiles.load(profile_dir)),
+                              files=run.pdf_paths(folder), cfg=cfg, port=browser.port, claude_run=claude_run)
+        status = report.get("agent_status")
+        if status in ("login", "captcha", "no_form", "stuck"):
+            report["message"] = {"login": "The site wants you to log in first: log in once in the HIRETRON "
+                                          "window, then click Resume.",
+                                 "captcha": "A captcha needs you in the HIRETRON window.",
+                                 }.get(status, report.get("agent_note") or report.get("message", ""))
+    return report
+
+
+def _ready_and_wait(report, browser, folder, *, url, data_dir, out, watch_seconds, gone=False, resumed=False):
+    """Print the READY report, keep the answers in the folder, then wait for the user's Submit (the thank-you
+    page) and save the answers the user typed."""
+    if report["filled"] and not report["message"].startswith("HIRETRON does not") and "Email" not in report["message"]:
+        needs = len(report["left"])
+        report["message"] = READY_MESSAGE + (f" {needs} field(s) need you." if needs else "")
+    if gone:
+        report["message"] = "The job page says this job is no longer available. " + report["message"]
+    _write_answers(folder, report, resumed)
+    report.update(folder=str(folder), url=url)
+    out("READY: " + json.dumps({k: report[k] for k in ("message", "filled", "left", "folder")}, ensure_ascii=False))
+
+    report["applied"] = False
+    if watch_seconds and (report["filled"] or resumed):  # Resume took over the first run's wait for Submit
+        tracker = forms_module().AnswerTracker()
+        report["applied"] = watch_for_thank_you(browser, seconds=watch_seconds, on_fields=tracker.see)
+        if report["applied"]:
+            saved = forms_module().save_user_answers(data_dir, tracker.answers())
+            if saved:
+                out(f"Saved {saved} answer(s) you typed, for the next form.")
+            out("APPLIED")
+    return report
+
+
+def resume_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, claude_run=None, out=print,
+                watch_seconds=1800):
+    """Resume: fill what is missing on the page open in the HIRETRON window (one the first run missed, or a later
+    one) and on every page after it, let the Claude agent finish, then wait for Submit. Uses the job's application
+    folder: no new CV or cover letter."""
+    from . import claude, run
+    from .browser import HiretronBrowser
+    folder = run.folder(job.get("id"), data_dir)
+    if not folder:
+        raise ValueError("This job has no application yet: click Generate application first")
+    cfg = _with_model(cfg, model)
+    browser = browser or HiretronBrowser(cfg, data_dir)
+    report = _fill_form(browser, folder, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
+                        claude_run=claude_run or claude.run, out=out)
+    return _ready_and_wait(report, browser, folder, url=job.get("apply_url") or job.get("url") or "",
+                           data_dir=data_dir, out=out, watch_seconds=watch_seconds, resumed=True)
 
 
 def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=None, claude_run=None,
@@ -383,8 +461,7 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
     Prints STAGE / READY / APPLIED lines through `out`. Returns the READY report (plus "applied")."""
     from . import build, claude, run
     from .browser import HiretronBrowser
-    if model:  # the model picked for this job also answers the form questions and finishes the form
-        cfg = {**(cfg or {}), "applier": {**((cfg or {}).get("applier") or {}), "model": model}}
+    cfg = _with_model(cfg, model)
     browser = browser or HiretronBrowser(cfg, data_dir)
     url = job.get("apply_url") or job.get("url") or ""
 
@@ -419,43 +496,7 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
         if url.lower().startswith(("http://", "https://", "file:")) and not browser.is_running():
             out("The HIRETRON window was closed while Claude wrote: opening the job ad again.")
             browser.open_url(url)
-        found, note = go_to_form(browser)
-        out("STAGE: Filling the form")
-        if found:
-            report = fill_all_pages(browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
-                                    claude_run=claude_run or claude.run)
-        else:
-            report = {"filled": [], "left": [],
-                      "message": note or "No application form found: the ad may ask you to apply another way. The "
-                                         "CV and cover letter are ready in the folder."}
-        if run.settings(cfg).get("agent", True) and needs_agent(report, found, note):
-            out("STAGE: Claude is finishing the form")
-            from . import profile as profiles
-            report = agent_finish(report, job=job, facts=profiles.facts(profiles.load(profile_dir)),
-                                  files=run.pdf_paths(folder), cfg=cfg, port=browser.port,
-                                  claude_run=claude_run or claude.run)
-            status = report.get("agent_status")
-            if status in ("login", "captcha", "no_form", "stuck"):
-                report["message"] = {"login": "The site wants you to log in first: log in once in the HIRETRON "
-                                              "window, then click Generate application again.",
-                                     "captcha": "A captcha needs you in the HIRETRON window.",
-                                     }.get(status, report.get("agent_note") or report.get("message", ""))
-    if report["filled"] and not report["message"].startswith("HIRETRON does not") and "Email" not in report["message"]:
-        needs = len(report["left"])
-        report["message"] = READY_MESSAGE + (f" {needs} field(s) need you." if needs else "")
-    if gone:
-        report["message"] = "The job page says this job is no longer available. " + report["message"]
-    _write_answers(folder, report)
-    report.update(folder=str(folder), url=url)
-    out("READY: " + json.dumps({k: report[k] for k in ("message", "filled", "left", "folder")}, ensure_ascii=False))
-
-    report["applied"] = False
-    if watch_seconds and report["filled"]:
-        tracker = forms_module().AnswerTracker()
-        report["applied"] = watch_for_thank_you(browser, seconds=watch_seconds, on_fields=tracker.see)
-        if report["applied"]:
-            saved = forms_module().save_user_answers(data_dir, tracker.answers())
-            if saved:
-                out(f"Saved {saved} answer(s) you typed, for the next form.")
-            out("APPLIED")
-    return report
+        report = _fill_form(browser, folder, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
+                            claude_run=claude_run or claude.run, out=out)
+    return _ready_and_wait(report, browser, folder, url=url, data_dir=data_dir, out=out,
+                           watch_seconds=watch_seconds, gone=gone)

@@ -88,7 +88,8 @@ class Run:
         c = SimpleNamespace(
             known=lambda url: self.db.known(norm_url(url)), keywords=all_keywords(self.cfg),
             relevant_title=software_qa_title,  # worth a description request (generic titles: yes, to decide)
-            since=None, window_days=None, overlap=timedelta(0), cap_hit=lambda search: None)
+            since=None, window_days=None, overlap=timedelta(0), cap_hit=lambda search: None,
+            meta_get=self.db.meta_get, meta_set=self.db.meta_set)  # small state kept between runs (Adzuna key)
         if name and name != "ats" and not name.startswith("ats_"):  # company feeds always need their full list
             last = parse_posted(self.db.meta_get(f"last_fetch:{name}"))
             c.since = window_since(self.size, self.db.meta_get(f"last_fetch:{name}"), self.now)

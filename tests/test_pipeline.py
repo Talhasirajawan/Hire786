@@ -245,6 +245,14 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(pipeline.Run(self.cfg, db, http=None, size="3d").ctx("linkedin").overlap, timedelta(0))
         self.assertEqual(pipeline.Run(self.cfg, db, http=None).ctx("xing").overlap, timedelta(0))  # never fetched
 
+    def test_ctx_reads_and_writes_meta(self):
+        """Sources keep small state between runs (Adzuna: which key is in use) through ctx.meta_get / meta_set."""
+        db = DB(":memory:")
+        ctx = pipeline.Run(self.cfg, db, http=None).ctx("adzuna")
+        ctx.meta_set("adzuna:key", 1)
+        self.assertEqual(ctx.meta_get("adzuna:key"), "1")
+        self.assertEqual(db.meta_get("adzuna:key"), "1")
+
     def test_failed_source_waits_its_rest_period_before_retrying(self):
         """A source that failed (rate limit, outage) is not retried on every run: its rest period applies too."""
         CFG["sources"]["xing"]["enabled"] = True

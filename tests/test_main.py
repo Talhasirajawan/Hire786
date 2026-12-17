@@ -39,6 +39,22 @@ class ApplyCommandTest(unittest.TestCase):
             main.cmd_apply(a, {"db_path": os.path.join(d, "test.db"), "applier": {"effort": "high"}})
         self.assertEqual(generate.call_args.kwargs["cfg"]["applier"]["effort"], "xhigh")
 
+    def test_resume_fills_the_open_page_without_a_new_cv(self):
+        with patch("sys.argv", ["main.py", "apply", "7", "--auto", "--resume"]):
+            a = main.parse_args()
+        d = tempfile.mkdtemp()
+        db = DB(os.path.join(d, "test.db"))
+        db.upsert(Job(source="arbeitnow", title="QA", company="Acme", url="https://x/1"), "https://x/1", "c1",
+                  "2026-01-01")
+        db.commit()
+        a.job_id = db.con.execute("SELECT id FROM jobs").fetchone()[0]
+        with patch("jobhunter.applier.flow.resume_flow", return_value={"applied": False}) as resume, \
+                patch("jobhunter.applier.flow.run_flow") as full:
+            main.cmd_apply(a, {"db_path": os.path.join(d, "test.db"), "applier": {}})
+        resume.assert_called_once()
+        full.assert_not_called()
+        self.assertEqual(resume.call_args.args[0]["id"], a.job_id)
+
 
 class ServeCommandTest(unittest.TestCase):
     """`main.py serve` only opens the dashboard: no local agent process is started."""
