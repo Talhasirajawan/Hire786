@@ -66,6 +66,15 @@ def exclusion(cfg):
     return lambda title, company: bool((rx[0] and rx[0].search(title or "")) or (rx[1] and rx[1].search(company or "")))
 
 
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def rest_hours(c, now):
+    """A source's rest period on `now`'s weekday (UTC): <day>_interval_hours (e.g. sun_interval_hours) when set,
+    else min_interval_hours. Lets a source run less often on quiet days (weekends) and spend its quota on busy ones."""
+    return c.get(f"{DAYS[now.weekday()]}_interval_hours") or c.get("min_interval_hours")
+
+
 class Run:
     def __init__(self, cfg, db, http, force=False, size="auto"):
         if size != "auto" and size not in SIZES:
@@ -186,7 +195,7 @@ class Run:
                 c = scfg.get(name, {})
                 if not c.get("enabled") or (only and name not in only):
                     continue
-                if self._skip_recent(name, c.get("min_interval_hours")):
+                if self._skip_recent(name, rest_hours(c, self.now)):
                     log.info("%s: fetched recently, skipping (use --force)", name)
                     self.stats[name] = {**_blank(), "error": "skipped (recent)"}
                     continue

@@ -253,6 +253,46 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(ctx.meta_get("adzuna:key"), "1")
         self.assertEqual(db.meta_get("adzuna:key"), "1")
 
+    def test_rest_hours_per_weekday(self):
+        """<day>_interval_hours (sat_interval_hours, sun_interval_hours ...) replaces min_interval_hours on that day."""
+        base = datetime(2026, 11, 16, 12, tzinfo=timezone.utc)
+        mon = base - timedelta(days=base.weekday())
+        c = {"min_interval_hours": 4, "sat_interval_hours": 8, "sun_interval_hours": 12}
+        self.assertEqual(pipeline.rest_hours(c, mon), 4)
+        self.assertEqual(pipeline.rest_hours(c, mon + timedelta(days=4)), 4)       # Friday
+        self.assertEqual(pipeline.rest_hours(c, mon + timedelta(days=5)), 8)       # Saturday
+        self.assertEqual(pipeline.rest_hours(c, mon + timedelta(days=6)), 12)      # Sunday
+        self.assertEqual(pipeline.rest_hours({"min_interval_hours": 3}, mon + timedelta(days=6)), 3)
+        self.assertIsNone(pipeline.rest_hours({}, mon))
+
+    def test_sunday_rest_period_skips_a_source_that_weekdays_would_fetch(self):
+        CFG["sources"]["xing"]["enabled"] = True
+        saved = {k: CFG["sources"]["xing"].get(k) for k in ("min_interval_hours", "sun_interval_hours")}
+        CFG["sources"]["xing"].update(min_interval_hours=4, sun_interval_hours=12)
+        old_sources = pipeline.SOURCES
+        try:
+            db = DB(":memory:")
+            db.meta_set("last_fetch:xing", (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat())
+            pipeline.SOURCES = {"xing": fake_source(JOBS())}
+            base = datetime.now(timezone.utc)
+            mon = base - timedelta(days=base.weekday())
+            sunday = pipeline.Run(self.cfg, db, http=None)
+            sunday.now = mon + timedelta(days=6)
+            sunday.run()
+            self.assertEqual(sunday.stats["xing"]["error"], "skipped (recent)")
+            monday = pipeline.Run(self.cfg, db, http=None)
+            monday.now = mon
+            monday.run()
+            self.assertEqual(monday.stats["xing"]["error"], "")
+        finally:
+            pipeline.SOURCES = old_sources
+            for k, v in saved.items():
+                if v is None:
+                    CFG["sources"]["xing"].pop(k, None)
+                else:
+                    CFG["sources"]["xing"][k] = v
+            CFG["sources"]["xing"]["enabled"] = False
+
     def test_failed_source_waits_its_rest_period_before_retrying(self):
         """A source that failed (rate limit, outage) is not retried on every run: its rest period applies too."""
         CFG["sources"]["xing"]["enabled"] = True

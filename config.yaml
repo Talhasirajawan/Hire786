@@ -150,7 +150,11 @@ sources:
   adzuna:
     enabled: true                  # needs ADZUNA_APP_ID / ADZUNA_APP_KEY in .env, otherwise skipped
     pages: 20                      # safety ceiling (50 jobs per page)
-    min_interval_hours: 6          # free key: 250 requests/day, 2,500/month; ~6,800/month at 6 h = 3 keys, used one after the other
+    # Free key: 250 requests/day, 2,500/month; one run ~59 requests. Keys are used one after the other.
+    # Every 4 h: ~11,000 requests in a 31-day month = 5 keys (12,500). With fewer keys, slow the quiet days down:
+    # <day>_interval_hours (mon ... sun, UTC) replaces min_interval_hours that day, e.g. sat_interval_hours: 8,
+    # sun_interval_hours: 12 (Mon-Fri 4 h then needs ~9,300 = 4 keys). Weekends have about half the new jobs.
+    min_interval_hours: 4
   jooble:
     enabled: true
     pages: 20                      # safety ceiling

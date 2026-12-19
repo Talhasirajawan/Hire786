@@ -648,6 +648,8 @@ const NICE = {
   auto_run_hours: "Auto-run every (hours, 0 = off)", rescore_on_save: "Rescore jobs on save",
   keywords: "Search keywords"
 };
+["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].forEach(d =>
+  NICE[d.slice(0, 3).toLowerCase() + "_interval_hours"] = d + " rest period (hours)");  // replaces the rest period that day
 function generic(host, base, skip=[]){
   host.innerHTML = "";
   const obj = getPath(CFG, base) || {};

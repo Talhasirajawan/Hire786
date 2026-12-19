@@ -9,7 +9,7 @@ Employers polled directly: companies/*.yaml (split by ATS type). API keys: .env 
 | `main.py` | CLI: one `cmd_*` function per command, `COMMANDS` table at the bottom; `serve` = dashboard; `apply` / `apply-review` / `apply-rebuild` = Claude applier; `PROFILE_DIR` = `profile/` |
 | `.github/workflows/fetch-jobs.yml` | cloud fetch every 2 hours (cron-job.org can trigger it, README): restores `data/jobs.db` from the `data` branch, `main.py run`, saves it back (`main.py snapshot`) |
 | `jobhunter/core.py` | `Job` dataclass (+ `Job.from_row`), `Source` base class, `Http` client, URL/title/date/HTML helpers |
-| `jobhunter/pipeline.py` | `Run`: runs every enabled source, `_judge()` = all filter rules for one job; backfill; `rescore_all` |
+| `jobhunter/pipeline.py` | `Run`: runs every enabled source, `_judge()` = all filter rules for one job; backfill; `rescore_all`; `rest_hours()` = a source's rest period today (`<day>_interval_hours`, else `min_interval_hours`) |
 | `jobhunter/scoring.py` | pure functions: language / German requirement / remote / seniority (incl. `working_student`) / skills detection, `explain()` = score parts, `software_qa_verdict()` = software QA job or hardware / factory / lab role |
 | `jobhunter/top_companies.py` | top companies: `companies/top.yaml` list (`top:` / `not_top:`) + AI size (`company_size` table) -> `is_top()`; sets `Job.top_company` in `enrich`, worth `scoring.top_company` points |
 | `jobhunter/db.py` | SQLite schema + migrations, upsert/dedupe, queries; `snapshot` / `merge_from` for the cloud sync |
