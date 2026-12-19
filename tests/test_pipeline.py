@@ -265,6 +265,16 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(pipeline.rest_hours({"min_interval_hours": 3}, mon + timedelta(days=6)), 3)
         self.assertIsNone(pipeline.rest_hours({}, mon))
 
+    def test_rest_period_has_ten_minutes_leeway(self):
+        """Cloud runs come every 2 hours but start a few seconds or minutes apart: a 2-hour rest period that is
+        short by a little must not skip the source until the run after."""
+        db = DB(":memory:")
+        run = pipeline.Run(self.cfg, db, http=None)
+        db.meta_set("last_fetch:xing", (datetime.now(timezone.utc) - timedelta(hours=1, minutes=55)).isoformat())
+        self.assertFalse(run._skip_recent("xing", 2))
+        db.meta_set("last_fetch:xing", (datetime.now(timezone.utc) - timedelta(hours=1, minutes=40)).isoformat())
+        self.assertTrue(run._skip_recent("xing", 2))
+
     def test_sunday_rest_period_skips_a_source_that_weekdays_would_fetch(self):
         CFG["sources"]["xing"]["enabled"] = True
         saved = {k: CFG["sources"]["xing"].get(k) for k in ("min_interval_hours", "sun_interval_hours")}

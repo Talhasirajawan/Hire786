@@ -30,6 +30,15 @@ def _window(ctx):
     return since, (getattr(ctx, "window_days", None) if since else None)
 
 
+def broad_keywords(keywords):
+    """Keywords minus the ones that only re-find another keyword's jobs on an all-words search (Adzuna): a keyword
+    whose words include every word of another one ('QA Automation Engineer' vs 'QA Automation', case-insensitive),
+    and repeats of the same words in another order."""
+    sets = [frozenset(k.lower().split()) for k in keywords]
+    return [k for i, (k, s) in enumerate(zip(keywords, sets))
+            if s and not any(o and o < s for o in sets) and s not in sets[:i]]
+
+
 def _cap(ctx, search):
     """Tell the pipeline a search stopped at the page ceiling while pages were still full."""
     if getattr(ctx, "cap_hit", None):
@@ -266,7 +275,10 @@ class Adzuna(Source):
             return
         c = self.opts(cfg)
         days = _window(ctx)[1]
-        for kw in ctx.keywords:
+        # skip_narrow_keywords: Adzuna returns only jobs with every word searched, so narrower word lists cost a
+        # request each and find nothing new (checked Dec 2026: 129 of 130 jobs also came from the broader words)
+        words = broad_keywords(ctx.keywords) if c.get("skip_narrow_keywords") else ctx.keywords
+        for kw in words:
             for page in range(1, c.get("pages", 20) + 1):
                 params = {"what": kw, "results_per_page": 50, "sort_by": "date",
                           **({"max_days_old": days} if days else {})}

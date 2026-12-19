@@ -67,6 +67,7 @@ def exclusion(cfg):
 
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+REST_LEEWAY = timedelta(minutes=10)  # cloud runs every 2 h start seconds-minutes apart: "2 h" must not mean 4 h
 
 
 def rest_hours(c, now):
@@ -120,7 +121,7 @@ class Run:
         # a failed attempt counts too: a source that is down or rate-limited is not retried every run
         last = max(self.db.meta_get(f"last_fetch:{name}") or "", self.db.meta_get(f"last_attempt:{name}") or "")
         last_dt = parse_posted(last)
-        return bool(last_dt) and datetime.now(timezone.utc) - last_dt < timedelta(hours=hours)
+        return bool(last_dt) and datetime.now(timezone.utc) - last_dt < timedelta(hours=hours) - REST_LEEWAY
 
     # ---- one job -------------------------------------------------------
     def process(self, job, st, geo=False, since=None):

@@ -851,6 +851,35 @@ class AdzunaKeys(unittest.TestCase):
             self.assertNotIn(secret, out)
 
 
+class AdzunaNarrowWords(unittest.TestCase):
+    """Adzuna returns only jobs containing every word searched, so a word list whose words include another word's
+    words ('QA Automation Engineer' vs 'QA Automation') only re-finds jobs: skip_narrow_keywords leaves it out."""
+    KWS = ["QA Engineer", "Lead QA Engineer", "QA Automation", "QA Automation Engineer", "SDET", "sdet",
+           "Automation QA"]
+
+    def test_broad_keywords(self):
+        from jobhunter.sources.apis import broad_keywords
+        self.assertEqual(broad_keywords(self.KWS), ["QA Engineer", "QA Automation", "SDET"])
+
+    def fetch(self, opts):
+        searched = []
+
+        class Http:
+            def json(self, url, params=None, headers=None):
+                searched.append(params["what"])
+                return {"results": []}
+        ctx = SimpleNamespace(keywords=self.KWS, meta_get=lambda k, d=None: d, meta_set=lambda k, v: None)
+        with mock.patch.dict(os.environ, {"ADZUNA_APP_ID": "appid0001", "ADZUNA_APP_KEY": "appkey0001"}):
+            list(SOURCES["adzuna"].fetch({"sources": {"adzuna": opts}}, Http(), ctx))
+        return searched
+
+    def test_adzuna_skips_narrow_words_when_set(self):
+        self.assertEqual(self.fetch({"skip_narrow_keywords": True}), ["QA Engineer", "QA Automation", "SDET"])
+
+    def test_adzuna_searches_every_word_by_default(self):
+        self.assertEqual(self.fetch({}), self.KWS)
+
+
 class JoobleKeys(unittest.TestCase):
     """Jooble keys work like Adzuna's: JOOBLE_API_KEY, JOOBLE_API_KEY_2 ... one at a time, the same run carries on
     with the next key when the key in use hits its daily limit, the next run starts with the key in use."""

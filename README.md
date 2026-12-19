@@ -124,7 +124,8 @@ the page says so, reloads the list and the AI ranks them.
    runs keep using that key. Only when every key is used up does the run show "all 5 Adzuna keys hit their usage
    limit; wait for the reset or add another key". How often Adzuna runs: `sources.adzuna.min_interval_hours`, with
    `sat_interval_hours` / `sun_interval_hours` (any `<day>_interval_hours`) for quieter days; the comment there has
-   the request math. More Jooble keys work the same way: `JOOBLE_API_KEY_2` ... `_9`.
+   the request math (`skip_narrow_keywords` saves ~10 requests a run). More Jooble keys work the same way:
+   `JOOBLE_API_KEY_2` ... `_9`.
 2. Actions › Fetch jobs › Run workflow, once, to test it and create the `data` branch.
 3. config.yaml: `sync.url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz`.
 
