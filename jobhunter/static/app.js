@@ -646,7 +646,8 @@ const NICE = {
   location: "Location", delay: "Delay between requests (s)", categories: "Categories", tags: "Tags",
   min_interval_hours: "Rest period (hours)", companies_file: "Company list folder",
   auto_run_hours: "Auto-run every (hours, 0 = off)", rescore_on_save: "Rescore jobs on save",
-  keywords: "Search keywords", skip_narrow_keywords: "Skip words a broader word covers"
+  keywords: "Search keywords", skip_narrow_keywords: "Skip words a broader word covers",
+  results_per_page: "Results per request", budget: "Requests per run (0 = no limit)"
 };
 ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].forEach(d =>
   NICE[d.slice(0, 3).toLowerCase() + "_interval_hours"] = d + " rest period (hours)");  // replaces the rest period that day

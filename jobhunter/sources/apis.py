@@ -1,6 +1,7 @@
 """Job sources with a JSON API. One class per source; the class `name` is its key under `sources:` in config.yaml.
 Bundesagentur, Arbeitnow (Germany), Adzuna, Jooble (keys in .env)."""
 import base64
+import json
 import logging
 import os
 import re
@@ -301,11 +302,17 @@ class Adzuna(Source):
 
 # --------------------------------------------------------------------------- Jooble
 class Jooble(Source):
-    """Jooble API. Needs JOOBLE_API_KEY in .env (key needs approval: jooble.org/api/about). More keys:
-    JOOBLE_API_KEY_2, _3 ... used one at a time like Adzuna's (KeyRing, meta `jooble:key`): a key has a small daily
-    limit (HTTP 429 with a Retry-After of hours)."""
+    """Jooble API. Needs JOOBLE_API_KEY in .env (key needs approval: de.jooble.org/api/about; a key from another
+    country's site gets HTTP 403 here). More keys: JOOBLE_API_KEY_2, _3 ... used one at a time like Adzuna's
+    (KeyRing, meta `jooble:key`): a key allows about 100 requests a day (then HTTP 429, Retry-After of hours).
+    Jooble's search is loose ("QA Engineer" = thousands of jobs, mostly not QA), so a run asks only for what is new:
+    datecreatedfrom = start of the run's window, `results_per_page` jobs a request (default 100), `pages` per
+    search word (default 1), at most `budget` requests a run (0 = no limit) so runs end before the daily limits.
+    The next run starts at the word after the last one searched (meta `jooble:next`). Meta `jooble:word_stats` =
+    {word: [requests, QA titles]} so words that never bring QA jobs can be dropped."""
     name = "jooble"
     ENV = ("JOOBLE_API_KEY",)
+    NEXT_META, STATS_META = "jooble:next", "jooble:word_stats"
 
     def parse(self, data):
         for it in data.get("jobs", []):
@@ -321,18 +328,41 @@ class Jooble(Source):
 
     def fetch(self, cfg, http, ctx):
         keys = KeyRing("Jooble", self.name, self.ENV, ctx)
-        if not keys:
-            log.warning("jooble: JOOBLE_API_KEY not set, skipping")
+        words = list(ctx.keywords)
+        if not keys or not words:
+            if not keys:
+                log.warning("jooble: JOOBLE_API_KEY not set, skipping")
             return
-        for kw in ctx.keywords:  # no date filter on Jooble's side: the pipeline drops jobs older than the window
-            for page in range(1, self.opts(cfg).get("pages", 20) + 1):
-                body = {"keywords": kw, "location": "Deutschland", "page": page}
-                jobs = list(self.parse(keys.call(lambda key: self._post(http, key, body))))
-                if not jobs:
-                    break
-                yield from jobs
-            else:
-                _cap(ctx, f"'{kw}'")
+        c = self.opts(cfg)
+        per_page, pages = int(c.get("results_per_page", 100)), int(c.get("pages", 1))
+        budget = int(c.get("budget", 0) or 0)
+        since = _window(ctx)[0]
+        get, put = getattr(ctx, "meta_get", None), getattr(ctx, "meta_set", None)
+        is_qa = getattr(ctx, "relevant_title", None) or (lambda title: False)
+        start = int((get(self.NEXT_META, 0) if get else 0) or 0) % len(words)
+        stats = json.loads((get(self.STATS_META) if get else None) or "{}")
+        used = 0
+        try:
+            for n in range(len(words)):
+                kw = words[(start + n) % len(words)]
+                for page in range(1, pages + 1):  # pages limited on purpose: no page-ceiling warning
+                    if budget and used >= budget:
+                        log.info("jooble: %d requests used (budget), the next run starts at '%s'", used, kw)
+                        return
+                    body = {"keywords": kw, "location": "Deutschland", "page": page, "ResultOnPage": per_page,
+                            **({"datecreatedfrom": since.date().isoformat()} if since else {})}
+                    jobs = list(self.parse(keys.call(lambda key: self._post(http, key, body))))
+                    used += 1
+                    s = stats.setdefault(kw, [0, 0])
+                    s[0], s[1] = s[0] + 1, s[1] + sum(1 for j in jobs if is_qa(j.title))
+                    yield from jobs
+                    if len(jobs) < per_page:
+                        break
+                if put:
+                    put(self.NEXT_META, (start + n + 1) % len(words))
+        finally:
+            if put:
+                put(self.STATS_META, json.dumps(stats, ensure_ascii=False))
 
     def raw_sample(self, cfg, http, query):
         keys = KeyRing("Jooble", self.name, self.ENV, None)

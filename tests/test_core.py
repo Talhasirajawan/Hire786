@@ -922,8 +922,7 @@ class JoobleKeys(unittest.TestCase):
     def test_limit_mid_run_carries_on_with_the_next_key(self):
         meta, http = {}, self.Http(limited={"jkey0001-aaaa"}, works=1)
         self.assertEqual(len(self.fetch(http, meta)), 2)
-        self.assertEqual(http.calls, ["jkey0001-aaaa", "jkey0001-aaaa", "jkey0002-bbbb", "jkey0002-bbbb",
-                                      "jkey0002-bbbb"])
+        self.assertEqual(http.calls, ["jkey0001-aaaa", "jkey0001-aaaa", "jkey0002-bbbb"])
         self.assertEqual(str(meta["jooble:key"]), "1")
 
     def test_every_key_used_up_fails_the_run(self):
@@ -938,6 +937,67 @@ class JoobleKeys(unittest.TestCase):
     def test_redact_masks_every_jooble_key(self):
         from jobhunter.core import redact
         self.assertNotIn("jkey0002-bbbb", redact("failed with jkey0002-bbbb"))
+
+
+class JoobleRun(unittest.TestCase):
+    """New-jobs setup: date filter from the run's window, 100 jobs a request, `pages` per word, a request budget
+    per run that stops before the daily limits, the next run starting where this one stopped, per-word QA counts."""
+    WORDS = ["a", "b", "c", "d", "e"]
+
+    class Http:
+        def __init__(self, full=False):
+            self.full, self.bodies = full, []
+
+        def post(self, url, json=None, headers=None):
+            self.bodies.append(dict(json))
+            n = json.get("ResultOnPage", 30) if self.full else 2
+            jobs = [{"title": f"QA {json['keywords']} {i}" if i == 0 else "Bauleiter", "link": f"https://j/{len(self.bodies)}/{i}"}
+                    for i in range(n)]
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"jobs": jobs})
+
+    def run_once(self, http, meta, opts, since=None, caps=None):
+        ctx = SimpleNamespace(keywords=self.WORDS, since=since, window_days=2,
+                              relevant_title=lambda t: t.startswith("QA"),
+                              cap_hit=(caps.append if caps is not None else (lambda s: None)),
+                              meta_get=lambda k, d=None: meta.get(k, d), meta_set=meta.__setitem__)
+        with mock.patch.dict(os.environ, {"JOOBLE_API_KEY": "jkey0001-aaaa"}):
+            return list(SOURCES["jooble"].fetch({"sources": {"jooble": opts}}, http, ctx))
+
+    def test_request_has_date_filter_and_100_jobs(self):
+        http = self.Http()
+        self.run_once(http, {}, {}, since=datetime(2026, 12, 18, 5, 17, tzinfo=timezone.utc))
+        self.assertEqual(http.bodies[0], {"keywords": "a", "location": "Deutschland", "page": 1,
+                                          "ResultOnPage": 100, "datecreatedfrom": "2026-12-18"})
+
+    def test_one_page_per_word_without_ceiling_warnings(self):
+        http, caps = self.Http(full=True), []
+        self.run_once(http, {}, {"pages": 1}, caps=caps)
+        self.assertEqual([b["keywords"] for b in http.bodies], self.WORDS)   # full pages, still one each
+        self.assertEqual(caps, [])
+
+    def test_more_pages_until_a_short_page(self):
+        http = self.Http(full=True)
+        self.run_once(http, {}, {"pages": 2})
+        self.assertEqual([(b["keywords"], b["page"]) for b in http.bodies][:3], [("a", 1), ("a", 2), ("b", 1)])
+
+    def test_budget_stops_the_run_and_the_next_run_carries_on(self):
+        meta = {}
+        for expected in (["a", "b"], ["c", "d"], ["e", "a"]):
+            http = self.Http()
+            self.run_once(http, meta, {"budget": 2})
+            self.assertEqual([b["keywords"] for b in http.bodies], expected)
+
+    def test_full_round_starts_the_next_run_at_the_same_word(self):
+        meta = {"jooble:next": "3"}
+        http = self.Http()
+        self.run_once(http, meta, {"budget": 0})
+        self.assertEqual([b["keywords"] for b in http.bodies], ["d", "e", "a", "b", "c"])
+        self.assertEqual(str(meta["jooble:next"]), "3")
+
+    def test_word_stats_count_requests_and_qa_titles(self):
+        meta = {"jooble:word_stats": json.dumps({"a": [3, 1]})}
+        self.run_once(self.Http(), meta, {"budget": 2})
+        self.assertEqual(json.loads(meta["jooble:word_stats"]), {"a": [4, 2], "b": [1, 1]})
 
 
 class ScraperWindow(unittest.TestCase):
