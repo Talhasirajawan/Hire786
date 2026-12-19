@@ -6,7 +6,8 @@
 # The database lives on the `data` branch as one file (jobs.db.gz) that each run replaces, so the repo stays small.
 # Locally, `main.py sync` (Play.bat) and every dashboard run merge it into data/jobs.db; statuses and notes stay local.
 # API keys: repository secrets ADZUNA_APP_ID, ADZUNA_APP_KEY, JOOBLE_API_KEY (sources without them are skipped).
-# More Adzuna keys (ADZUNA_APP_ID_2 / _KEY_2, _3 ...) take over in the same run when the key in use hits its limit.
+# More Adzuna keys (ADZUNA_APP_ID_2 / _KEY_2 ... _9) take over in the same run when the key in use hits its limit;
+# every slot is passed below, so a new key only needs its two repository secrets.
 name: Fetch jobs
 
 on:
@@ -61,6 +62,18 @@ jobs:
           ADZUNA_APP_KEY_2: ${{ secrets.ADZUNA_APP_KEY_2 }}
           ADZUNA_APP_ID_3: ${{ secrets.ADZUNA_APP_ID_3 }}
           ADZUNA_APP_KEY_3: ${{ secrets.ADZUNA_APP_KEY_3 }}
+          ADZUNA_APP_ID_4: ${{ secrets.ADZUNA_APP_ID_4 }}
+          ADZUNA_APP_KEY_4: ${{ secrets.ADZUNA_APP_KEY_4 }}
+          ADZUNA_APP_ID_5: ${{ secrets.ADZUNA_APP_ID_5 }}
+          ADZUNA_APP_KEY_5: ${{ secrets.ADZUNA_APP_KEY_5 }}
+          ADZUNA_APP_ID_6: ${{ secrets.ADZUNA_APP_ID_6 }}
+          ADZUNA_APP_KEY_6: ${{ secrets.ADZUNA_APP_KEY_6 }}
+          ADZUNA_APP_ID_7: ${{ secrets.ADZUNA_APP_ID_7 }}
+          ADZUNA_APP_KEY_7: ${{ secrets.ADZUNA_APP_KEY_7 }}
+          ADZUNA_APP_ID_8: ${{ secrets.ADZUNA_APP_ID_8 }}
+          ADZUNA_APP_KEY_8: ${{ secrets.ADZUNA_APP_KEY_8 }}
+          ADZUNA_APP_ID_9: ${{ secrets.ADZUNA_APP_ID_9 }}
+          ADZUNA_APP_KEY_9: ${{ secrets.ADZUNA_APP_KEY_9 }}
           JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
           RUN_SIZE: ${{ inputs.size || 'auto' }}   # scheduled runs have no inputs: auto. main.py validates it.
         run: python main.py run --size "$RUN_SIZE"

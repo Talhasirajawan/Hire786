@@ -804,6 +804,15 @@ class AdzunaKeys(unittest.TestCase):
         self.assertEqual(http.calls, ["appid0002", "appid0001", "appid0001"])
         self.assertEqual(str(meta["adzuna:key"]), "0")
 
+    def test_four_keys_hand_over_in_order(self):
+        """Keys 1-3 used up: the same run walks on to key 4 and the next run starts there."""
+        os.environ.update({"ADZUNA_APP_ID_3": "appid0003", "ADZUNA_APP_KEY_3": "appkey0003",
+                           "ADZUNA_APP_ID_4": "appid0004", "ADZUNA_APP_KEY_4": "appkey0004"})
+        meta, http = {}, self.Http(limited={"appid0001", "appid0002", "appid0003"})
+        self.assertEqual(len(self.fetch(http, meta)), 2)
+        self.assertEqual(http.calls, ["appid0001", "appid0002", "appid0003", "appid0004", "appid0004"])
+        self.assertEqual(str(meta["adzuna:key"]), "3")
+
     def test_retry_error_from_429s_counts_as_the_limit(self):
         meta, http = {}, self.Http(limited={"appid0001"}, retry_error=True)
         self.assertEqual(len(self.fetch(http, meta)), 2)
