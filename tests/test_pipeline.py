@@ -325,7 +325,7 @@ class PipelineTest(unittest.TestCase):
 
     def test_older_jobs_dropped_except_company_feeds(self):
         today = datetime.now(timezone.utc)
-        old = today - timedelta(days=20)
+        old = today - timedelta(days=40)  # older than filters.max_age_days too
         job = lambda i, posted: Job(source="fake", title="QA Automation Engineer", company=f"Co{i}",
                                     url=f"https://x/{i}", location="Berlin", posted=posted)
         jobs = [job(1, (today - timedelta(days=2)).date().isoformat()), job(2, old.date().isoformat()),
@@ -344,6 +344,45 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(run.stats["ats_greenhouse"]["new"], 1)  # ATS feeds are never windowed
         finally:
             CFG["sources"]["ats_greenhouse"]["enabled"] = False
+
+    def _window_run(self, jobs, db, max_age):
+        f = CFG.setdefault("filters", {})
+        before = f.get("max_age_days")
+        f["max_age_days"] = max_age
+        try:
+            pipeline.SOURCES = {"arbeitnow": fake_source(jobs), "xing": fake_source([])}
+            run = pipeline.Run(self.cfg, db, http=None, force=True, size="7d")
+            run.run()
+            return run.stats["arbeitnow"]
+        finally:
+            f["max_age_days"] = before
+
+    def _aged(self, i, days):
+        posted = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
+        return Job(source="fake", title="QA Automation Engineer", company=f"Aged{i}", url=f"https://aged/{i}",
+                   location="Berlin", posted=posted)
+
+    def test_never_seen_job_outside_the_window_kept_up_to_max_age(self):
+        db = DB(":memory:")
+        s = self._window_run([self._aged(1, 20), self._aged(2, 40)], db, max_age=30)
+        self.assertEqual((s["fetched"], s["new"], s["filtered"]), (2, 1, 1))
+        self.assertEqual([r["company"] for r in db.all_rows()], ["Aged1"])
+        why = db.con.execute("SELECT reason FROM relevance_rejects").fetchone()["reason"]
+        self.assertEqual(why, "Outside the selected run date window")
+
+    def test_known_job_outside_the_window_still_dropped(self):
+        db = DB(":memory:")
+        db.reject("https://aged/1")  # an earlier run saw it (e.g. filtered for its title)
+        s = self._window_run([self._aged(1, 20)], db, max_age=30)
+        self.assertEqual((s["new"], s["filtered"]), (0, 1))
+
+    def test_max_age_zero_keeps_the_plain_window(self):
+        db = DB(":memory:")
+        s = self._window_run([self._aged(1, 20)], db, max_age=0)
+        self.assertEqual((s["new"], s["filtered"]), (0, 1))
+
+    def test_config_keeps_never_seen_jobs_for_30_days(self):
+        self.assertEqual(yaml.safe_load(open("config.yaml", encoding="utf-8"))["filters"]["max_age_days"], 30)
 
     def test_auto_respects_rest_explicit_size_ignores_it(self):
         db = DB(":memory:")

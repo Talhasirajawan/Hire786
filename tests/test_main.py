@@ -106,6 +106,63 @@ class RankCommandTest(unittest.TestCase):
         self.assertIn("off", out.call_args.args[0])
 
 
+class RefreshCommandTest(unittest.TestCase):
+    """`main.py refresh` = sync + rank for the Windows task (pythonw, no console window)."""
+    ARGS = SimpleNamespace(port=8001)
+
+    def test_dashboard_running_sees_a_listening_port(self):
+        import socket
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        self.assertTrue(main.dashboard_running(port))
+        server.close()
+        self.assertFalse(main.dashboard_running(port))
+
+    def test_refresh_syncs_then_ranks(self):
+        calls = []
+        with patch("main.dashboard_running", return_value=False), \
+                patch("main.cmd_sync", lambda a, cfg: calls.append("sync")), \
+                patch("main.cmd_rank", lambda a, cfg: calls.append(("rank", a.model, a.limit, a.all))), \
+                patch("builtins.print"):
+            main.cmd_refresh(self.ARGS, {})
+        self.assertEqual(calls, ["sync", ("rank", None, None, False)])
+
+    def test_refresh_skips_while_the_dashboard_is_open(self):
+        calls = []
+        with patch("main.dashboard_running", return_value=True), \
+                patch("main.cmd_sync", lambda a, cfg: calls.append("sync")), \
+                patch("main.cmd_rank", lambda a, cfg: calls.append("rank")), \
+                patch("builtins.print") as out:
+            main.cmd_refresh(self.ARGS, {})
+        self.assertEqual(calls, [])
+        self.assertIn("dashboard", " ".join(str(c.args[0]) for c in out.call_args_list))
+
+    def test_without_a_console_output_and_errors_go_to_the_log(self):
+        log = os.path.join(tempfile.mkdtemp(), "refresh.log")
+
+        def boom(a, cfg):
+            raise RuntimeError("claude not found")
+        with patch("main.REFRESH_LOG", log), patch("sys.stdout", None), patch("sys.stderr", None), \
+                patch("main.dashboard_running", return_value=False), \
+                patch("main.cmd_sync", lambda a, cfg: print("sync: 3 new jobs")), patch("main.cmd_rank", boom):
+            main.cmd_refresh(self.ARGS, {})
+        text = open(log, encoding="utf-8").read()
+        self.assertIn("sync: 3 new jobs", text)
+        self.assertIn("RuntimeError: claude not found", text)
+
+    def test_a_big_log_starts_fresh(self):
+        log = os.path.join(tempfile.mkdtemp(), "refresh.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("x" * (main.REFRESH_LOG_MAX + 1))
+        with patch("main.REFRESH_LOG", log), patch("sys.stdout", None), patch("sys.stderr", None), \
+                patch("main.dashboard_running", return_value=True):
+            main.cmd_refresh(self.ARGS, {})
+        self.assertLess(os.path.getsize(log), 1000)
+        self.assertTrue(os.path.exists(log + ".1"))
+
+
 class FetchScheduleTest(unittest.TestCase):
     def test_workflow_runs_every_two_hours(self):
         text = open(".github/workflows/fetch-jobs.yml", encoding="utf-8").read()

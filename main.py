@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """job-hunter CLI.  python main.py run --dry-run   |   python main.py -h"""
 import argparse
+import contextlib
 import json
 import logging
 import logging.handlers
+import os
+import socket
 import sys
+import traceback
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -232,6 +237,44 @@ def cmd_rank(a, cfg):
         print(f"companies: {c['rated']} rated" + (f"; stopped: {c['error']}" if c["error"] else ""))
 
 
+REFRESH_LOG = "data/refresh.log"   # output of the windowless refresh task (pythonw has no console)
+REFRESH_LOG_MAX = 1_000_000        # bigger: moved to refresh.log.1 and started fresh
+
+
+def dashboard_running(port, host="127.0.0.1"):
+    """True when something listens on the dashboard's port (main.py serve)."""
+    try:
+        with socket.create_connection((host, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def cmd_refresh(a, cfg):
+    """sync + rank without the dashboard. The Windows task "HIRETRON refresh" runs this every 2 hours with
+    pythonw (no window; output in data/refresh.log). Skipped while the dashboard is open: it syncs and ranks itself."""
+    if sys.stdout is not None:
+        return _refresh(a, cfg)
+    log = Path(REFRESH_LOG)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    if log.exists() and log.stat().st_size > REFRESH_LOG_MAX:
+        os.replace(log, f"{log}.1")
+    with open(log, "a", encoding="utf-8", buffering=1) as f, contextlib.redirect_stdout(f), \
+            contextlib.redirect_stderr(f):  # line by line: the log shows progress while it runs
+        _refresh(a, cfg)
+
+
+def _refresh(a, cfg):
+    print(f"--- refresh {datetime.now():%Y-%m-%d %H:%M}")
+    if dashboard_running(a.port):
+        return print(f"refresh: skipped, the dashboard is open (port {a.port}) and syncs and ranks by itself")
+    try:
+        cmd_sync(argparse.Namespace(source=None), cfg)
+        cmd_rank(argparse.Namespace(limit=None, all=False, model=None, profile_dir=None), cfg)
+    except Exception:
+        traceback.print_exc()
+
+
 def cmd_serve(a, cfg):
     from jobhunter.web import serve
     serve(cfg, a.port, open_browser=not a.no_browser, cfg_path=a.config)
@@ -271,6 +314,8 @@ def parse_args():
     y = sub.add_parser("sync", help="merge the jobs the cloud run fetched into the local database")
     y.add_argument("--source", help="URL or path of jobs.db.gz (default: sync.url in config.yaml)")
     sub.add_parser("snapshot", help="write a gzip copy of the database (used by the cloud run)").add_argument("out")
+    rf = sub.add_parser("refresh", help="sync + rank without the dashboard (the Windows task runs it every 2 hours)")
+    rf.add_argument("--port", type=int, default=8001, help="skipped while the dashboard listens on this port")
     rk = sub.add_parser("rank", help="AI ranking of open new jobs via Claude Code (your own login)")
     rk.add_argument("--limit", type=int, help="rank at most this many jobs")
     rk.add_argument("--all", action="store_true", help="rank again jobs that already have an AI rank")
@@ -323,8 +368,8 @@ def main():
 COMMANDS = {"run": cmd_run, "inspect": cmd_inspect, "check-slugs": cmd_check_slugs, "top": cmd_top,
             "export": cmd_export, "status": cmd_status, "rescore": cmd_rescore, "backfill": cmd_backfill,
             "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot, "rank": cmd_rank,
-            "apply": cmd_apply, "apply-review": cmd_apply_review, "apply-rebuild": cmd_apply_rebuild,
-            "apply-fill": cmd_apply_fill}
+            "refresh": cmd_refresh, "apply": cmd_apply, "apply-review": cmd_apply_review,
+            "apply-rebuild": cmd_apply_rebuild, "apply-fill": cmd_apply_fill}
 
 
 if __name__ == "__main__":

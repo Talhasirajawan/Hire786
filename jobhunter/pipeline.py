@@ -150,7 +150,7 @@ class Run:
                 self.db.reject(norm_url(job.url))
             return filter_out(reason)
 
-        if since and _posted_before(job.posted, since, job.first_seen or self.ts):  # older than this run's window
+        if self._too_old(job, ukey, since):
             return filter_out("Outside the selected run date window")
         if geo and not geo_ok(job.location, self.cfg):
             return filter_out("Location is outside the configured Germany/Europe coverage")
@@ -171,6 +171,18 @@ class Run:
             return reject("On-site jobs are disabled")
         return self.db.upsert(job, ukey, content_key(job.company, job.title), self.ts,
                               by_content=self.cfg.get("dedupe_by_content", True), alt_key=norm_url(job.url))
+
+    def _too_old(self, job, ukey, since):
+        """Posted before this run's window. A job no run has seen yet (its URL is not in the database) still counts
+        while it is younger than filters.max_age_days (0 = off): sites list some jobs late, and ads posted before the
+        first fetch stay open for weeks."""
+        first_seen = job.first_seen or self.ts
+        if not since or not _posted_before(job.posted, since, first_seen):
+            return False
+        days = (self.cfg.get("filters") or {}).get("max_age_days") or 0
+        if not days or self.db.known(ukey) or self.db.known(norm_url(job.url)):
+            return True
+        return _posted_before(job.posted, self.now - timedelta(days=days), first_seen)
 
     def _run_source(self, name, jobs, geo=False, since=None):
         st = self.stats.setdefault(name, _blank())

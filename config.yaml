@@ -73,6 +73,7 @@ filters:
   require_english: false     # true = drop jobs that look like they need German
   allow_onsite: true         # false = remote/hybrid only
   exclude_agencies: true     # drop postings the source flags as staffing agency / Arbeitnehmerüberlassung
+  max_age_days: 30           # a job no run has seen yet passes the run's time window while younger than this (0 = off)
   exclude_title_regex: ["Installer", "Complaint", "Reklamation", "Process Owner", "Equipment", "Maschinen",
                         "Anlagen", "Elektriker", "Monteur", "Servicetechniker",
                         "\\b(Dutch|French|Italian|Spanish|Polish|Turkish|Czech|Portuguese)\\b[^)]*\\b(native|speaking|speaker)",

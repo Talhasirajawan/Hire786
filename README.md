@@ -80,7 +80,7 @@ a fetch on that interval while it is open.
 ## Commands
 | command | what it does |
 |---|---|
-| `run [--dry-run] [--only a,b] [--force] [--size auto\|6h\|1d\|3d\|7d\|15d]` | fetch, dedupe, score, save. `--size`: how far back (default auto = new since each source's last fetch, max 15 days). Company feeds are `ats_<platform>` (e.g. `--only ats_personio`) |
+| `run [--dry-run] [--only a,b] [--force] [--size auto\|6h\|1d\|3d\|7d\|15d]` | fetch, dedupe, score, save. `--size`: how far back (default auto = new since each source's last fetch, max 15 days; a job no run has seen yet still counts while younger than `filters.max_age_days`, 30). Company feeds are `ats_<platform>` (e.g. `--only ats_personio`) |
 | `top [--n 30] [--status new] [--min-score 40]` | best jobs in the database |
 | `status 12 applied` | track a job (new, interested, applied, interview, rejected, offer) |
 | `rescore` | re-evaluate stored jobs after editing config.yaml (also hides jobs matching new exclusions) |
@@ -90,6 +90,7 @@ a fetch on that interval while it is open.
 | `export jobs.csv` | CSV export |
 | `rank [--limit N] [--all] [--model haiku]` | AI ranking of open new jobs with your Claude login (see below); `--all` ranks again |
 | `sync` / `snapshot FILE` | merge the cloud run's jobs into `data/jobs.db` / write the gzip copy the cloud run publishes |
+| `refresh [--port 8001]` | `sync` + `rank` without the dashboard (the Windows task below runs it); skipped while the dashboard is open |
 | `clear` | delete every job, filter reject and run from the database (fresh start) |
 | `apply-fill <job id>` | fill the form open in the HIRETRON browser for that job (never submits) |
 
@@ -158,7 +159,19 @@ for the reason) and hides jobs that are not QA (switch "Hide non-QA (AI)" off to
 Ranking starts by itself (`ranking.auto_after_run`) when the dashboard opens, after a cloud sync brings new jobs and
 after every dashboard run; also from the **Rank with AI (N)** button, or with `python main.py rank`; never in the
 GitHub cloud run. It saves after every batch; a Claude usage limit stops it with a message, and the next run goes
-on. Claude gets job titles, companies, locations, the start of each ad and your profile summary (job titles, skills,
+on. With the dashboard closed, the Windows task **HIRETRON refresh** runs `main.py refresh` (sync, then rank)
+every 2 hours at :50, 30 minutes after the cloud run, while you are logged in; no window (`pythonw`), output in
+`data/refresh.log`, skipped while the dashboard is open. Create it once (PowerShell):
+
+```powershell
+$repo = 'D:\HIRETRON AI'
+Register-ScheduledTask -TaskName 'HIRETRON refresh' `
+  -Action (New-ScheduledTaskAction -Execute "$repo\.venv\Scripts\pythonw.exe" -Argument 'main.py refresh' -WorkingDirectory $repo) `
+  -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date -Hour 22 -Minute 50 -Second 0) -RepetitionInterval (New-TimeSpan -Hours 2)) `
+  -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew)
+```
+
+Remove it with `Unregister-ScheduledTask -TaskName 'HIRETRON refresh'`. Claude gets job titles, companies, locations, the start of each ad and your profile summary (job titles, skills,
 languages, no contact details). Settings: `ranking:` in config.yaml (`enabled: false` turns it off).
 
 After the jobs, Claude rates each new employer name once (large, mid, small, agency or unknown; only the names are
