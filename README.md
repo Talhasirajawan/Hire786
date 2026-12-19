@@ -120,11 +120,11 @@ the page says so, reloads the list and the AI ranks them.
 1. Settings › Secrets and variables › Actions: add `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`, `JOOBLE_API_KEY`.
    More Adzuna keys go in `ADZUNA_APP_ID_2` / `ADZUNA_APP_KEY_2` ... `_9` (same names in `.env` for local runs; the
    workflow already passes every slot): one key is used at a time, and when it hits its usage limit the same run
-   carries on with the next key (the log says "adzuna: key 1 hit its usage limit, carrying on with key 2"). Later
+   carries on with the next key (the log says "Adzuna: key 1 hit its usage limit, carrying on with key 2"). Later
    runs keep using that key. Only when every key is used up does the run show "all 5 Adzuna keys hit their usage
    limit; wait for the reset or add another key". How often Adzuna runs: `sources.adzuna.min_interval_hours`, with
    `sat_interval_hours` / `sun_interval_hours` (any `<day>_interval_hours`) for quieter days; the comment there has
-   the request math.
+   the request math. More Jooble keys work the same way: `JOOBLE_API_KEY_2` ... `_9`.
 2. Actions › Fetch jobs › Run workflow, once, to test it and create the `data` branch.
 3. config.yaml: `sync.url: https://raw.githubusercontent.com/<owner>/<repo>/data/jobs.db.gz`.
 

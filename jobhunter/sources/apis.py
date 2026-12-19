@@ -181,16 +181,70 @@ class Arbeitnow(Source):
         return _sample(http.json(self.URL), "data")
 
 
+# --------------------------------------------------------------------------- API keys
+class KeyRing:
+    """A source's API keys from numbered env vars (NAME, NAME_2 ... NAME_9), used one at a time. When the key in
+    use hits its usage limit (HTTP 429), the same run carries on with the next key (after the last one the first
+    again) and remembers it in meta `<source>:key` (0 = the first key), so the next run starts with it. A run fails
+    only when every key is used up. `names`: the env vars that together make one key (Adzuna: app ID + app key)."""
+
+    def __init__(self, label, source, names, ctx):
+        self.label, self.meta = label, f"{source}:key"
+        self.keys = []  # [(number, {env name: value})]
+        for n in range(1, 10):
+            sfx = "" if n == 1 else f"_{n}"
+            vals = {name: os.getenv(name + sfx) for name in names}
+            if all(vals.values()):
+                self.keys.append((n, vals))
+        self._get, self._set = getattr(ctx, "meta_get", None), getattr(ctx, "meta_set", None)
+        saved = (self._get(self.meta, 0) if self._get else 0) or 0
+        self.i = int(saved) % len(self.keys) if self.keys else 0
+        self.used = 1  # keys used in this run
+        if len(self.keys) > 1:
+            log.info("%s: using key %d of %d", source, self.keys[self.i][0], len(self.keys))
+
+    def __bool__(self):
+        return bool(self.keys)
+
+    @staticmethod
+    def usage_limit(e):
+        """True when the API refused the request because the key's usage limit is reached (HTTP 429). The HTTP
+        client retries 429s first, so it usually arrives as a RetryError ("too many 429 error responses")."""
+        if isinstance(e, requests.HTTPError):
+            return getattr(e.response, "status_code", None) == 429
+        return isinstance(e, requests.exceptions.RetryError) and "429" in str(e)
+
+    def call(self, request):
+        """request(key values) -> result. On a usage limit: the next key, same request; error when all are used up."""
+        while True:
+            try:
+                return request(self.keys[self.i][1])
+            except (requests.HTTPError, requests.exceptions.RetryError) as e:
+                if not self.usage_limit(e):
+                    raise
+                self._next()
+
+    def _next(self):
+        num = self.keys[self.i][0]
+        if len(self.keys) == 1:
+            raise RuntimeError(f"key {num} hit its usage limit; add another key or wait for the reset") from None
+        if self.used >= len(self.keys):
+            raise RuntimeError(f"all {len(self.keys)} {self.label} keys hit their usage limit; "
+                               "wait for the reset or add another key") from None
+        self.i, self.used = (self.i + 1) % len(self.keys), self.used + 1
+        log.warning("%s: key %d hit its usage limit, carrying on with key %d", self.label, num, self.keys[self.i][0])
+        if self._set:
+            self._set(self.meta, self.i)  # the next run starts with this key
+
+
 # --------------------------------------------------------------------------- Adzuna
 class Adzuna(Source):
     """Adzuna API (Germany). Needs free ADZUNA_APP_ID / ADZUNA_APP_KEY in .env (developer.adzuna.com).
-    More keys: ADZUNA_APP_ID_2 / ADZUNA_APP_KEY_2, _3 ... One key at a time: when the key in use hits its usage limit
-    (HTTP 429 "Usage limits exceeded"), the same run carries on with the next key, after the last one the first
-    again. The key in use is remembered in meta `adzuna:key` (0 = the first key), so the next run starts with it.
-    A run fails only when every key is used up."""
+    More keys: ADZUNA_APP_ID_2 / ADZUNA_APP_KEY_2, _3 ... used one at a time (KeyRing: the same run carries on with
+    the next key when one hits its usage limit, meta `adzuna:key`)."""
     name = "adzuna"
     URL = "https://api.adzuna.com/v1/api/jobs/de/search/{page}"
-    KEY_META = "adzuna:key"
+    ENV = ("ADZUNA_APP_ID", "ADZUNA_APP_KEY")
 
     def parse(self, data):
         for it in data.get("results", []):
@@ -202,59 +256,22 @@ class Adzuna(Source):
                       posted=to_iso_datetime(it.get("created")))
 
     @staticmethod
-    def _key_pairs():
-        """[(number, {"app_id", "app_key"})] for every complete key pair in the environment, in order 1, 2, 3 ..."""
-        pairs = []
-        for n in range(1, 10):
-            sfx = "" if n == 1 else f"_{n}"
-            app_id, app_key = os.getenv(f"ADZUNA_APP_ID{sfx}"), os.getenv(f"ADZUNA_APP_KEY{sfx}")
-            if app_id and app_key:
-                pairs.append((n, {"app_id": app_id, "app_key": app_key}))
-        return pairs
-
-    @staticmethod
-    def _usage_limit(e):
-        """True when Adzuna refused the request because the key's usage limit is reached (HTTP 429). The HTTP client
-        retries 429s first, so it usually arrives as a RetryError ("too many 429 error responses")."""
-        if isinstance(e, requests.HTTPError):
-            return getattr(e.response, "status_code", None) == 429
-        return isinstance(e, requests.exceptions.RetryError) and "429" in str(e)
+    def _params(key):
+        return {"app_id": key["ADZUNA_APP_ID"], "app_key": key["ADZUNA_APP_KEY"]}
 
     def fetch(self, cfg, http, ctx):
-        pairs = self._key_pairs()
-        if not pairs:
+        keys = KeyRing("Adzuna", self.name, self.ENV, ctx)
+        if not keys:
             log.warning("adzuna: ADZUNA_APP_ID / ADZUNA_APP_KEY not set, skipping")
             return
-        meta_get, meta_set = getattr(ctx, "meta_get", None), getattr(ctx, "meta_set", None)
-        i = int((meta_get(self.KEY_META, 0) if meta_get else 0) or 0) % len(pairs)
-        used = 1  # keys used in this run
-        if len(pairs) > 1:
-            log.info("adzuna: using key %d of %d", pairs[i][0], len(pairs))
         c = self.opts(cfg)
         days = _window(ctx)[1]
         for kw in ctx.keywords:
             for page in range(1, c.get("pages", 20) + 1):
-                while True:
-                    params = {**pairs[i][1], "what": kw, "results_per_page": 50, "sort_by": "date",
-                              **({"max_days_old": days} if days else {})}
-                    try:
-                        data = http.json(self.URL.format(page=page), params=params)
-                        break
-                    except (requests.HTTPError, requests.exceptions.RetryError) as e:
-                        if not self._usage_limit(e):
-                            raise
-                        if len(pairs) == 1:
-                            raise RuntimeError(f"key {pairs[i][0]} hit its usage limit; "
-                                               "add another key or wait for the reset") from None
-                        if used >= len(pairs):
-                            raise RuntimeError(f"all {len(pairs)} Adzuna keys hit their usage limit; "
-                                               "wait for the reset or add another key") from None
-                        nxt = (i + 1) % len(pairs)
-                        log.warning("adzuna: key %d hit its usage limit, carrying on with key %d",
-                                    pairs[i][0], pairs[nxt][0])
-                        i, used = nxt, used + 1
-                        if meta_set:
-                            meta_set(self.KEY_META, i)  # the next run starts with this key
+                params = {"what": kw, "results_per_page": 50, "sort_by": "date",
+                          **({"max_days_old": days} if days else {})}
+                data = keys.call(lambda key: http.json(self.URL.format(page=page),
+                                                       params={**self._params(key), **params}))
                 jobs = list(self.parse(data))
                 yield from jobs
                 if len(jobs) < 50:
@@ -263,18 +280,20 @@ class Adzuna(Source):
                 _cap(ctx, f"'{kw}'")
 
     def raw_sample(self, cfg, http, query):
-        pairs = self._key_pairs()
-        if not pairs:
+        keys = KeyRing("Adzuna", self.name, self.ENV, None)
+        if not keys:
             return {"error": "set ADZUNA_APP_ID and ADZUNA_APP_KEY in .env"}
-        keys = pairs[0][1]
-        params = {**keys, "what": query or "QA Automation", "results_per_page": 2}
+        params = {**self._params(keys.keys[0][1]), "what": query or "QA Automation", "results_per_page": 2}
         return _sample(http.json(self.URL.format(page=1), params=params), "results")
 
 
 # --------------------------------------------------------------------------- Jooble
 class Jooble(Source):
-    """Jooble API. Needs JOOBLE_API_KEY in .env (key needs approval: jooble.org/api/about)."""
+    """Jooble API. Needs JOOBLE_API_KEY in .env (key needs approval: jooble.org/api/about). More keys:
+    JOOBLE_API_KEY_2, _3 ... used one at a time like Adzuna's (KeyRing, meta `jooble:key`): a key has a small daily
+    limit (HTTP 429 with a Retry-After of hours)."""
     name = "jooble"
+    ENV = ("JOOBLE_API_KEY",)
 
     def parse(self, data):
         for it in data.get("jobs", []):
@@ -282,18 +301,21 @@ class Jooble(Source):
                       location=it.get("location", ""), url=it.get("link", ""),
                       description=it.get("snippet", ""), posted=to_iso(it.get("updated")))
 
-    def _post(self, http, body):
-        r = http.post(f"https://de.jooble.org/api/{os.getenv('JOOBLE_API_KEY')}", json=body)
+    @staticmethod
+    def _post(http, key, body):
+        r = http.post(f"https://de.jooble.org/api/{key['JOOBLE_API_KEY']}", json=body)
         r.raise_for_status()
         return r.json()
 
     def fetch(self, cfg, http, ctx):
-        if not os.getenv("JOOBLE_API_KEY"):
+        keys = KeyRing("Jooble", self.name, self.ENV, ctx)
+        if not keys:
             log.warning("jooble: JOOBLE_API_KEY not set, skipping")
             return
         for kw in ctx.keywords:  # no date filter on Jooble's side: the pipeline drops jobs older than the window
             for page in range(1, self.opts(cfg).get("pages", 20) + 1):
-                jobs = list(self.parse(self._post(http, {"keywords": kw, "location": "Deutschland", "page": page})))
+                body = {"keywords": kw, "location": "Deutschland", "page": page}
+                jobs = list(self.parse(keys.call(lambda key: self._post(http, key, body))))
                 if not jobs:
                     break
                 yield from jobs
@@ -301,6 +323,8 @@ class Jooble(Source):
                 _cap(ctx, f"'{kw}'")
 
     def raw_sample(self, cfg, http, query):
-        if not os.getenv("JOOBLE_API_KEY"):
+        keys = KeyRing("Jooble", self.name, self.ENV, None)
+        if not keys:
             return {"error": "set JOOBLE_API_KEY in .env"}
-        return _sample(self._post(http, {"keywords": query or "QA", "location": "Deutschland"}), "jobs")
+        body = {"keywords": query or "QA", "location": "Deutschland"}
+        return _sample(self._post(http, keys.keys[0][1], body), "jobs")

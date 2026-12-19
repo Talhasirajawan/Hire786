@@ -7,7 +7,7 @@
 # Locally, `main.py sync` (Play.bat) and every dashboard run merge it into data/jobs.db; statuses and notes stay local.
 # API keys: repository secrets ADZUNA_APP_ID, ADZUNA_APP_KEY, JOOBLE_API_KEY (sources without them are skipped).
 # More Adzuna keys (ADZUNA_APP_ID_2 / _KEY_2 ... _9) take over in the same run when the key in use hits its limit;
-# every slot is passed below, so a new key only needs its two repository secrets.
+# Jooble the same way (JOOBLE_API_KEY_2 ... _9). Every slot is passed below, so a new key only needs its secrets.
 name: Fetch jobs
 
 on:
@@ -75,6 +75,14 @@ jobs:
           ADZUNA_APP_ID_9: ${{ secrets.ADZUNA_APP_ID_9 }}
           ADZUNA_APP_KEY_9: ${{ secrets.ADZUNA_APP_KEY_9 }}
           JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
+          JOOBLE_API_KEY_2: ${{ secrets.JOOBLE_API_KEY_2 }}
+          JOOBLE_API_KEY_3: ${{ secrets.JOOBLE_API_KEY_3 }}
+          JOOBLE_API_KEY_4: ${{ secrets.JOOBLE_API_KEY_4 }}
+          JOOBLE_API_KEY_5: ${{ secrets.JOOBLE_API_KEY_5 }}
+          JOOBLE_API_KEY_6: ${{ secrets.JOOBLE_API_KEY_6 }}
+          JOOBLE_API_KEY_7: ${{ secrets.JOOBLE_API_KEY_7 }}
+          JOOBLE_API_KEY_8: ${{ secrets.JOOBLE_API_KEY_8 }}
+          JOOBLE_API_KEY_9: ${{ secrets.JOOBLE_API_KEY_9 }}
           RUN_SIZE: ${{ inputs.size || 'auto' }}   # scheduled runs have no inputs: auto. main.py validates it.
         run: python main.py run --size "$RUN_SIZE"
 

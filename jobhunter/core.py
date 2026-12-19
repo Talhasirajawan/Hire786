@@ -205,7 +205,7 @@ def html_line(s):
 # API keys that may sit inside request URLs: the Jooble key is part of its URL path, Adzuna's are query parameters.
 # A failed request's error message repeats that URL.
 SECRET_ENV_KEYS = ("ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY")
-_EXTRA_KEY_NAME = re.compile(r"^ADZUNA_APP_(?:ID|KEY)_\d+$")                # more Adzuna keys: ADZUNA_APP_ID_2 ...
+_EXTRA_KEY_NAME = re.compile(r"^(?:ADZUNA_APP_(?:ID|KEY)|JOOBLE_API_KEY)_\d+$")  # more keys: ..._2, _3 ...
 _SECRET_PATTERNS = [
     (re.compile(r"(/api/)[0-9A-Fa-f][0-9A-Fa-f-]{7,}"), r"\1***"),        # Jooble key in the URL path (also cut short)
     (re.compile(r"((?:app_id|app_key)=)[^&\s)'\"]+"), r"\1***"),          # Adzuna keys in the query string

@@ -851,6 +851,66 @@ class AdzunaKeys(unittest.TestCase):
             self.assertNotIn(secret, out)
 
 
+class JoobleKeys(unittest.TestCase):
+    """Jooble keys work like Adzuna's: JOOBLE_API_KEY, JOOBLE_API_KEY_2 ... one at a time, the same run carries on
+    with the next key when the key in use hits its daily limit, the next run starts with the key in use."""
+    ENV = {"JOOBLE_API_KEY": "jkey0001-aaaa", "JOOBLE_API_KEY_2": "jkey0002-bbbb"}
+    CFG = {"sources": {"jooble": {}}}
+
+    class Http:
+        def __init__(self, limited=(), works=0):
+            self.limited, self.works, self.calls = set(limited), works, []
+
+        def post(self, url, json=None, headers=None):
+            key = url.rsplit("/", 1)[1]
+            self.calls.append(key)
+            if key in self.limited and self.calls.count(key) > self.works:
+                raise requests.exceptions.RetryError(
+                    "Max retries exceeded (Caused by ResponseError('too many 429 error responses'))")
+            jobs = [{"title": "QA", "link": f"https://j/{len(self.calls)}"}] if json["page"] == 1 else []
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"jobs": jobs})
+
+    @staticmethod
+    def ctx(meta):
+        return SimpleNamespace(keywords=["QA", "SDET"], meta_get=lambda k, d=None: meta.get(k, d),
+                               meta_set=meta.__setitem__)
+
+    def fetch(self, http, meta):
+        return list(SOURCES["jooble"].fetch(self.CFG, http, self.ctx(meta)))
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, self.ENV)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for k in [k for k in os.environ if k.startswith("JOOBLE_") and k not in self.ENV]:
+            os.environ.pop(k)
+
+    def test_uses_the_key_saved_for_this_run(self):
+        http = self.Http()
+        self.assertEqual(len(self.fetch(http, {"jooble:key": "1"})), 2)
+        self.assertEqual(set(http.calls), {"jkey0002-bbbb"})
+
+    def test_limit_mid_run_carries_on_with_the_next_key(self):
+        meta, http = {}, self.Http(limited={"jkey0001-aaaa"}, works=1)
+        self.assertEqual(len(self.fetch(http, meta)), 2)
+        self.assertEqual(http.calls, ["jkey0001-aaaa", "jkey0001-aaaa", "jkey0002-bbbb", "jkey0002-bbbb",
+                                      "jkey0002-bbbb"])
+        self.assertEqual(str(meta["jooble:key"]), "1")
+
+    def test_every_key_used_up_fails_the_run(self):
+        with self.assertRaisesRegex(RuntimeError, "all 2 Jooble keys hit their usage limit"):
+            self.fetch(self.Http(limited={"jkey0001-aaaa", "jkey0002-bbbb"}), {})
+
+    def test_one_key_only(self):
+        os.environ.pop("JOOBLE_API_KEY_2")
+        with self.assertRaisesRegex(RuntimeError, "key 1 hit its usage limit; add another key or wait for the reset"):
+            self.fetch(self.Http(limited={"jkey0001-aaaa"}), {})
+
+    def test_redact_masks_every_jooble_key(self):
+        from jobhunter.core import redact
+        self.assertNotIn("jkey0002-bbbb", redact("failed with jkey0002-bbbb"))
+
+
 class ScraperWindow(unittest.TestCase):
     """Scraped sites: window -> site filter, own word list, page until short page, ceiling reported."""
 
