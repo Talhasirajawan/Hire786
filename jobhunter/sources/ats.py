@@ -1,5 +1,6 @@
 """Company career feeds (public ATS endpoints), driven by companies/<ats>.yaml (or one companies.yaml):
     - {name: Example GmbH, ats: personio, slug: example}
+plus the boards jobhunter/discover.py found (ctx.company_feeds(), the company_feeds table).
 Each platform has a pure parse_<ats>() (testable offline) and a fetch_<ats>(). Job.source is '<ats>:<slug>'."""
 import logging
 import re
@@ -117,8 +118,58 @@ def fetch_smartrecruiters(entry, http, ctx):
     return out
 
 
+# ---------------------------------------------------------------------- Ashby
+def _place(name, address):
+    country = ((address or {}).get("postalAddress") or {}).get("addressCountry") or ""
+    locality = ((address or {}).get("postalAddress") or {}).get("addressLocality") or name or ""
+    return ", ".join(x for x in (locality, country) if x)
+
+
+def ashby_location(it):
+    """'Cologne, Germany; Berlin, Germany' from the main and secondary locations of one Ashby job."""
+    places = [_place(it.get("location"), it.get("address"))]
+    places += [_place(x.get("location"), x.get("address")) for x in it.get("secondaryLocations") or []]
+    return "; ".join(dict.fromkeys(p for p in places if p))
+
+
+def parse_ashby(data, entry):
+    for it in data.get("jobs", []):
+        if it.get("isListed") is False:
+            continue
+        wt = (it.get("workplaceType") or "").lower()
+        hint = wt if wt in ("remote", "hybrid") else "remote" if it.get("isRemote") and not wt else ""
+        yield _job(entry, title=(it.get("title") or "").strip(), location=ashby_location(it), url=it.get("jobUrl", ""),
+                   apply_url=it.get("applyUrl", ""), description=first(it, "descriptionPlain", "descriptionHtml"),
+                   posted=to_iso(it.get("publishedAt")), remote_hint=hint)
+
+
+def fetch_ashby(entry, http, ctx):
+    return list(parse_ashby(http.json(f"https://api.ashbyhq.com/posting-api/job-board/{entry['slug']}"), entry))
+
+
+# ------------------------------------------------------------------ Recruitee
+def recruitee_location(o):
+    return o.get("location") or ", ".join(x for x in (o.get("city"), o.get("country")) if x)
+
+
+def parse_recruitee(data, entry):
+    for o in data.get("offers", []):
+        if o.get("status", "published") != "published":
+            continue
+        hint = "remote" if o.get("remote") else "hybrid" if o.get("hybrid") else ""
+        published = str(o.get("published_at") or o.get("created_at") or "").replace(" UTC", "+00:00").replace(" ", "T", 1)
+        yield _job(entry, title=(o.get("title") or "").strip(), company=o.get("company_name"),
+                   location=recruitee_location(o), url=o.get("careers_url", ""), apply_url=o.get("careers_apply_url", ""),
+                   description="\n\n".join(x for x in (o.get("description"), o.get("requirements")) if x),
+                   posted=to_iso(published), remote_hint=hint)
+
+
+def fetch_recruitee(entry, http, ctx):
+    return list(parse_recruitee(http.json(f"https://{entry['slug']}.recruitee.com/api/offers/"), entry))
+
+
 FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "personio": fetch_personio,
-            "smartrecruiters": fetch_smartrecruiters}
+            "smartrecruiters": fetch_smartrecruiters, "ashby": fetch_ashby, "recruitee": fetch_recruitee}
 
 
 def fetch_company(entry, http, ctx):
@@ -175,11 +226,20 @@ class ATSPlatformSource(Source):
         self.name = f"ats_{ats_type}"
         self.fetched_ok = set()  # '<ats>:<slug>' of the companies whose feed loaded in the last fetch
 
+    def entries(self, cfg, ctx):
+        """This platform's companies: companies/*.yaml, then the boards discover.py found that the list does not
+        name (a company parked in the list with `enabled: false` stays off, whatever discovery says)."""
+        listed = load_companies(cfg)
+        named = {(str(e.get("ats", "")).lower(), str(e.get("slug", "")).lower()) for e in listed}
+        found = getattr(ctx, "company_feeds", None) if ctx is not None else None
+        extra = [e for e in (found() if found else []) if (e["ats"], e["slug"].lower()) not in named]
+        return [e for e in listed + extra if str(e.get("ats", "")).lower() == self.ats_type]
+
     def fetch(self, cfg, http, ctx):
         self.fetched_ok = set()
-        for entry in load_companies(cfg):
-            if entry.get("ats", "").lower() != self.ats_type or entry.get("enabled") is False:
-                continue  # another platform, or parked in companies/*.yaml with `enabled: false`
+        for entry in self.entries(cfg, ctx):
+            if entry.get("enabled") is False:
+                continue  # parked in companies/*.yaml with `enabled: false`
             try:
                 jobs = fetch_company(entry, http, ctx)
                 if entry.get("country"):  # e.g. DE: small-town office names are not in the location word lists

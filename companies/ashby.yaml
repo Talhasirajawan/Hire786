@@ -1,0 +1,83 @@
+# Company career feeds. Only entries without `enabled: false` are fetched (when the platform's
+# ats_<platform> source is on). `country: DE` = treat locations as German (small towns).
+# Added 2026-12-19: boards found by `main.py discover` for employers with QA jobs in the database and for
+# English-speaking tech firms in Germany. `main.py discover` adds more by itself (database, not this list).
+companies:
+- name: 5Blue Software
+  ats: ashby
+  slug: 5bluesoftware
+- name: Avelios Medical
+  ats: ashby
+  slug: avelios-medical
+- name: Babbel
+  ats: ashby
+  slug: babbel
+- name: Billie
+  ats: ashby
+  slug: billie
+- name: Black Forest Labs
+  ats: ashby
+  slug: black-forest-labs
+- name: ClickHouse
+  ats: ashby
+  slug: clickhouse
+- name: Cyberhaven
+  ats: ashby
+  slug: cyberhaven
+- name: DeepL
+  ats: ashby
+  slug: deepl
+- name: Doctolib
+  ats: ashby
+  slug: doctolib
+- name: Enpal
+  ats: ashby
+  slug: enpal
+- name: GetYourGuide
+  ats: ashby
+  slug: getyourguide
+- name: Ideasoft
+  ats: ashby
+  slug: ideasoft
+- name: Langdock
+  ats: ashby
+  slug: langdock
+- name: Linro
+  ats: ashby
+  slug: linro
+- name: Mapbox
+  ats: ashby
+  slug: mapbox
+- name: Moss
+  ats: ashby
+  slug: moss
+- name: n8n
+  ats: ashby
+  slug: n8n
+- name: NeuVerge-Tron
+  ats: ashby
+  slug: neuverge-tron
+- name: Parloa
+  ats: ashby
+  slug: parloa
+- name: Playson
+  ats: ashby
+  slug: playson
+- name: Pleo
+  ats: ashby
+  slug: pleo
+- name: Statista
+  ats: ashby
+  slug: statista
+- name: Tourlane
+  ats: ashby
+  slug: tourlane
+- name: Upvest
+  ats: ashby
+  slug: upvest
+- name: Zeal Network
+  ats: ashby
+  slug: zeal-network
+- name: Zenjob
+  ats: ashby
+  slug: zenjob

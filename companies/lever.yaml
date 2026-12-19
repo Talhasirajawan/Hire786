@@ -8,6 +8,7 @@ companies:
 - name: Xsolla
   ats: lever
   slug: xsolla
+  enabled: false
 - name: Kolibri Games
   ats: lever
   slug: kolibrigames
@@ -55,6 +56,7 @@ companies:
 - name: Sonar Source
   ats: lever
   slug: sonarsource
+  enabled: false
 - name: Actian
   ats: lever
   slug: actian
@@ -91,3 +93,18 @@ companies:
   ats: lever
   slug: penumbrainc
   enabled: false
+# Added 2026-12-19: boards found by `main.py discover` for employers with QA jobs in the database and for
+# English-speaking tech firms in Germany. `main.py discover` adds more by itself (database, not this list).
+- name: Agicap
+  ats: lever
+  slug: agicap
+- name: Finn
+  ats: lever
+  slug: finn
+- name: Massive Rocket
+  ats: lever
+  slug: massive-rocket
+- name: Unzer
+  ats: lever
+  slug: unzer
+  eu: true

@@ -163,6 +163,27 @@ class RefreshCommandTest(unittest.TestCase):
         self.assertTrue(os.path.exists(log + ".1"))
 
 
+class DiscoverCommandTest(unittest.TestCase):
+    def test_discover_command_reports_what_it_found(self):
+        cfg = {"db_path": os.path.join(tempfile.mkdtemp(), "jobs.db"), "discovery": {"per_run": 5}}
+        seen = {}
+
+        def fake(db, c, http=None, limit=None, log=print):
+            seen["limit"] = limit
+            log("  Star GmbH: ashby/star, 5 jobs, 5 in Germany")
+            return {"checked": 3, "found": 1, "global": 1, "left": 7}
+        with patch("jobhunter.discover.discover", fake), patch("builtins.print") as out:
+            main.cmd_discover(SimpleNamespace(limit=2), cfg)
+        text = " ".join(str(c.args[0]) for c in out.call_args_list)
+        self.assertEqual(seen["limit"], 2)
+        self.assertIn("3 employers looked up, 1 board found, 1 global (not polled), 7 left", text)
+
+    def test_workflow_looks_up_boards_after_the_fetch(self):
+        text = open(".github/workflows/fetch-jobs.yml", encoding="utf-8").read()
+        self.assertLess(text.index("main.py run"), text.index("main.py discover"))
+        self.assertLess(text.index("main.py discover"), text.index("main.py snapshot"))
+
+
 class FetchScheduleTest(unittest.TestCase):
     def test_workflow_runs_every_two_hours(self):
         text = open(".github/workflows/fetch-jobs.yml", encoding="utf-8").read()

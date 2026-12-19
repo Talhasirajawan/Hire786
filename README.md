@@ -28,7 +28,8 @@ was created using a Python installation that has since moved or been removed. Re
    `jobhunter/sources/apis.py` (`Bundesagentur.parse_item`). Do the same for `arbeitnow`, `adzuna`, `jooble`.
 3. `python main.py run --dry-run --only bundesagentur` -> fetches and scores, saves nothing.
 4. Tune `config.yaml` until `top` looks right, then `python main.py run`.
-5. Add employers to `companies/`, split by ATS type, then `python main.py check-slugs`.
+5. Add employers to `companies/`, split by ATS type, then `python main.py check-slugs`. `python main.py discover`
+   finds more by itself (see Company feeds below).
 
 ## Dashboard
 `python main.py serve` opens http://127.0.0.1:8001 (localhost only). Pages:
@@ -90,6 +91,7 @@ a fetch on that interval while it is open.
 | `export jobs.csv` | CSV export |
 | `rank [--limit N] [--all] [--model haiku]` | AI ranking of open new jobs with your Claude login (see below); `--all` ranks again |
 | `sync` / `snapshot FILE` | merge the cloud run's jobs into `data/jobs.db` / write the gzip copy the cloud run publishes |
+| `discover [--limit N]` | look up the career boards of employers in the database (the cloud run does this) |
 | `refresh [--port 8001]` | `sync` + `rank` without the dashboard (the Windows task below runs it); skipped while the dashboard is open |
 | `clear` | delete every job, filter reject and run from the database (fresh start) |
 | `apply-fill <job id>` | fill the form open in the HIRETRON browser for that job (never submits) |
@@ -99,6 +101,17 @@ fetch (each source isolated, failures logged and skipped) -> relevance + agency 
 (apply URL first, then company+title with m/w/d stripped) -> SQLite -> dashboard.
 Which file does what: see `CLAUDE.md`.
 Details are fetched only for jobs not already known. Company feeds mark vanished jobs as closed.
+
+### Company feeds
+The `ats_<platform>` sources (Personio, Greenhouse, Lever, Ashby, Recruitee, SmartRecruiters) read employers' own
+career boards once a day: the lists in `companies/*.yaml` plus the boards `main.py discover` found. Each cloud run
+looks up `discovery.per_run` (40) employers from the database that were not looked up yet, the most promising
+first (AI-rated software QA without German, then English OK, then most jobs): it tries board names made from the
+employer name on each platform's public API (the first word only where the board shows its company name).
+A board with more than `max_jobs` (1,500) jobs, or 50+ jobs with less than `min_germany_share` (20%) in Germany,
+is a global firm and is not polled; the job sites cover those. Employers without a board are looked up again
+after `recheck_days` (90). The results live in the database (`company_feeds`) and come to this computer with
+`sync`; a company parked in `companies/*.yaml` with `enabled: false` stays off.
 `run` prints a health line per source and warns when a source suddenly returns 0 results.
 
 ## Known limits

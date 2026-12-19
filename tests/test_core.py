@@ -72,6 +72,21 @@ class ATSRegistryTest(unittest.TestCase):
         self.assertEqual(src.fetched_ok, {"personio:on"})
 
 
+    def test_discovered_feeds_are_polled_unless_the_list_parks_them(self):
+        from types import SimpleNamespace
+        from jobhunter.sources import ats
+        listed = [{"name": "Parked", "ats": "ashby", "slug": "parked", "enabled": False}]
+        found = [{"name": "Found", "ats": "ashby", "slug": "found"}, {"name": "Parked", "ats": "ashby", "slug": "Parked"},
+                 {"name": "Other", "ats": "lever", "slug": "other"}]
+        asked = []
+        src = ats.ATSPlatformSource("ashby")
+        ctx = SimpleNamespace(company_feeds=lambda: found)
+        with mock.patch("jobhunter.sources.ats.load_companies", return_value=listed), \
+                mock.patch("jobhunter.sources.ats.fetch_company", side_effect=lambda e, h, c: asked.append(e["slug"]) or []):
+            list(src.fetch({}, None, ctx))
+        self.assertEqual(asked, ["found"])   # a company parked in the list stays off; other platforms wait their turn
+
+
 class Utils(unittest.TestCase):
     def test_title_normalisation(self):
         self.assertEqual(norm_title("QA Engineer (m/w/d)"), norm_title("QA Engineer (f/m/x)"))
@@ -486,6 +501,38 @@ class Parsers(unittest.TestCase):
         l = list(ats.parse_lever([{"text": "QA", "hostedUrl": "https://l/1", "workplaceType": "remote",
               "categories": {"location": "Berlin"}, "createdAt": 1700000000000}], e))
         self.assertEqual((l[0].remote_hint, l[0].posted), ("remote", "2023-11-14"))
+
+    def test_ashby(self):
+        e = {"ats": "ashby", "slug": "DeepL", "name": "DeepL"}
+        data = {"jobs": [
+            {"title": "QA Engineer", "jobUrl": "https://jobs.ashbyhq.com/DeepL/1", "applyUrl": "https://jobs.ashbyhq.com/DeepL/1/application",
+             "location": "Cologne", "address": {"postalAddress": {"addressLocality": "Cologne", "addressCountry": "Germany"}},
+             "secondaryLocations": [{"location": "Berlin", "address": {"postalAddress": {"addressCountry": "Germany"}}}],
+             "isRemote": True, "workplaceType": "Hybrid", "publishedAt": "2026-12-01T06:27:37.168+00:00",
+             "descriptionPlain": "Write Playwright tests.", "isListed": True},
+            {"title": "Hidden", "jobUrl": "https://jobs.ashbyhq.com/DeepL/2", "location": "London", "isListed": False}]}
+        jobs = list(ats.parse_ashby(data, e))
+        self.assertEqual(len(jobs), 1)                                   # unlisted jobs are left out
+        j = jobs[0]
+        self.assertEqual((j.source, j.company, j.title, j.posted), ("ashby:DeepL", "DeepL", "QA Engineer", "2026-12-01"))
+        self.assertEqual(j.location, "Cologne, Germany; Berlin, Germany")
+        self.assertEqual((j.remote_hint, j.apply_url), ("hybrid", "https://jobs.ashbyhq.com/DeepL/1/application"))
+        self.assertIn("Playwright", j.description)
+
+    def test_recruitee(self):
+        e = {"ats": "recruitee", "slug": "acme", "name": "Acme"}
+        data = {"offers": [{"title": "Test Automation Engineer", "careers_url": "https://acme.recruitee.com/o/qa",
+                            "careers_apply_url": "https://acme.recruitee.com/o/qa/c/new", "location": "Berlin, Germany",
+                            "country": "Germany", "remote": True, "hybrid": False, "company_name": "Acme GmbH",
+                            "published_at": "2026-12-15 10:26:39 UTC", "description": "<p>Cypress</p>",
+                            "requirements": "<ul><li>English</li></ul>", "status": "published"}]}
+        j = list(ats.parse_recruitee(data, e))[0]
+        self.assertEqual((j.source, j.company, j.location), ("recruitee:acme", "Acme GmbH", "Berlin, Germany"))
+        self.assertEqual((j.url, j.apply_url, j.remote_hint), ("https://acme.recruitee.com/o/qa",
+                                                               "https://acme.recruitee.com/o/qa/c/new", "remote"))
+        self.assertTrue(j.posted.startswith("2026-12-15"))
+        self.assertIn("Cypress", j.description)
+        self.assertIn("English", j.description)
 
     def test_bundesagentur_both_shapes(self):
         v6 = {"ergebnisliste": [{"referenznummer": "10000-1-S", "titel": "Tester", "arbeitgeber": "Acme",
@@ -1128,7 +1175,7 @@ if __name__ == "__main__":
 class DeadSourcesGone(unittest.TestCase):
     def test_dead_sources_are_gone(self):
         from jobhunter.sources import SOURCES
-        for name in ("remotive", "himalayas", "ats_recruitee", "ats_workable", "ats_breezy"):
+        for name in ("remotive", "himalayas", "ats_workable", "ats_breezy"):
             self.assertNotIn(name, SOURCES)
             self.assertNotIn(name, CFG["sources"])
 

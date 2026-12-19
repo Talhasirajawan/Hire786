@@ -56,3 +56,35 @@ companies:
   ats: personio
   slug: netcare
   country: DE
+# Added 2026-12-19: boards found by `main.py discover` for employers with QA jobs in the database and for
+# English-speaking tech firms in Germany. `main.py discover` adds more by itself (database, not this list).
+- name: Boardwise
+  ats: personio
+  slug: boardwise
+- name: Clark
+  ats: personio
+  slug: clark
+- name: DocuWare
+  ats: personio
+  slug: docuware
+- name: Gropyus
+  ats: personio
+  slug: gropyus
+- name: Hornetsecurity
+  ats: personio
+  slug: hornetsecurity
+- name: Miles Mobility
+  ats: personio
+  slug: miles-mobility
+- name: ng-voice
+  ats: personio
+  slug: ng-voice
+- name: Personio
+  ats: personio
+  slug: personio
+- name: Verivox
+  ats: personio
+  slug: verivox
+- name: Westwing
+  ats: personio
+  slug: westwing

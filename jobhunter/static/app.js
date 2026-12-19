@@ -698,7 +698,9 @@ const SRC = {  // name, one-line note, .env keys it needs
   ats_greenhouse: ["Greenhouse", "Company feed: career boards of the Greenhouse companies under Companies."],
   ats_lever: ["Lever", "Company feed: career boards of the Lever companies under Companies."],
   ats_personio: ["Personio", "Company feed: career boards of the Personio companies under Companies."],
-  ats_smartrecruiters: ["SmartRecruiters", "Company feed: career boards of the SmartRecruiters companies under Companies."]
+  ats_smartrecruiters: ["SmartRecruiters", "Company feed: career boards of the SmartRecruiters companies under Companies."],
+  ats_ashby: ["Ashby", "Company feed: career boards of the Ashby companies under Companies."],
+  ats_recruitee: ["Recruitee", "Company feed: career boards of the Recruitee companies under Companies."]
 };
 
 // Display name of a source key ("adzuna", "ats_greenhouse"), of the platform stored on company-feed jobs

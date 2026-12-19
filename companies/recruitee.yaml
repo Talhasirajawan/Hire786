@@ -1,0 +1,5 @@
+# Company career feeds. Only entries without `enabled: false` are fetched (when the platform's
+# ats_<platform> source is on). `country: DE` = treat locations as German (small towns).
+# Added 2026-12-19: boards found by `main.py discover` for employers with QA jobs in the database and for
+# English-speaking tech firms in Germany. `main.py discover` adds more by itself (database, not this list).
+companies: []

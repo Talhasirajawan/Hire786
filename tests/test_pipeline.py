@@ -384,6 +384,13 @@ class PipelineTest(unittest.TestCase):
     def test_config_keeps_never_seen_jobs_for_30_days(self):
         self.assertEqual(yaml.safe_load(open("config.yaml", encoding="utf-8"))["filters"]["max_age_days"], 30)
 
+    def test_ctx_hands_found_company_boards_to_the_feeds(self):
+        db = DB(":memory:")
+        db.save_feed("star", "Star GmbH", {"ats": "ashby", "slug": "star"}, "on", 5, 5, "2026-12-20T00:00:00+00:00")
+        db.save_feed("big", "Big", {"ats": "greenhouse", "slug": "big"}, "global", 9000, 10, "2026-12-20T00:00:00+00:00")
+        feeds = pipeline.Run(self.cfg, db, http=None).ctx("ats_ashby").company_feeds()
+        self.assertEqual(feeds, [{"name": "Star GmbH", "ats": "ashby", "slug": "star"}])
+
     def test_auto_respects_rest_explicit_size_ignores_it(self):
         db = DB(":memory:")
         db.meta_set("last_fetch:arbeitnow", (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())

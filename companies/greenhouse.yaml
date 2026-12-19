@@ -4,6 +4,7 @@ companies:
 - name: Stripe
   ats: greenhouse
   slug: stripe
+  enabled: false
 - name: SumUp
   ats: greenhouse
   slug: sumup
@@ -23,6 +24,7 @@ companies:
 - name: Cloudflare
   ats: greenhouse
   slug: cloudflare
+  enabled: false
 - name: GitLab
   ats: greenhouse
   slug: gitlab
@@ -101,6 +103,7 @@ companies:
 - name: Zscaler
   ats: greenhouse
   slug: zscaler
+  enabled: false
 - name: DPS games
   ats: greenhouse
   slug: dpsgames
@@ -204,6 +207,7 @@ companies:
 - name: Axon
   ats: greenhouse
   slug: axon
+  enabled: false
 - name: SoundCloud
   ats: greenhouse
   slug: soundcloud71
@@ -215,9 +219,11 @@ companies:
 - name: Triple dot studios
   ats: greenhouse
   slug: tripledotstudios
+  enabled: false
 - name: quience
   ats: greenhouse
   slug: quince
+  enabled: false
 - name: Dynamis Inc
   ats: greenhouse
   slug: dynamisinc
@@ -225,6 +231,7 @@ companies:
 - name: Databricks
   ats: greenhouse
   slug: databricks
+  enabled: false
 - name: ChainGuard
   ats: greenhouse
   slug: chainguard
@@ -240,7 +247,76 @@ companies:
 - name: DEPT
   ats: greenhouse
   slug: dept
+  enabled: false
 - name: ROLLER
   ats: greenhouse
   slug: roller
   enabled: false
+# Added 2026-12-19: boards found by `main.py discover` for employers with QA jobs in the database and for
+# English-speaking tech firms in Germany. `main.py discover` adds more by itself (database, not this list).
+- name: Agile Robots
+  ats: greenhouse
+  slug: agilerobotsse
+- name: Bitpanda
+  ats: greenhouse
+  slug: bitpanda
+- name: Celonis
+  ats: greenhouse
+  slug: celonis
+- name: commercetools
+  ats: greenhouse
+  slug: commercetools
+- name: Contentful
+  ats: greenhouse
+  slug: contentful
+- name: Flix
+  ats: greenhouse
+  slug: flix
+- name: FREENOW
+  ats: greenhouse
+  slug: freenow
+- name: Grover
+  ats: greenhouse
+  slug: grover
+- name: HelloFresh
+  ats: greenhouse
+  slug: hellofresh
+- name: Helsing
+  ats: greenhouse
+  slug: helsing
+- name: Ionos
+  ats: greenhouse
+  slug: ionos
+- name: Isar Aerospace
+  ats: greenhouse
+  slug: isaraerospace
+- name: JetBrains
+  ats: greenhouse
+  slug: jetbrains
+- name: MOIA
+  ats: greenhouse
+  slug: moia
+- name: N26
+  ats: greenhouse
+  slug: n26
+- name: Raisin
+  ats: greenhouse
+  slug: raisin
+- name: Scout24
+  ats: greenhouse
+  slug: scout24
+- name: Spryker
+  ats: greenhouse
+  slug: spryker
+- name: Staffbase
+  ats: greenhouse
+  slug: staffbase
+- name: Talon.One
+  ats: greenhouse
+  slug: talonone
+- name: trivago
+  ats: greenhouse
+  slug: trivago
+- name: Zattoo
+  ats: greenhouse
+  slug: zattoo

@@ -4,6 +4,7 @@ companies:
 - name: Bosch
   ats: smartrecruiters
   slug: BoschGroup
+  enabled: false
 - name: Continental
   ats: smartrecruiters
   slug: Continental
@@ -15,9 +16,11 @@ companies:
 - name: Auto1 Group
   ats: smartrecruiters
   slug: auto1
+  enabled: false
 - name: Delivery Hero
   ats: smartrecruiters
   slug: DeliveryHero
+  enabled: false
 - name: TheMill2
   ats: smartrecruiters
   slug: themill2
@@ -34,3 +37,14 @@ companies:
   ats: smartrecruiters
   slug: dataiku
   enabled: false
+# Added 2026-12-19: boards found by `main.py discover` for employers with QA jobs in the database and for
+# English-speaking tech firms in Germany. `main.py discover` adds more by itself (database, not this list).
+- name: Home24
+  ats: smartrecruiters
+  slug: home24
+- name: Omio
+  ats: smartrecruiters
+  slug: omio
+- name: Tipico
+  ats: smartrecruiters
+  slug: tipico

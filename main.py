@@ -237,6 +237,15 @@ def cmd_rank(a, cfg):
         print(f"companies: {c['rated']} rated" + (f"; stopped: {c['error']}" if c["error"] else ""))
 
 
+def cmd_discover(a, cfg):
+    """Look up the career boards of employers in the database (jobhunter/discover.py); the ats_* sources poll the
+    boards found once a day. The cloud run calls this after each fetch."""
+    from jobhunter import discover
+    r = discover.discover(DB(cfg["db_path"]), cfg, limit=a.limit, log=print)
+    print(f"discover: {r['checked']} employers looked up, {r['found']} board{'s' * (r['found'] != 1)} found, "
+          f"{r['global']} global (not polled), {r['left']} left")
+
+
 REFRESH_LOG = "data/refresh.log"   # output of the windowless refresh task (pythonw has no console)
 REFRESH_LOG_MAX = 1_000_000        # bigger: moved to refresh.log.1 and started fresh
 
@@ -314,6 +323,8 @@ def parse_args():
     y = sub.add_parser("sync", help="merge the jobs the cloud run fetched into the local database")
     y.add_argument("--source", help="URL or path of jobs.db.gz (default: sync.url in config.yaml)")
     sub.add_parser("snapshot", help="write a gzip copy of the database (used by the cloud run)").add_argument("out")
+    dc = sub.add_parser("discover", help="find the career boards (Personio, Greenhouse, ...) of employers in the database")
+    dc.add_argument("--limit", type=int, help="employers to look up (default: discovery.per_run in config.yaml)")
     rf = sub.add_parser("refresh", help="sync + rank without the dashboard (the Windows task runs it every 2 hours)")
     rf.add_argument("--port", type=int, default=8001, help="skipped while the dashboard listens on this port")
     rk = sub.add_parser("rank", help="AI ranking of open new jobs via Claude Code (your own login)")
@@ -368,7 +379,7 @@ def main():
 COMMANDS = {"run": cmd_run, "inspect": cmd_inspect, "check-slugs": cmd_check_slugs, "top": cmd_top,
             "export": cmd_export, "status": cmd_status, "rescore": cmd_rescore, "backfill": cmd_backfill,
             "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot, "rank": cmd_rank,
-            "refresh": cmd_refresh, "apply": cmd_apply, "apply-review": cmd_apply_review,
+            "refresh": cmd_refresh, "discover": cmd_discover, "apply": cmd_apply, "apply-review": cmd_apply_review,
             "apply-rebuild": cmd_apply_rebuild, "apply-fill": cmd_apply_fill}
 
 

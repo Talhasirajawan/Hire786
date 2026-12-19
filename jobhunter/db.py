@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import applicant_level, redact, strip_tracking
+from .core import applicant_level, norm_company, redact, strip_tracking
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
@@ -32,6 +32,12 @@ CREATE TABLE IF NOT EXISTS relevance_rejects(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- AI company size per normalized company name (ranking.rate_companies): large / mid / small / agency / unknown
 CREATE TABLE IF NOT EXISTS company_size(company_key TEXT PRIMARY KEY, size TEXT, at TEXT);
+-- career boards found by jobhunter/discover.py, per normalized employer name. status: on (polled by the ats_* sources),
+-- global (too big / mostly abroad: not polled), none (no board found: looked up again after discovery.recheck_days)
+CREATE TABLE IF NOT EXISTS company_feeds(
+  company_key TEXT PRIMARY KEY, name TEXT, ats TEXT, slug TEXT, eu INTEGER DEFAULT 0, domain TEXT,
+  status TEXT, jobs INTEGER, de_jobs INTEGER, checked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, sources TEXT,
   dry_run INTEGER, fetched INTEGER, new INTEGER, errors TEXT
@@ -209,6 +215,54 @@ class DB:
         """AI company sizes: {normalized company name: size}."""
         return dict(self.con.execute("SELECT company_key, size FROM company_size").fetchall())
 
+    # ---- company feeds (discover.py) ------------------------------------
+    def save_feed(self, key, name, entry, status, jobs, de_jobs, ts):
+        """entry: {ats, slug, eu?, domain?} of the board found, or None (no board)."""
+        e = entry or {}
+        self.con.execute("INSERT OR REPLACE INTO company_feeds(company_key, name, ats, slug, eu, domain, status, jobs, "
+                         "de_jobs, checked_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                         (key, name, e.get("ats"), e.get("slug"), int(bool(e.get("eu"))), e.get("domain"), status,
+                          jobs, de_jobs, ts))
+
+    def feed_entries(self):
+        """Boards the ats_* sources poll, as company-list entries: [{name, ats, slug, eu?, domain?}]."""
+        out = []
+        for r in self.con.execute("SELECT name, ats, slug, eu, domain FROM company_feeds WHERE status='on' "
+                                  "ORDER BY name"):
+            e = {"name": r["name"], "ats": r["ats"], "slug": r["slug"]}
+            if r["eu"]:
+                e["eu"] = True
+            if r["domain"]:
+                e["domain"] = r["domain"]
+            out.append(e)
+        return out
+
+    def employer_titles(self, company):
+        """Job titles stored for one employer name (discover.py checks a board against them)."""
+        return [r[0] for r in self.con.execute("SELECT DISTINCT title FROM jobs WHERE company=?", (company,))]
+
+    def discovery_candidates(self, recheck_before):
+        """Employer names of stored jobs whose board was not looked up yet (or not found before recheck_before),
+        the most promising first: AI-rated software QA without German, then English OK by the rules, then most jobs.
+        Jobs from company feeds are left out (their board is known)."""
+        done = {r[0]: (r[1], r[2] or "") for r in self.con.execute(
+            "SELECT company_key, status, checked_at FROM company_feeds")}
+        rows = self.con.execute(
+            "SELECT company, SUM(ai_qa='yes' AND COALESCE(ai_german,'')<>'required') good, "
+            "SUM(english_ok=1) en, COUNT(*) n FROM jobs WHERE COALESCE(company,'')<>'' AND source NOT LIKE '%:%' "
+            "GROUP BY company ORDER BY good DESC, en DESC, n DESC, company")
+        out, seen = [], set()
+        for r in rows:
+            key = norm_company(r["company"])
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            status, at = done.get(key, (None, ""))
+            if status and not (status == "none" and at < recheck_before):
+                continue
+            out.append(r["company"])
+        return out
+
     def clear_ai(self, row_id):
         """Forget the AI rank of one job so the next ranking pass rates it again."""
         self.con.execute("UPDATE jobs SET ai_qa=NULL, ai_german=NULL, ai_fit=NULL, ai_reason=NULL, ai_at=NULL "
@@ -327,6 +381,13 @@ class DB:
                 self.con.execute(f"INSERT INTO runs({', '.join(run_cols)}) VALUES({', '.join('?' * len(run_cols))})",
                                  tuple(r))
                 out["runs"] += 1
+        has_feeds = other.execute("SELECT 1 FROM sqlite_master WHERE name='company_feeds'").fetchone()
+        for r in (other.execute("SELECT * FROM company_feeds") if has_feeds else []):  # the cloud looks boards up
+            mine = self.con.execute("SELECT checked_at FROM company_feeds WHERE company_key=?",
+                                    (r["company_key"],)).fetchone()
+            if not mine or (r["checked_at"] or "") > (mine["checked_at"] or ""):
+                self.con.execute(f"INSERT OR REPLACE INTO company_feeds({', '.join(r.keys())}) "
+                                 f"VALUES({', '.join('?' * len(r.keys()))})", tuple(r))
         theirs = {r["key"]: r["value"] for r in other.execute("SELECT key, value FROM meta")}
         for key, value in theirs.items():
             if key == "last_run_ts" or key.startswith("last_fetch:"):

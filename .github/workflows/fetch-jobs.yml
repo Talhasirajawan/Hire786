@@ -86,6 +86,13 @@ jobs:
           RUN_SIZE: ${{ inputs.size || 'auto' }}   # scheduled runs have no inputs: auto. main.py validates it.
         run: python main.py run --size "$RUN_SIZE"
 
+      - name: Find company career boards
+        # employers in the database whose board (Personio, Greenhouse, Lever, Ashby, ...) was not looked up yet,
+        # discovery.per_run a run; the ats_* sources poll the boards found once a day. Never fails the run.
+        if: steps.fetch.outcome != 'skipped'
+        continue-on-error: true
+        run: python main.py discover
+
       - name: Save the database to the data branch
         # keep what was fetched even if the run failed part-way, but never save after a failed restore
         # (the fetch step is then skipped), which could replace the good database with a broken one

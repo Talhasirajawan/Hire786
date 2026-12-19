@@ -195,8 +195,8 @@ sources:
                                    # so new jobs can sit on any page; 5 pages every 3 h is still a light load
     delay: 2.0
     min_interval_hours: 3
-  # Company career feeds (lists in companies/*.yaml). Only 17 employers with QA hiring evidence are on
-  # (others parked with `enabled: false`): the full list of 178 took ~30 min per run for one real QA job.
+  # Company career feeds: the lists in companies/*.yaml (parked with `enabled: false`) plus the boards
+  # `main.py discover` found for employers in the database (discovery: below; global firms are not polled).
   ats_greenhouse:
     enabled: true                  # only the companies without `enabled: false` in companies/greenhouse.yaml
     companies_file: companies
@@ -213,11 +213,26 @@ sources:
     enabled: true                  # only the companies without `enabled: false` in companies/smartrecruiters.yaml
     companies_file: companies
     min_interval_hours: 24         # when on: once a day is enough
+  ats_ashby:
+    enabled: true                  # companies/ashby.yaml + discovered Ashby boards
+    companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
+  ats_recruitee:
+    enabled: true                  # companies/recruitee.yaml + discovered Recruitee boards
+    companies_file: companies
+    min_interval_hours: 24         # when on: once a day is enough
   englishjobs:                     # English-language jobs in Germany (re-lists StepStone, jobg8 ... postings)
     enabled: true
     keywords: [QA, "Test Engineer", "Software Tester", SDET, "Engineer in Test"]
     pages: 5                       # safety ceiling (20 jobs per page)
     min_interval_hours: 3
+
+discovery:                   # main.py discover (each cloud run): career boards of employers in the database
+  enabled: true
+  per_run: 40                # employers looked up per run (about 15 small requests each)
+  recheck_days: 90           # employers without a board are looked up again after this many days
+  max_jobs: 1500             # a bigger board is a global firm: not polled (the job sites cover it)
+  min_germany_share: 0.2     # a board with 50+ jobs and less than this share in Germany: global, not polled
 
 dashboard:
   auto_run_hours: 0          # off: the cloud fetches every 2 hours (cron-job.org). >0 = the open dashboard also fetches
