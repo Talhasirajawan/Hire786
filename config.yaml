@@ -150,7 +150,7 @@ sources:
   adzuna:
     enabled: true                  # needs ADZUNA_APP_ID / ADZUNA_APP_KEY in .env, otherwise skipped
     pages: 20                      # safety ceiling (50 jobs per page)
-    min_interval_hours: 8          # free key: 250 requests/day, 1,000/week, 2,500/month; keys are used one after the other
+    min_interval_hours: 6          # free key: 250 requests/day, 2,500/month; ~6,800/month at 6 h = 3 keys, used one after the other
   jooble:
     enabled: true
     pages: 20                      # safety ceiling

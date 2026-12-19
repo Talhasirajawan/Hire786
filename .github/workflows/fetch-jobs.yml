@@ -6,7 +6,7 @@
 # The database lives on the `data` branch as one file (jobs.db.gz) that each run replaces, so the repo stays small.
 # Locally, `main.py sync` (Play.bat) and every dashboard run merge it into data/jobs.db; statuses and notes stay local.
 # API keys: repository secrets ADZUNA_APP_ID, ADZUNA_APP_KEY, JOOBLE_API_KEY (sources without them are skipped).
-# A second Adzuna key (ADZUNA_APP_ID_2, ADZUNA_APP_KEY_2) takes over in the same run when the first hits its limit.
+# More Adzuna keys (ADZUNA_APP_ID_2 / _KEY_2, _3 ...) take over in the same run when the key in use hits its limit.
 name: Fetch jobs
 
 on:
@@ -59,6 +59,8 @@ jobs:
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
           ADZUNA_APP_ID_2: ${{ secrets.ADZUNA_APP_ID_2 }}
           ADZUNA_APP_KEY_2: ${{ secrets.ADZUNA_APP_KEY_2 }}
+          ADZUNA_APP_ID_3: ${{ secrets.ADZUNA_APP_ID_3 }}
+          ADZUNA_APP_KEY_3: ${{ secrets.ADZUNA_APP_KEY_3 }}
           JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
           RUN_SIZE: ${{ inputs.size || 'auto' }}   # scheduled runs have no inputs: auto. main.py validates it.
         run: python main.py run --size "$RUN_SIZE"
