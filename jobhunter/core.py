@@ -56,11 +56,6 @@ class Job:
 
 
 # --------------------------------------------------------------------------- Source
-class RetryNextRun(RuntimeError):
-    """A source failed but should be fetched again on the next run, without its rest period
-    (Adzuna switched to a fresh key)."""
-
-
 class Source:
     """One job source; `name` is its key under `sources:` in config.yaml.
     fetch(cfg, http, ctx) yields Jobs. raw_sample(cfg, http, query) returns raw API data for `main.py inspect`.

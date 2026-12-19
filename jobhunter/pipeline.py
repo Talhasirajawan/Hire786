@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from .core import Job, RetryNextRun, content_key, effective_posted, norm_url, now_iso, parse_posted, redact
+from .core import Job, content_key, effective_posted, norm_url, now_iso, parse_posted, redact
 from .scoring import all_keywords, enrich, geo_ok, relevance_keywords, software_qa_title, software_qa_verdict
 from .sources import SOURCES
 
@@ -77,7 +77,6 @@ class Run:
         self.rel_kw = relevance_keywords(cfg)
         self.sizes = db.company_sizes()   # AI company sizes for the top-company check
         self.stats = {}
-        self.retry_next = set()  # sources that failed with RetryNextRun: no rest period before the next run
         self.cancelled = False   # set by the dashboard's Stop button
         self.current = ""        # source being fetched right now (dashboard progress)
 
@@ -176,8 +175,6 @@ class Run:
         except Exception as e:
             log.exception("source %s failed", name)
             st["error"] = redact(f"{type(e).__name__}: {e}")[:120]  # keys out first: a cut key escapes masking
-            if isinstance(e, RetryNextRun):
-                self.retry_next.add(name)
         return st
 
     # ---- full run --------------------------------------------------------
@@ -208,7 +205,7 @@ class Run:
                         self.db.close_missing(tag, self.ts)
                 log.info("%s: %d fetched, %d new", name, st["fetched"], st["new"])
                 self._health(name, st)
-                if st["error"] and name not in self.retry_next:
+                if st["error"]:
                     self.db.meta_set(f"last_attempt:{name}", self.ts)  # its rest period applies to retries
                 self.db.commit()
         except Cancelled:

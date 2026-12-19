@@ -253,33 +253,6 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(ctx.meta_get("adzuna:key"), "1")
         self.assertEqual(db.meta_get("adzuna:key"), "1")
 
-    def test_source_asking_for_a_retry_runs_again_next_run(self):
-        """RetryNextRun (Adzuna switched to a fresh key): no rest period, the next run fetches the source again."""
-        from jobhunter.core import RetryNextRun
-        CFG["sources"]["xing"]["enabled"] = True
-        rest = CFG["sources"]["xing"].get("min_interval_hours")
-        CFG["sources"]["xing"]["min_interval_hours"] = 12
-        old_sources = pipeline.SOURCES
-
-        def fetch(cfg, http, ctx):
-            raise RetryNextRun("key 1 hit its usage limit; the next run uses key 2")
-            yield
-        try:
-            db = DB(":memory:")
-            pipeline.SOURCES = {"xing": SimpleNamespace(fetch=fetch)}
-            first = pipeline.Run(self.cfg, db, http=None)
-            first.run()
-            self.assertIn("key 1 hit its usage limit", first.stats["xing"]["error"])
-            self.assertIsNone(db.meta_get("last_attempt:xing"))
-            pipeline.SOURCES = {"xing": fake_source(JOBS())}
-            second = pipeline.Run(self.cfg, db, http=None)
-            second.run()
-            self.assertEqual(second.stats["xing"]["error"], "")
-        finally:
-            pipeline.SOURCES = old_sources
-            CFG["sources"]["xing"]["min_interval_hours"] = rest
-            CFG["sources"]["xing"]["enabled"] = False
-
     def test_failed_source_waits_its_rest_period_before_retrying(self):
         """A source that failed (rate limit, outage) is not retried on every run: its rest period applies too."""
         CFG["sources"]["xing"]["enabled"] = True

@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ..core import Job, RetryNextRun, Source, first, strip_tracking, to_iso, to_iso_datetime
+from ..core import Job, Source, first, strip_tracking, to_iso, to_iso_datetime
 
 log = logging.getLogger("jobhunter")
 OPEN_TO_GERMANY = re.compile(r"\b(germany|deutschland|dach|europe|european|eu|emea)\b", re.I)
@@ -184,15 +184,13 @@ class Arbeitnow(Source):
 # --------------------------------------------------------------------------- Adzuna
 class Adzuna(Source):
     """Adzuna API (Germany). Needs free ADZUNA_APP_ID / ADZUNA_APP_KEY in .env (developer.adzuna.com).
-    More keys: ADZUNA_APP_ID_2 / ADZUNA_APP_KEY_2, _3 ... One key per run: a run that hits the key's usage limit
-    (HTTP 429 "Usage limits exceeded") fails as usual and the next run takes the next key, after the last one the
-    first again. The key in use is remembered in meta `adzuna:key` (0 = the first key).
-    A switch to a key that has not failed yet skips the rest period (RetryNextRun: the very next run uses it); once
-    every key failed in a row (`adzuna:failed`), the rest period applies until a run works again."""
+    More keys: ADZUNA_APP_ID_2 / ADZUNA_APP_KEY_2, _3 ... One key at a time: when the key in use hits its usage limit
+    (HTTP 429 "Usage limits exceeded"), the same run carries on with the next key, after the last one the first
+    again. The key in use is remembered in meta `adzuna:key` (0 = the first key), so the next run starts with it.
+    A run fails only when every key is used up."""
     name = "adzuna"
     URL = "https://api.adzuna.com/v1/api/jobs/de/search/{page}"
     KEY_META = "adzuna:key"
-    FAILED_META = "adzuna:failed"  # usage-limit failures in a row, any key; a good run sets it back to 0
 
     def parse(self, data):
         for it in data.get("results", []):
@@ -229,38 +227,40 @@ class Adzuna(Source):
             return
         meta_get, meta_set = getattr(ctx, "meta_get", None), getattr(ctx, "meta_set", None)
         i = int((meta_get(self.KEY_META, 0) if meta_get else 0) or 0) % len(pairs)
-        num, keys = pairs[i]
+        used = 1  # keys used in this run
         if len(pairs) > 1:
-            log.info("adzuna: using key %d of %d", num, len(pairs))
+            log.info("adzuna: using key %d of %d", pairs[i][0], len(pairs))
         c = self.opts(cfg)
         days = _window(ctx)[1]
-        try:
-            for kw in ctx.keywords:
-                for page in range(1, c.get("pages", 20) + 1):
-                    params = {**keys, "what": kw, "results_per_page": 50, "sort_by": "date",
+        for kw in ctx.keywords:
+            for page in range(1, c.get("pages", 20) + 1):
+                while True:
+                    params = {**pairs[i][1], "what": kw, "results_per_page": 50, "sort_by": "date",
                               **({"max_days_old": days} if days else {})}
-                    jobs = list(self.parse(http.json(self.URL.format(page=page), params=params)))
-                    yield from jobs
-                    if len(jobs) < 50:
+                    try:
+                        data = http.json(self.URL.format(page=page), params=params)
                         break
-                else:
-                    _cap(ctx, f"'{kw}'")
-        except (requests.HTTPError, requests.exceptions.RetryError) as e:
-            if not self._usage_limit(e):
-                raise
-            if len(pairs) == 1:
-                raise RuntimeError(f"key {num} hit its usage limit; add another key or wait for the reset") from None
-            nxt = (i + 1) % len(pairs)
-            failed = int((meta_get(self.FAILED_META, 0) if meta_get else 0) or 0) + 1
-            if meta_set:
-                meta_set(self.KEY_META, nxt)
-                meta_set(self.FAILED_META, failed)
-            msg = f"key {num} hit its usage limit; the next run uses key {pairs[nxt][0]}"
-            if failed < len(pairs):  # the next key is still fresh: try it on the very next run
-                raise RetryNextRun(msg) from None
-            raise RuntimeError(msg) from None
-        if meta_set and meta_get and str(meta_get(self.FAILED_META, 0) or 0) != "0":
-            meta_set(self.FAILED_META, 0)
+                    except (requests.HTTPError, requests.exceptions.RetryError) as e:
+                        if not self._usage_limit(e):
+                            raise
+                        if len(pairs) == 1:
+                            raise RuntimeError(f"key {pairs[i][0]} hit its usage limit; "
+                                               "add another key or wait for the reset") from None
+                        if used >= len(pairs):
+                            raise RuntimeError(f"all {len(pairs)} Adzuna keys hit their usage limit; "
+                                               "wait for the reset or add another key") from None
+                        nxt = (i + 1) % len(pairs)
+                        log.warning("adzuna: key %d hit its usage limit, carrying on with key %d",
+                                    pairs[i][0], pairs[nxt][0])
+                        i, used = nxt, used + 1
+                        if meta_set:
+                            meta_set(self.KEY_META, i)  # the next run starts with this key
+                jobs = list(self.parse(data))
+                yield from jobs
+                if len(jobs) < 50:
+                    break
+            else:
+                _cap(ctx, f"'{kw}'")
 
     def raw_sample(self, cfg, http, query):
         pairs = self._key_pairs()

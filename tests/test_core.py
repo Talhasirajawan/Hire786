@@ -742,21 +742,27 @@ class RunWindow(unittest.TestCase):
 
 
 class AdzunaKeys(unittest.TestCase):
-    """Several Adzuna keys: one key per run. A run that hits the key's usage limit fails as usual (no switch mid-run)
-    and the next run takes the next key; after the last key it goes back to the first."""
+    """Several Adzuna keys: one key at a time. When the key in use hits its usage limit, the same run carries on
+    with the next key (after the last key: the first again); the next run starts with the key now in use."""
     ENV = {"ADZUNA_APP_ID": "appid0001", "ADZUNA_APP_KEY": "appkey0001",
            "ADZUNA_APP_ID_2": "appid0002", "ADZUNA_APP_KEY_2": "appkey0002"}
     CFG = {"sources": {"adzuna": {}}}
 
     class Http:
-        def __init__(self, limited=(), error=None):
-            self.limited, self.error, self.calls = set(limited), error, []
+        """limited: app IDs over their limit after `works` good calls; retry_error: the limit arrives the way the
+        retrying HTTP client reports it (RetryError "too many 429 error responses")."""
+        def __init__(self, limited=(), works=0, retry_error=False, error=None):
+            self.limited, self.works, self.retry_error, self.error, self.calls = set(limited), works, retry_error, error, []
 
         def json(self, url, params=None, headers=None):
-            self.calls.append(params["app_id"])
+            app = params["app_id"]
+            self.calls.append(app)
             if self.error:
                 raise self.error
-            if params["app_id"] in self.limited:
+            if app in self.limited and self.calls.count(app) > self.works:
+                if self.retry_error:
+                    raise requests.exceptions.RetryError(
+                        "Max retries exceeded (Caused by ResponseError('too many 429 error responses'))")
                 r = requests.Response()
                 r.status_code = 429
                 raise requests.HTTPError("429 Client Error: Too Many Requests", response=r)
@@ -782,51 +788,32 @@ class AdzunaKeys(unittest.TestCase):
         self.assertEqual(len(self.fetch(http, {"adzuna:key": "1"})), 2)
         self.assertEqual(set(http.calls), {"appid0002"})
 
-    def test_limit_fails_the_run_and_the_next_run_takes_the_next_key(self):
-        meta, http = {}, self.Http(limited={"appid0001"})
-        with self.assertRaisesRegex(Exception, r"key 1 hit its usage limit.*next run uses key 2"):
-            self.fetch(http, meta)
-        self.assertEqual(http.calls, ["appid0001"])                  # no second key in the same run
-        self.assertEqual(str(meta["adzuna:key"]), "1")
+    def test_limit_mid_run_carries_on_with_the_next_key(self):
+        """Key 1 works for the first search, then hits its limit: the same run finishes with key 2."""
+        meta, http = {}, self.Http(limited={"appid0001"}, works=1)
+        self.assertEqual(len(self.fetch(http, meta)), 2)               # no search lost
+        self.assertEqual(http.calls, ["appid0001", "appid0001", "appid0002"])
+        self.assertEqual(str(meta["adzuna:key"]), "1")                 # the next run starts with key 2
         http = self.Http(limited={"appid0001"})
         self.assertEqual(len(self.fetch(http, meta)), 2)
         self.assertEqual(set(http.calls), {"appid0002"})
 
     def test_after_the_last_key_it_goes_back_to_the_first(self):
-        meta = {"adzuna:key": "1"}
-        with self.assertRaisesRegex(Exception, r"key 2 hit its usage limit.*next run uses key 1"):
-            self.fetch(self.Http(limited={"appid0002"}), meta)
+        meta, http = {"adzuna:key": "1"}, self.Http(limited={"appid0002"})
+        self.assertEqual(len(self.fetch(http, meta)), 2)
+        self.assertEqual(http.calls, ["appid0002", "appid0001", "appid0001"])
         self.assertEqual(str(meta["adzuna:key"]), "0")
 
     def test_retry_error_from_429s_counts_as_the_limit(self):
-        meta = {}
-        err = requests.exceptions.RetryError("Max retries exceeded (Caused by ResponseError('too many 429 error responses'))")
-        with self.assertRaisesRegex(Exception, "key 1 hit its usage limit"):
-            self.fetch(self.Http(error=err), meta)
+        meta, http = {}, self.Http(limited={"appid0001"}, retry_error=True)
+        self.assertEqual(len(self.fetch(http, meta)), 2)
         self.assertEqual(str(meta["adzuna:key"]), "1")
 
-    def test_switch_to_a_fresh_key_is_retried_on_the_next_run(self):
-        """The next key gets the very next run (no rest period): the failure asks for a retry next run."""
-        from jobhunter.core import RetryNextRun
-        meta = {}
-        with self.assertRaises(RetryNextRun):
-            self.fetch(self.Http(limited={"appid0001"}), meta)
-        self.assertEqual(str(meta["adzuna:failed"]), "1")
-
-    def test_every_key_failed_in_a_row_waits_the_rest_period(self):
-        """Key 1 failed, then key 2 failed too: all keys are used up, so no quick retry (the rest period applies)."""
-        from jobhunter.core import RetryNextRun
-        meta = {"adzuna:key": "1", "adzuna:failed": "1"}
-        with self.assertRaisesRegex(Exception, "key 2 hit its usage limit") as cm:
-            self.fetch(self.Http(limited={"appid0002"}), meta)
-        self.assertNotIsInstance(cm.exception, RetryNextRun)
-        self.assertEqual(str(meta["adzuna:key"]), "0")
-        self.assertEqual(str(meta["adzuna:failed"]), "2")
-
-    def test_good_run_clears_the_failed_count(self):
-        meta = {"adzuna:key": "1", "adzuna:failed": "1"}
-        self.assertEqual(len(self.fetch(self.Http(), meta)), 2)
-        self.assertEqual(str(meta["adzuna:failed"]), "0")
+    def test_every_key_used_up_fails_the_run(self):
+        meta, http = {}, self.Http(limited={"appid0001", "appid0002"})
+        with self.assertRaisesRegex(RuntimeError, "all 2 Adzuna keys hit their usage limit"):
+            self.fetch(http, meta)
+        self.assertEqual(http.calls, ["appid0001", "appid0002"])        # each key tried once
 
     def test_other_errors_keep_the_key(self):
         meta, r = {}, requests.Response()
@@ -839,10 +826,8 @@ class AdzunaKeys(unittest.TestCase):
         os.environ.pop("ADZUNA_APP_ID_2")
         os.environ.pop("ADZUNA_APP_KEY_2")
         meta = {}
-        from jobhunter.core import RetryNextRun
-        with self.assertRaisesRegex(Exception, "key 1 hit its usage limit; add another key or wait for the reset") as cm:
+        with self.assertRaisesRegex(RuntimeError, "key 1 hit its usage limit; add another key or wait for the reset"):
             self.fetch(self.Http(limited={"appid0001"}), meta)
-        self.assertNotIsInstance(cm.exception, RetryNextRun)             # no other key: the rest period applies
         self.assertEqual(str(meta.get("adzuna:key", "0")), "0")
 
     def test_saved_key_number_beyond_the_keys_starts_over(self):
