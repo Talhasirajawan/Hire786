@@ -121,8 +121,8 @@ cover letter PDFs, and the fields a script could not fill (`fields_left`).
 - Never tick privacy, consent, terms or newsletter boxes.
 - Fill only the page that is open. NEVER click Next, Continue, Weiter, Review, Überprüfen, Submit, Send, Absenden,
   Apply, Bewerben or any other button that moves the form on or sends it: on many sites the last page's Continue
-  sends the application. The applicant checks each page and clicks those buttons. Stop when everything you can fill
-  on this page is filled.
+  sends the application. HIRETRON moves the form on itself, holding back what a click would send. Stop when
+  everything you can fill on this page is filled.
 - If a login, registration or captcha appears, stop.
 - Reply with the result: status (ready = everything you could fill on this page is filled; login;
   captcha; no_form; stuck), the labels you filled, the fields left for the applicant with a short reason, and a

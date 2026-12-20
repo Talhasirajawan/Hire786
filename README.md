@@ -206,9 +206,13 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    certificates, and every such line is listed in `new_lines.txt` so you can prepare for the interview;
 3. clicks through to the application form (Apply / Jetzt bewerben on the ad, new tabs) and fills every field it
    can on the page that is open from your profile, your saved answers and Claude, and attaches the CV and cover
-   letter. It never clicks Next, Continue, Weiter, Review or Submit: on many sites the last page's Continue sends
-   the application, so you check each page and click on yourself; HIRETRON then fills the next page by itself
-   (while it waits for your Submit) and the card says so.
+   letter. On a form with several pages it clicks Next / Continue / Weiter / Review, but with everything the
+   page tries to send held back (no POST or other sending request reaches the site while it clicks): a click that
+   only shows the next step works, a click that would send your answers reaches nothing, and HIRETRON stops there
+   with "click it yourself". This matters because on some sites the last page's button says Continue and sends
+   the application. Buttons naming the final step (Submit, Send, Apply, Bewerben, Absenden, Finish, Confirm) are
+   never clicked. When you click on yourself, HIRETRON fills the next page by itself (while it waits for your
+   Submit) and the card says so.
    Personal questions (salary, visa, gender, ...) come from your own `personal_information.json` and are never sent
    to Claude. Salary: the range the ad gives, else your `expected_salary` range ("55000 to 65000"); a field that
    takes one number gets the middle (60000); a monthly field gets it divided by 12. Hourly or daily rates come only

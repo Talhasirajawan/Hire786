@@ -524,7 +524,8 @@ class NewLines(unittest.TestCase):
 class Claude(unittest.TestCase):
     def test_agent_never_moves_a_form_on(self):
         """The browser agent fills the open page only: Next / Continue / Weiter can send the application on the last
-        page, so the user clicks every button that moves a form on (TalentGlade, 2026-12-20)."""
+        page (TalentGlade, 2026-12-20); HIRETRON's script moves the form on, with everything the click would send
+        held back."""
         rules = claude.AGENT_RULES
         self.assertNotIn("to move on", rules)
         never = rules[rules.index("NEVER click"):]

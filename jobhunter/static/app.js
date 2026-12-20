@@ -1650,7 +1650,7 @@ function createJobCard(j){
   // Resume: Claude fills what is missing on the page open in the HIRETRON window, with the CV already made
   const resumeBtn = el("button", "btn sm ai-app-resume-btn", "Resume");
   resumeBtn.title = "Claude checks the page open in the HIRETRON window and fills what is missing there (no new "
-    + "CV), then fills each page you move on to and waits for your Submit. It never clicks Next or Submit";
+    + "CV) and on the next pages, then waits for your Submit. It never sends the application";
   resumeBtn.dataset.hasApp = j.has_application ? "1" : "";
   resumeBtn.onclick = () => startAiApp(j, async () => ({model: "opus", effort: modelSel.value, resume: true}),
     "Filling the open page…", "Resume: Claude checks the page open in the HIRETRON window…");

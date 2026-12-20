@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -24,6 +25,34 @@ except ImportError:
     HAVE_PLAYWRIGHT = False
 HAVE_BROWSER = HAVE_PLAYWRIGHT and any(os.path.isfile(p) for p in EDGE_PATHS)
 TEST_PORT = 9339
+
+
+class Site:
+    """A local web site for the form tests: serves a folder and records every POST, i.e. what a click sent."""
+
+    def __init__(self, folder):
+        import functools
+        import http.server
+        posts = self.posts = []
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                posts.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=folder))
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
 
 
 def write_pages(d, files):
@@ -439,11 +468,13 @@ class FlowLogic(unittest.TestCase):
         for url in ("https://acme.jobs.personio.de/job/1/apply", "https://www.adzuna.de/details/1"):
             self.assertFalse(flow.login_page(url), url)
 
-    def test_no_button_moves_a_form_on(self):
-        """HIRETRON never clicks Next / Continue / Weiter: on many sites the last page's Continue sends the
-        application (TalentGlade, 2026-12-20). The user clicks every button that moves a form on."""
-        self.assertFalse(hasattr(flow, "is_next"))
-        self.assertFalse(hasattr(flow, "fill_all_pages"))
+    def test_next_and_final_buttons(self):
+        """Buttons that may move a form on; never one that names the final step (those are the user's)."""
+        for t in ("Next", "Weiter", "Continue", "Review", "Überprüfen", "Save and continue", "Nächste Seite"):
+            self.assertTrue(flow.is_next(t), t)
+        for t in ("Submit application", "Bewerbung absenden", "Send", "Apply", "Absenden", "Jetzt bewerben",
+                  "Finish", "Abschließen", "Review and submit", "Continue to submit", "Confirm and send"):
+            self.assertFalse(flow.is_next(t), t)
 
     def test_next_form_page_to_fill(self):
         """While HIRETRON waits for Submit, a form page the user moved on to gets filled: same site, not filled
@@ -814,10 +845,7 @@ class BrowserLive(unittest.TestCase):
         self.assertEqual(saved, {"Why do you want to work with us?": "I like testing payment flows."})
 
 
-    def flow_fixture(self, user_clicks_next=False):
-        user = ("""<script>setInterval(() => { const fn = document.getElementById('fn');
-  if (fn && fn.value && !window.__moved) { window.__moved = 1; setTimeout(() => document.querySelector('#s1 button')
-  .click(), 2500); } }, 100);</script>""" if user_clicks_next else "")
+    def flow_fixture(self):
         return write_pages(self.dir, {
             "ad.html": "<html><head><title>QA Engineer at Acme</title></head><body><main><h1>QA Engineer</h1>"
                        + "<p>We need Playwright and Python test automation for our payment platform.</p>" * 15
@@ -830,11 +858,11 @@ document.getElementById('s2').style.display='block'">Next</button></div>
 <label for="why">Why Acme?</label><textarea id="why"></textarea>
 <label><input type="checkbox" id="privacy"> I accept the privacy policy</label>
 <button type="submit">Submit application</button></div>
-</form>""" + user + "</body></html>",
+</form></body></html>""",
             "thanks.html": "<html><body><h1>Thank you for applying!</h1></body></html>",
         })
 
-    def test_one_button_flow_fills_the_open_page_and_never_moves_on(self):
+    def test_one_button_flow_fills_every_page_and_never_submits(self):
         url = self.flow_fixture()
         lines, descriptions = [], []
         out_dir = Path(self.dir) / "Applications"
@@ -856,81 +884,108 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=Path(self.dir) / "data",
                                browser=self.b, claude_run=fake_claude, compile=WritingCompile([2]),
                                out=lines.append, watch_seconds=0, on_description=descriptions.append, model="sonnet")
-        self.assertEqual(set(models), {"sonnet"})
+        self.assertEqual(set(models), {"sonnet"})  # the model picked for the job also answers the form questions
+        self.assertGreaterEqual(len(models), 2)
         self.assertIn("Playwright and Python", descriptions[0])
         self.assertEqual([l for l in lines if l.startswith("STAGE: ")],
                          ["STAGE: Reading the job ad", "STAGE: Writing CV and cover letter",
-                          "STAGE: Opening the application form", "STAGE: Filling the form"])
+                          "STAGE: Opening the application form", "STAGE: Filling the form",
+                          "STAGE: Filling the form (page 2)"])
         self.assertTrue(lines[-1].startswith("READY: "))
         with self.b.page() as page:
             self.assertTrue(page.url.endswith("form.html"))
             self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Alex")
             self.assertEqual(page.evaluate("document.getElementById('em').value"), "alex@example.com")
-            self.assertEqual(page.evaluate("document.getElementById('s2').style.display"), "none")  # Next: the user's
-            self.assertEqual(page.evaluate("document.getElementById('why').value"), "")
-            self.assertIsNone(page.evaluate("window.__submitted || null"))
-        self.assertIn("ready to submit", report["message"])
-
-    def test_the_next_page_is_filled_after_the_user_moves_on(self):
-        """After READY the run waits for Submit; when the user clicks Next, HIRETRON fills the new page and says
-        READY again. It never clicks Next or Submit itself."""
-        url = self.flow_fixture(user_clicks_next=True)
-        lines, models = [], []
-        out_dir = Path(self.dir) / "Applications"
-        cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(out_dir), "agent": False}}
-
-        def fake_claude(stdin, **kw):
-            request = json.loads(stdin)
-            models.append(kw["model"])
-            if "questions" in request:
-                return {"content": {"answers": [{"id": q["id"], "answer": "Your payment platform."}
-                                                for q in request["questions"]]}, "usage": {}, "cost_usd": 0}
-            content = claude_content()
-            content["application"] = {"method": "form", "email": "", "subject": "", "body": ""}
-            return {"content": content, "usage": {}, "cost_usd": 0}
-
-        job = {"id": 7, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
-               "description": "short", "url": url, "apply_url": ""}
-        flow.run_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=Path(self.dir) / "data", browser=self.b,
-                      claude_run=fake_claude, compile=WritingCompile([2]), out=lines.append, watch_seconds=7,
-                      model="sonnet")
-        self.assertEqual(set(models), {"sonnet"})  # the model picked for the job also answers the form questions
-        self.assertGreaterEqual(len(models), 2)
-        self.assertEqual(len([l for l in lines if l.startswith("READY: ")]), 2)
-        self.assertIn("STAGE: Filling the next page", lines)
-        with self.b.page() as page:
             self.assertEqual(page.evaluate("document.getElementById('cv').files[0].name"), "Alex_Muster_CV.pdf")
             self.assertEqual(page.evaluate("document.getElementById('why').value"), "Your payment platform.")
             self.assertFalse(page.evaluate("document.getElementById('privacy').checked"))
             self.assertIsNone(page.evaluate("window.__submitted || null"))
+        self.assertIn("ready to submit", report["message"])
         folder = out_dir / "Acme" / f"QA Engineer {__import__('datetime').date.today().isoformat()}"
         self.assertIn("Your payment platform.", (folder / "form_answers.txt").read_text(encoding="utf-8"))
 
-    def test_resume_never_clicks_continue_on_the_last_page(self):
-        """Regression (TalentGlade, 2026-12-20): Resume filled the last page and clicked its Continue button,
-        which sent the application. Now the page is filled and Continue stays for the user."""
-        page = write_pages(self.dir, {"setup.html": """<html><body><form onsubmit="return false;">
-<label for="net">Do you have a stable internet connection?</label><input id="net">
-<label for="note">Note to the reviewers</label><textarea id="note"></textarea>
-<label for="cv">CV</label><input id="cv" type="file">
-<button type="button" onclick="window.__sent = true; document.body.innerHTML = '<h1>Application sent</h1>'">
-Continue</button></form></body></html>"""})
+    def site(self, pages):
+        for name, html in pages.items():
+            Path(self.dir, name).write_text(html, encoding="utf-8")
+        site = Site(self.dir)
+        self.addCleanup(site.close)
+        return site
+
+    def resume_on(self, url, job_id=11, watch_seconds=0, lines=None):
         cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(Path(self.dir) / "Applications"),
                            "agent": False}}
         data = Path(self.dir) / "data"
-        job = {"id": 11, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
-               "description": "short", "url": page, "apply_url": ""}
+        job = {"id": job_id, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
+               "description": "short", "url": url, "apply_url": ""}
         applier_run.generate(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, compile=WritingCompile([2]),
                              claude_run=lambda stdin, **kw: {"content": claude_content(), "usage": {}, "cost_usd": 0})
-        self.b.open_url(page)
-        report = flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, browser=self.b,
-                                  claude_run=lambda stdin, **kw: {"content": {"answers": [
-                                      {"id": q["id"], "answer": "Yes."} for q in json.loads(stdin)["questions"]]},
-                                      "usage": {}, "cost_usd": 0}, out=lambda line: None, watch_seconds=0)
+        self.b.open_url(url)
+        return flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, browser=self.b,
+                                claude_run=lambda stdin, **kw: {"content": {"answers": [
+                                    {"id": q["id"], "answer": "Yes."} for q in json.loads(stdin)["questions"]]},
+                                    "usage": {}, "cost_usd": 0},
+                                out=(lines.append if lines is not None else lambda line: None),
+                                watch_seconds=watch_seconds)
+
+    def test_a_continue_that_sends_the_application_is_blocked(self):
+        """Regression (TalentGlade, 2026-12-20): the last page's button says Continue and sends the application.
+        HIRETRON may click Continue, but nothing the click tries to send reaches the site: it stops there and the
+        user clicks."""
+        site = self.site({"setup.html": """<html><body><form onsubmit="return false;">
+<label for="net">Do you have a stable internet connection?</label><input id="net">
+<label for="note">Note to the reviewers</label><textarea id="note"></textarea>
+<label for="cv">CV</label><input id="cv" type="file">
+<button type="button" onclick="fetch('/send', {method: 'POST', body: 'application'})
+  .then(() => { document.body.innerHTML = '<h1>Application sent</h1>'; })">Continue</button>
+</form></body></html>"""})
+        report = self.resume_on(site.url + "setup.html")
+        self.assertEqual(site.posts, [])  # nothing was sent
         self.assertTrue(report["filled"])
+        self.assertIn("click it yourself", report["message"])
         with self.b.page() as p:
-            self.assertIsNone(p.evaluate("window.__sent || null"))
             self.assertEqual(p.evaluate("document.getElementById('note').value"), "Yes.")
+            self.assertNotIn("Application sent", p.evaluate("document.body.innerText"))
+
+    def test_next_moves_on_while_its_tracking_is_held_back(self):
+        """A Next that only shows the next step moves on (its tracking request is held back), and the next page is
+        filled; the final button is never clicked."""
+        site = self.site({"steps.html": """<html><body><form onsubmit="window.__submitted = true; return false;">
+<div id="s1"><label for="net">Do you have a stable internet connection?</label><input id="net">
+<label for="cv">CV</label><input id="cv" type="file">
+<button type="button" onclick="fetch('/track', {method: 'POST', body: 'next'}).catch(() => {});
+  document.getElementById('s1').style.display = 'none'; document.getElementById('s2').style.display = 'block'">
+Next</button></div>
+<div id="s2" style="display:none"><label for="note">Note to the reviewers</label><textarea id="note"></textarea>
+<button type="submit">Submit application</button></div></form></body></html>"""})
+        report = self.resume_on(site.url + "steps.html", job_id=12)
+        self.assertEqual(site.posts, [])
+        with self.b.page() as p:
+            self.assertEqual(p.evaluate("document.getElementById('net').value"), "Yes.")
+            self.assertEqual(p.evaluate("document.getElementById('note').value"), "Yes.")
+            self.assertIsNone(p.evaluate("window.__submitted || null"))
+        self.assertIn("ready to submit", report["message"])
+
+    def test_the_next_page_is_filled_after_the_user_moves_on(self):
+        """Where HIRETRON stops (the click would send something), the user clicks Continue; HIRETRON then fills
+        the new page and says READY again."""
+        site = self.site({"steps.html": """<html><body><form onsubmit="window.__submitted = true; return false;">
+<div id="s1"><label for="net">Do you have a stable internet connection?</label><input id="net">
+<label for="cv">CV</label><input id="cv" type="file">
+<button type="button" id="go" onclick="fetch('/step', {method: 'POST', body: 'page 1'}).then(() => {
+  document.getElementById('s1').style.display = 'none'; document.getElementById('s2').style.display = 'block'; })">
+Continue</button></div>
+<div id="s2" style="display:none"><label for="note">Note to the reviewers</label><textarea id="note"></textarea>
+<button type="submit">Submit application</button></div></form>
+<script>setInterval(() => { if (document.getElementById('net').value && !window.__user) { window.__user = 1;
+  setTimeout(() => document.getElementById('go').click(), 4000); } }, 100);</script></body></html>"""})
+        lines = []
+        self.resume_on(site.url + "steps.html", job_id=13, watch_seconds=9, lines=lines)
+        self.assertEqual(site.posts, ["/step"])  # the user's own click went through, HIRETRON's did not
+        self.assertEqual(len([l for l in lines if l.startswith("READY: ")]), 2)
+        self.assertIn("STAGE: Filling the next page", lines)
+        with self.b.page() as p:
+            self.assertEqual(p.evaluate("document.getElementById('note').value"), "Yes.")
+            self.assertIsNone(p.evaluate("window.__submitted || null"))
 
     def test_flow_opens_the_ad_again_when_the_window_was_closed(self):
         url = self.flow_fixture()
@@ -989,7 +1044,8 @@ Continue</button></form></body></html>"""})
         with self.b.page() as page:
             self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Sam")
             self.assertEqual(page.evaluate("document.getElementById('em').value"), "alex@example.com")
-            self.assertEqual(page.evaluate("document.getElementById('s2').style.display"), "none")  # Next: the user's
+            self.assertEqual(page.evaluate("document.getElementById('cv').files[0].name"), "Alex_Muster_CV.pdf")
+            self.assertEqual(page.evaluate("document.getElementById('why').value"), "Your payment platform.")
             self.assertIsNone(page.evaluate("window.__submitted || null"))
 
     def test_watch_sees_the_thank_you_page(self):

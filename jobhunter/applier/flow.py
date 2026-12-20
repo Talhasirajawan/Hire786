@@ -1,8 +1,12 @@
 """The one-button flow: from a job link to a filled application waiting for the user's Submit.
 
 This first part is pure and unit tested: which link or button leads to the application (Apply / Bewerben), which
-moves a multi-page form on (Next / Weiter) and which would submit it (never clicked), how a thank-you page looks,
-and the progress lines `main.py apply --auto` prints for the dashboard."""
+moves a multi-page form on (Next / Weiter) and which names the final step (never clicked), how a thank-you page
+looks, and the progress lines `main.py apply --auto` prints for the dashboard.
+
+HIRETRON never sends an application. It clicks Next / Continue to move a form on, but only with everything the page
+tries to send held back: a click that only shows the next step works, a click that would send the answers (on some
+sites the last page's button says Continue) reaches nothing, and HIRETRON stops there for the user."""
 import json
 import os
 import re
@@ -14,6 +18,11 @@ from urllib.parse import quote
 # Links from a job ad to its form. Never "Interessiert" (XING / StepStone send the profile to the recruiter with it).
 _APPLY = re.compile(r"\bapply\b|bewerben|bewerbung starten|zur bewerbung|easy apply", re.I)
 _SEND = re.compile(r"submit|\bsend\b|senden|absenden|abschicken", re.I)
+_NEXT = re.compile(r"^(next|continue|weiter|fortfahren|review|überprüfen|ueberpruefen|nächste|naechste"
+                   r"|save and continue|speichern und weiter|go to next)", re.I)
+# The final step's words: a button that names one is never clicked, whatever else it says
+_FINAL = re.compile(r"submit|\bsend\b|senden|absenden|abschicken|\bapply\b|bewerb|finish|abschlie|fertigstellen"
+                    r"|confirm|bestätigen|bestaetigen|complete", re.I)
 _THANKS_URL = re.compile(r"thank|danke|success|confirmation|bestaetigung|bestätigung|submitted|/applied\b", re.I)
 _THANKS_TEXT = re.compile(
     r"thank you for (your )?(applying|application|interest)|thanks for applying"
@@ -42,6 +51,12 @@ def is_apply_control(text, tag, in_form, type_):
     if not t or len(t) > 40 or in_form or (type_ or "").lower() == "submit" or _SEND.search(t):
         return False
     return bool(_APPLY.search(t))
+
+
+def is_next(text):
+    """A button that may move a form on (Next / Continue / Weiter / Review), never one naming the final step."""
+    t = _clean(text)
+    return bool(_NEXT.search(t)) and not _FINAL.search(t)
 
 
 def thank_you(url, text):
@@ -86,6 +101,13 @@ _COOKIE_REJECT = re.compile(r"^(reject all|alle ablehnen|ablehnen|decline( all)?
                             r"|nur erforderliche|necessary only|nur essenzielle)", re.I)
 MAX_HOPS = 4
 READY_MESSAGE = "Application filled – ready to submit. Check it in the HIRETRON window, then submit it yourself."
+MAX_PAGES = 8
+SEND_HELD = ("The button on this page tries to send your answers to the site, so HIRETRON stopped here: check the "
+             "page, then click it yourself (HIRETRON fills the next page).")
+SENT_HELD = ("The page says the application went out, but HIRETRON held back everything the click tried to send: "
+             "check the page in the HIRETRON window.")
+APPLY_HELD = "The Apply button tries to send your profile to the site: click it yourself if you want to apply."
+_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
 def _controls(page, attr):
@@ -98,6 +120,84 @@ def _controls(page, attr):
 def _click(page, attr, i):
     page.locator(f'[{attr}="{i}"]').first.click(timeout=10000)
     page.wait_for_timeout(2500)
+
+
+def _held_click(page, attr, i, seen, settle=15.0, quiet=2.0):
+    """Click a control with everything the window tries to send held back: requests other than GET / HEAD /
+    OPTIONS never reach a site. Waits until the page shows a step whose form is not in `seen` (signatures), or
+    until nothing happened for `quiet` seconds (at most `settle`). Returns (moved, held): the page moved on; the
+    addresses the click tried to send to."""
+    held, last = [], [time.time()]
+
+    def guard(route):
+        last[0] = time.time()
+        if route.request.method.upper() in _SAFE_METHODS:
+            route.continue_()
+        else:
+            held.append(route.request.url)
+            route.abort()
+    context = page.context
+    context.route("**/*", guard)
+    cdp = None
+    try:
+        try:  # a service worker would send past the guard: requests go to the network directly meanwhile
+            cdp = context.new_cdp_session(page)
+            cdp.send("Network.enable")
+            cdp.send("Network.setBypassServiceWorker", {"bypass": True})
+        except Exception:
+            cdp = None
+        page.locator(f'[{attr}="{i}"]').first.click(timeout=10000)
+        start, moved = time.time(), False
+        while time.time() - start < settle:
+            page.wait_for_timeout(250)
+            try:
+                sig = page_signature(forms_module().scan(page))
+            except Exception:  # between two pages
+                continue
+            if sig not in seen:
+                moved = True
+                page.wait_for_timeout(1000)  # what the new step sends at once is held back too
+                break
+            if time.time() - last[0] >= quiet:
+                break
+        return moved, held
+    finally:
+        context.unroute("**/*", guard)
+        if cdp:
+            try:
+                cdp.send("Network.setBypassServiceWorker", {"bypass": False})
+                cdp.detach()
+            except Exception:
+                pass
+
+
+def move_on(browser, seen):
+    """Click the open form's Next / Continue with everything it tries to send held back. Returns "moved" (the next
+    step shows), "held" (the click tried to send the answers: the user clicks), "stuck" (nothing changed: something
+    on the page needs the user), "none" (no such button), "sent_held" (the page says sent; nothing reached the
+    site) or "sent" (the page says sent although nothing could be sent)."""
+    forms = forms_module()
+    with browser.page() as page:
+        fields = forms.scan(page)
+        seen.add(page_signature(fields))
+        in_form = any(f.get("in_form") for f in fields)  # then the button must belong to that form
+        nxt = next((c for c in _controls(page, "data-hiretron-next")
+                    if is_next(c["text"]) and (c["in_form"] or not in_form)), None)
+        if nxt is None:
+            return "none"
+        try:
+            moved, held = _held_click(page, "data-hiretron-next", nxt["i"], seen)
+        except Exception:
+            return "none"
+        try:
+            text = page.evaluate("document.body ? document.body.innerText.slice(0, 5000) : ''")
+        except Exception:
+            text = ""
+        if thank_you(page.url, text):
+            return "sent_held" if held else "sent"
+        if moved:
+            return "moved"
+        return "held" if held else "stuck"
 
 
 def _dismiss_cookies(page):
@@ -146,10 +246,13 @@ def _follow(page, target):
         page.wait_for_timeout(2500)
         return
     before = len(page.context.pages)
-    loc.click(timeout=10000)
-    page.wait_for_timeout(2500)
+    seen = {page_signature(forms_module().scan(page))}
+    moved, held = _held_click(page, "data-hiretron-apply", target["i"], seen, settle=6.0)
     if len(page.context.pages) > before:
         page.context.pages[-1].bring_to_front()
+    elif held and not moved:
+        return APPLY_HELD
+    return ""
 
 
 def _has_form(page):
@@ -172,9 +275,11 @@ def go_to_form(browser):
             if target is None:
                 return False, ""
             try:
-                _follow(page, target)
+                why = _follow(page, target)
             except Exception:
                 return False, ""
+            if why:
+                return False, why
     with browser.page() as page:
         if login_page(page.url):
             return False, _login_note(page.url)
@@ -376,32 +481,69 @@ def _with_model(cfg, model):
     return {**(cfg or {}), "applier": {**((cfg or {}).get("applier") or {}), "model": model}} if model else cfg
 
 
+_STOP_NOTES = {"held": SEND_HELD, "sent_held": SENT_HELD,
+               "sent": "The page says the application was sent: check it in the HIRETRON window."}
+
+
+def _agent_page(report, *, job, cfg, profile_dir, folder, browser, claude_run, out):
+    """The Claude agent finishes the open page (it never moves a form on or sends it). Returns (report, stop)."""
+    from . import profile as profiles
+    from . import run
+    out("STAGE: Claude is finishing the form")
+    report = agent_finish(report, job=job, facts=profiles.facts(profiles.load(profile_dir)),
+                          files=run.pdf_paths(folder), cfg=cfg, port=browser.port, claude_run=claude_run)
+    status = report.get("agent_status")
+    if status in ("login", "captcha", "no_form", "stuck"):
+        report["message"] = {"login": "The site wants you to log in first: log in once in the HIRETRON "
+                                      "window, then click Resume.",
+                             "captcha": "A captcha needs you in the HIRETRON window.",
+                             }.get(status, report.get("agent_note") or report.get("message", ""))
+        return report, True
+    return report, False
+
+
 def _fill_form(browser, folder, *, job, cfg, profile_dir, data_dir, claude_run, out, navigate=True,
                stage="Filling the form"):
-    """Click through to the application form (navigate: from a job ad), fill the page that is open, let the
-    Claude agent finish what is left on it. Never clicks Next / Continue or Submit: on many sites the last
-    page's Continue sends the application, so the user moves the form on."""
+    """Click through to the application form (navigate: from a job ad), then page by page: fill it, let the Claude
+    agent finish what is left on it, click Next / Continue with everything the click tries to send held back.
+    Stops where a click would send the answers, where nothing moves on, or at the final step: those are the
+    user's."""
     from . import run
     found, note = go_to_form(browser) if navigate else (True, "")
     out(f"STAGE: {stage}")
-    if found:
-        report = forms_module().fill_open_page(browser, job=job, cfg=cfg, profile_dir=profile_dir,
-                                               data_dir=data_dir, claude_run=claude_run)
-    else:
+    agent = run.settings(cfg).get("agent", True)
+    if not found:
         report = {"filled": [], "left": [],
                   "message": note or "No application form found: the ad may ask you to apply another way. The "
                                      "CV and cover letter are ready in the folder."}
-    if run.settings(cfg).get("agent", True) and needs_agent(report, found, note):
-        out("STAGE: Claude is finishing the form")
-        from . import profile as profiles
-        report = agent_finish(report, job=job, facts=profiles.facts(profiles.load(profile_dir)),
-                              files=run.pdf_paths(folder), cfg=cfg, port=browser.port, claude_run=claude_run)
-        status = report.get("agent_status")
-        if status in ("login", "captcha", "no_form", "stuck"):
-            report["message"] = {"login": "The site wants you to log in first: log in once in the HIRETRON "
-                                          "window, then click Resume.",
-                                 "captcha": "A captcha needs you in the HIRETRON window.",
-                                 }.get(status, report.get("agent_note") or report.get("message", ""))
+        if agent and needs_agent(report, found, note):
+            report, _ = _agent_page(report, job=job, cfg=cfg, profile_dir=profile_dir, folder=folder,
+                                    browser=browser, claude_run=claude_run, out=out)
+        return report
+    forms = forms_module()
+    report, seen = {"filled": [], "left": [], "message": "", "custom": 0}, set()
+    for n in range(MAX_PAGES):
+        if n:
+            out(f"STAGE: {stage} (page {n + 1})")
+        page = forms.fill_open_page(browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
+                                    claude_run=claude_run)
+        stop = page["message"].startswith(("HIRETRON does not", forms.NO_FORM))
+        if agent and not stop and needs_agent(page, True, ""):
+            page, stop = _agent_page(page, job=job, cfg=cfg, profile_dir=profile_dir, folder=folder,
+                                     browser=browser, claude_run=claude_run, out=out)
+        report["filled"] += page["filled"]
+        report["left"] += page["left"]
+        report["message"], report["custom"] = page["message"], page.get("custom", 0)
+        for k in ("agent_status", "agent_note"):
+            if k in page:
+                report[k] = page[k]
+        if stop:
+            break
+        step = move_on(browser, seen)
+        if step != "moved":
+            if step in _STOP_NOTES:
+                report["note"] = _STOP_NOTES[step]
+            break
     return report
 
 
@@ -409,6 +551,8 @@ def _ready_message(report):
     if report["filled"] and not report["message"].startswith("HIRETRON does not") and "Email" not in report["message"]:
         needs = len(report["left"])
         report["message"] = READY_MESSAGE + (f" {needs} field(s) need you." if needs else "")
+    if report.get("note"):
+        report["message"] = f"{report['message']} {report['note']}".strip()
 
 
 def _ready_and_wait(report, browser, folder, *, url, data_dir, out, watch_seconds, gone=False, resumed=False,
