@@ -85,6 +85,15 @@ class BrowserBasics(unittest.TestCase):
         self.assertEqual((two.port, two.profile), (9401, d / "applier" / "browser-2"))
         self.assertEqual((three.port, three.profile), (browser.DEFAULT_PORT + 2, d / "applier" / "browser-3"))
 
+    def test_logins_are_copied_only_into_windows_2_and_up_while_window_1_is_open(self):
+        d = Path(tempfile.mkdtemp())
+        cfg = {"applier": {"browser_port": 9450}}  # nothing listens there: window 1 is closed
+        self.assertEqual(browser.HiretronBrowser(cfg, d).take_logins(), 0)
+        self.assertEqual(browser.HiretronBrowser(cfg, d, window=2).take_logins(), 0)
+        off = browser.HiretronBrowser({"applier": {"browser_port": 9450, "share_logins": False}}, d, window=2)
+        self.assertFalse(off.share_logins)
+        self.assertTrue(browser.HiretronBrowser(cfg, d, window=2).share_logins)
+
 
 
 def field(label, kind="text", value="", name="", fid=None, options=None, required=False, ctx="", in_form=False):
@@ -496,6 +505,31 @@ class FlowLogic(unittest.TestCase):
                              browser=FakeBrowser(), out=lambda line: None)
         self.assertIn("Generate application first", str(err.exception))
 
+    def test_resume_takes_window_1_logins_before_reading_the_page(self):
+        from contextlib import contextmanager
+        data = Path(tempfile.mkdtemp())
+        cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(data / "Applications"), "agent": False}}
+        job = {"id": 12, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
+               "description": "short", "url": "https://acme.example/jobs/12", "apply_url": ""}
+        applier_run.generate(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, compile=WritingCompile([2]),
+                             claude_run=lambda stdin, **kw: {"content": claude_content(), "usage": {}, "cost_usd": 0})
+        calls = []
+
+        class Window2:
+            def take_logins(self):
+                calls.append("logins")
+
+            @contextmanager
+            def page(self):
+                calls.append("page")
+                raise browser.BrowserError(browser.NOT_RUNNING)
+                yield
+
+        with self.assertRaises(browser.BrowserError):
+            flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, browser=Window2(),
+                             out=lambda line: None)
+        self.assertEqual(calls, ["logins", "page"])
+
     def test_needs_agent(self):
         done = {"filled": [{"label": "Vorname"}], "left": [{"label": "Privacy", "reason": "consent"},
                                                          {"label": "Salary", "reason": "sensitive"}]}
@@ -713,6 +747,66 @@ class WritingCompile(FakeCompile):  # also writes the PDFs, so the form's file i
     def __call__(self, tex, out_dir_, name, cmd, signature=None):
         (Path(out_dir_) / f"{name}.pdf").write_bytes(b"%PDF")
         return super().__call__(tex, out_dir_, name, cmd, signature)
+
+
+@unittest.skipUnless(HAVE_BROWSER, "Edge and Playwright not installed")
+class SharedLogins(unittest.TestCase):
+    """Log in once in window 1: windows 2 and 3 take its cookies whenever they open a page."""
+
+    def setUp(self):
+        import functools
+        import http.server
+        self.dir = tempfile.mkdtemp()
+        seen = self.seen = []  # (path, Cookie header) of every page request
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Cookie") or ""))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html><body><main>Job ad</main></body></html>")
+
+            def log_message(self, *args):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=self.dir))
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/"
+        cfg = {"applier": {"browser_port": 9346}}
+        self.one = browser.HiretronBrowser(cfg, Path(self.dir), headless=True)
+        self.two = browser.HiretronBrowser(cfg, Path(self.dir), headless=True, window=2)
+
+    def tearDown(self):
+        self.two.stop()
+        self.one.stop()
+        self.srv.shutdown()
+        self.srv.server_close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def log_in_window_1(self, name, value):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            p.chromium.connect_over_cdp(self.one.endpoint).contexts[0].add_cookies([{
+                "name": name, "value": value, "domain": "127.0.0.1", "path": "/", "httpOnly": True,
+                "expires": time.time() + 3600}])
+
+    def cookies_sent(self, path):
+        return [cookie for p, cookie in self.seen if p == path]
+
+    def test_window_2_opens_its_first_page_already_logged_in(self):
+        self.one.open_url(self.url + "start")
+        self.log_in_window_1("session", "abc123")
+
+        self.two.open_url(self.url + "job-ad")
+        self.assertIn("session=abc123", self.cookies_sent("/job-ad")[0])
+
+        self.log_in_window_1("li_at", "later")  # a login made in window 1 after window 2 opened
+        self.two.open_url(self.url + "next-ad")
+        self.assertIn("li_at=later", self.cookies_sent("/next-ad")[0])
+
+    def test_window_2_opens_without_window_1(self):
+        self.two.open_url(self.url + "job-ad")
+        self.assertEqual(self.cookies_sent("/job-ad"), [""])
 
 
 @unittest.skipUnless(HAVE_BROWSER, "Edge and Playwright not installed")

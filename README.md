@@ -244,8 +244,10 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
 **Several at once:** up to `applier.browser_windows` applications (default 3) run side by side, each in its own
 HIRETRON window: a separate Edge with its own profile, logins and debugging port (window 1 = `browser_port` and
 `data/applier/browser`, the original profile; window n = the port n - 1 after it and `data/applier/browser-n`), so
-two runs never touch the same page. A new run takes the lowest free window, so window 1 collects the most logins;
-log in once in each other window as a site asks, and it stays logged in. With every window busy, more clicks wait in
+two runs never touch the same page. **Log in once, in window 1:** each time a run opens a page in window 2 or 3
+while window 1 is open, that window first takes window 1's cookies, so it opens logged in wherever window 1 is
+(`applier.share_logins: false` turns this off). Sites that keep the login somewhere other than cookies still ask
+once per window; a login made only in window 2 or 3 stays there. With every window busy, more clicks wait in
 line ("Waiting for a free HIRETRON window") and start as soon as one frees up; Leave the line takes one out. A run
 that waits for your Submit keeps its window until the thank-you page shows or you click Stop waiting for Submit.
 The card says which window a run is in. Each window runs its own Claude, so your plan's limits go about that many

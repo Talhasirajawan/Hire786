@@ -607,6 +607,9 @@ def resume_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, cl
         raise ValueError("This job has no application yet: click Generate application first")
     cfg = _with_model(cfg, model)
     browser = browser or HiretronBrowser(cfg, data_dir)
+    take_logins = getattr(browser, "take_logins", None)
+    if take_logins:  # window 2 and up: log in like window 1 before moving on to the next pages
+        take_logins()
     try:  # a form page (any later page of it too) is filled where it is; from a job ad, click through to the form
         with browser.page() as page:
             navigate = not forms_module().scan(page)
