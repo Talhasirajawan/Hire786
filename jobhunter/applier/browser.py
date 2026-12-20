@@ -48,11 +48,16 @@ def best_text(blocks):
 
 
 class HiretronBrowser:
-    def __init__(self, cfg, data_dir, headless=False, port=None):
+    """One HIRETRON window. Applications run side by side in up to applier.browser_windows of them: window 1 uses
+    applier.browser_port and data/applier/browser (the original profile and its logins), window n the n-1th port
+    after it and data/applier/browser-n. Each window keeps its own logins."""
+
+    def __init__(self, cfg, data_dir, headless=False, port=None, window=1):
         a = (cfg or {}).get("applier") or {}
-        self.port = int(port or a.get("browser_port") or DEFAULT_PORT)
+        window = max(1, int(window or 1))
+        self.port = int(port or int(a.get("browser_port") or DEFAULT_PORT) + window - 1)
         self.edge = a.get("browser_path") or next((p for p in EDGE_PATHS if os.path.isfile(p)), "")
-        self.profile = Path(data_dir) / "applier" / "browser"
+        self.profile = Path(data_dir) / "applier" / ("browser" if window == 1 else f"browser-{window}")
         self.headless = headless
         self._proc = None
 

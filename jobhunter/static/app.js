@@ -1262,6 +1262,7 @@ function applyAiButtonState(btn, st){
   const [text, disabled] =
     st && st.phase === "preparing" ? ["Preparing…", true] :
     st && st.phase === "running" && st.ready ? ["Stop waiting for Submit", false] :
+    st && st.phase === "running" && st.queued ? ["Leave the line", false] :
     st && st.phase === "running" ? ["Stop generating", false] :
     st && st.phase === "stopping" ? ["Stopping…", true] :
     ["Generate application", false];
@@ -1275,6 +1276,11 @@ function applyResumeButtonState(btn, st){
   btn.hidden = !(btn.dataset.hasApp === "1" || st);
   btn.disabled = !!(st && (st.phase === "preparing" || st.phase === "stopping" || (st.phase === "running" && !st.ready)));
 }
+
+// Applications run side by side, one per HIRETRON window (applier.browser_windows): the card says which window, or
+// its place in line while every window is busy.
+const inLine = n => `Waiting for a free HIRETRON window (${n === 1 ? "next" : "#" + n + " in line"})`;
+const inWindow = (st, text) => st.window ? `Window ${st.window} · ${text}` : text;
 
 // Start a Claude application run for a card (Generate application or Resume) and follow its progress.
 async function startAiApp(j, makeBody, message, note){
@@ -1292,12 +1298,14 @@ async function startAiApp(j, makeBody, message, note){
   document.querySelectorAll(`.job-card[data-job-card-id="${j.id}"] .fill-report-slot`).forEach(s => { s.innerHTML = ""; });
   syncAiAppCardUI(j.id);
   try {
-    await api("/api/job/generate", {id: j.id, ...(await makeBody())});
+    const started = await api("/api/job/generate", {id: j.id, ...(await makeBody())});
     st.phase = "running";
     st.startedAt = Date.now();
-    st.message = message;
+    st.queued = started.queued || 0;
+    st.window = started.window || 0;
+    st.message = st.queued ? inLine(st.queued) : inWindow(st, message);
     syncAiAppCardUI(j.id);
-    toast(note);
+    toast(st.queued ? inLine(st.queued) : note);
     startAiAppPolling(j);
   } catch(e){
     clearAiAppTimers(st);
@@ -1381,14 +1389,29 @@ function startAiAppPolling(j){
       const status = await api("/api/job/generate/status?id=" + j.id);
       const latest = aiAppStates.get(j.id);
       if(!latest || latest.phase !== "running") return;
-      if(status.running && status.ready && !latest.ready){
+      if(status.running && status.queued){
+        latest.queued = status.queued;
+        latest.message = inLine(status.queued);
+        syncAiAppCardUI(j.id);
+        return;
+      }
+      if(latest.queued){  // a window freed up: the run starts now
+        latest.queued = 0;
+        latest.startedAt = Date.now();
+      }
+      if(status.window) latest.window = status.window;
+      // READY again: HIRETRON filled the page the user moved on to (it never clicks Next or Submit itself)
+      if(status.running && status.ready && JSON.stringify(status.ready) !== JSON.stringify(latest.ready || null)){
+        const nextPage = !!latest.ready;
         latest.ready = status.ready;
-        latest.message = "Application filled – ready to submit";
-        toast(status.ready.message || "Application filled – ready to submit");
+        latest.message = inWindow(latest, nextPage ? "Next page filled – check it, then move on or submit"
+                                                   : "Application filled – ready to submit");
+        toast(nextPage ? "Next page filled: check it, then click Next or Submit yourself"
+                       : status.ready.message || "Application filled – ready to submit");
         renderReadySlot(j.id);
         syncAiAppCardUI(j.id);
-      } else if(status.running && status.stage && !latest.ready){
-        latest.message = status.stage + "…";
+      } else if(status.running && !latest.ready){
+        latest.message = inWindow(latest, (status.stage || "Reading the job ad") + "…");
         syncAiAppCardUI(j.id);
       }
       if(!status.running){
@@ -1406,7 +1429,7 @@ function startAiAppPolling(j){
             j.status = "applied";
           } else if(status.ready){
             latest.ready = status.ready;
-            latest.message = "Application filled – ready to submit";
+            latest.message = inWindow(latest, "Application filled – ready to submit");
           } else {
             latest.message = "Résumé and cover letter ready";
             toast("Application ready: résumé and cover letter saved");
@@ -1598,6 +1621,7 @@ function createJobCard(j){
     const cur = aiAppStates.get(j.id);
     if(cur && cur.phase === "running"){
       clearAiAppTimers(cur);
+      const wasQueued = !!cur.queued;
       cur.phase = "stopping";
       cur.message = "Stopping…";
       syncAiAppCardUI(j.id);
@@ -1605,8 +1629,8 @@ function createJobCard(j){
         const result = await api("/api/job/generate/cancel", {id: j.id});
         cur.finishedAt = Date.now();
         cur.phase = "stopped";
-        cur.message = result.cancelled ? "Stopped" : "Nothing was running";
-        toast(result.cancelled ? "Generation stopped" : "Nothing was running");
+        cur.message = !result.cancelled ? "Nothing was running" : wasQueued ? "Left the line" : "Stopped";
+        toast(!result.cancelled ? "Nothing was running" : wasQueued ? "Left the line" : "Generation stopped");
       } catch(e){
         cur.finishedAt = Date.now();
         cur.phase = "failed";

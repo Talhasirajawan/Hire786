@@ -6,9 +6,13 @@ one line (approve / edit / remove; approved and edited lines go into the bank). 
 stored content and decisions, without calling Claude."""
 import copy
 import json
+import os
 import re
 import shutil
 import tempfile
+import threading
+import time
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -18,7 +22,7 @@ DEFAULTS = {
     "model": "opus", "effort": "high", "timeout_seconds": 1200,
     "latex_cmd": ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"],
     "output_dir": "Applications", "fill_job_boards": False, "agent": True,
-    "new_lines": False,
+    "new_lines": False, "browser_windows": 3,
 }
 _UNSAFE = re.compile(r'[/\\:*?"<>|]+')
 
@@ -72,14 +76,55 @@ def pdf_paths(folder):
     return out
 
 
+def _retry(action, seconds=5):
+    """Windows refuses to replace or read a file in the moment another process replaces it: try again briefly."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.02)
+
+
 def index(data_dir):
     path = _apps(data_dir) / "index.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return json.loads(_retry(lambda: path.read_text(encoding="utf-8"))) if path.is_file() else {}
 
 
-def _save_index(data_dir, idx):
+@contextmanager
+def _index_lock(data_dir, seconds=30):
+    """One writer of index.json at a time: up to applier.browser_windows applications run side by side, each its
+    own process. A lock left behind by a crashed run is taken over after `seconds`."""
     _apps(data_dir).mkdir(parents=True, exist_ok=True)
-    (_apps(data_dir) / "index.json").write_text(json.dumps(idx, indent=1), encoding="utf-8")
+    lock = _apps(data_dir) / "index.lock"
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except (FileExistsError, PermissionError):
+            if time.monotonic() > end:
+                lock.unlink(missing_ok=True)
+                end = time.monotonic() + seconds
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def add_to_index(data_dir, job_id, path):
+    """Record a job's application folder in index.json (written whole to a new file, then swapped in, so readers
+    never see half a file)."""
+    with _index_lock(data_dir):
+        idx = index(data_dir)
+        idx[str(job_id)] = str(path)
+        target = _apps(data_dir) / "index.json"
+        tmp = target.with_name(f"index.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(idx, indent=1), encoding="utf-8")
+        _retry(lambda: os.replace(tmp, target))
 
 
 def folder(job_id, data_dir):
@@ -184,9 +229,7 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    idx = index(data_dir)
-    idx[str(job.get("id"))] = str(final)
-    _save_index(data_dir, idx)
+    add_to_index(data_dir, job.get("id"), final)
     return final
 
 

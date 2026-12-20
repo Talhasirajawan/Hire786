@@ -231,10 +231,21 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    question is filled for you next time (personal questions only on the exact same wording; never files, consent
    boxes, profile fields or a yearly salary, which is worked out per job).
 
+**Several at once:** up to `applier.browser_windows` applications (default 3) run side by side, each in its own
+HIRETRON window: a separate Edge with its own profile, logins and debugging port (window 1 = `browser_port` and
+`data/applier/browser`, the original profile; window n = the port n - 1 after it and `data/applier/browser-n`), so
+two runs never touch the same page. A new run takes the lowest free window, so window 1 collects the most logins;
+log in once in each other window as a site asks, and it stays logged in. With every window busy, more clicks wait in
+line ("Waiting for a free HIRETRON window") and start as soon as one frees up; Leave the line takes one out. A run
+that waits for your Submit keeps its window until the thank-you page shows or you click Stop waiting for Submit.
+The card says which window a run is in. Each window runs its own Claude, so your plan's limits go about that many
+times faster while they all work.
+
 **Resume** (on the card once the job has an application): when the form shows a page HIRETRON missed, or you
 logged in or solved a captcha, open that page in the HIRETRON window and click Resume. Claude fills what is
 missing there (never what is already filled), finishes the rest as the form agent, then fills each later page
 you move on to and waits for your Submit again. It uses the CV and cover letter already made: no new CV, and nothing is submitted.
+Resume works in the window the job ran in (waiting in line while another run uses it).
 
 If the job page says the job is gone (expired, filled, "nicht mehr verfügbar"), its text is not used as the ad: the
 stored ad is kept and the card says so.
@@ -266,7 +277,7 @@ Setup:
    `work_permit` / `work_permit_de` (printed in the header and the letter when set).
 4. Optional: your signature as `data/applier/signature.png`.
 
-Without the dashboard: `python main.py apply <job id> --auto` runs the same flow; without `--auto` it only makes
+Without the dashboard: `python main.py apply <job id> --auto [--window n]` runs the same flow; without `--auto` it only makes
 the documents, which `apply-review` / `apply-rebuild` (or `/apply-job <job id>` inside Claude Code,
 `.claude/skills/apply-job`) let you review line by line.
 
@@ -275,7 +286,7 @@ approved lines, saved form answers, the HIRETRON browser profile and your signat
 your portal password, date of birth, gender, address, salary or contact details.
 
 Security: while the HIRETRON browser is open, programs on this computer can control it through its local debugging
-port (127.0.0.1, `applier.browser_port`, default 9333). It is a separate profile, so your normal browser is not
+port (127.0.0.1, `applier.browser_port`, default 9333; windows 2 and 3 use 9334 and 9335). It is a separate profile, so your normal browser is not
 affected; close the window when you are done applying.
 
 ### Use it with your own Claude subscription

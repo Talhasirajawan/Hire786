@@ -681,6 +681,28 @@ class Orchestrator(unittest.TestCase):
         self.assertEqual((s["model"], s["effort"]), ("opus", "high"))
         self.assertGreaterEqual(int(s["timeout_seconds"]), 1200)  # extra high effort thinks long
 
+    def test_parallel_runs_keep_every_index_entry(self):
+        """Up to three applications run at once (one per HIRETRON window): each adds its folder to index.json, and
+        no run loses another's entry or reads a half-written file."""
+        import threading
+        errors = []
+
+        def add(start):
+            try:
+                for i in range(start, start + 15):
+                    run.add_to_index(self.data, i, f"/apps/{i}")
+                    run.index(self.data)
+            except Exception as e:  # noqa: BLE001 - the test reports it
+                errors.append(e)
+        threads = [threading.Thread(target=add, args=(n * 100,)) for n in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(run.index(self.data)), 45)
+        self.assertEqual(run.index(self.data)["101"], "/apps/101")
+
     def test_generate_writes_folder_and_index(self):
         folder = self.generate()
         self.assertEqual(folder, self.out / "Zeta & Co" / "QA Automation Engineer 2026-12-02")

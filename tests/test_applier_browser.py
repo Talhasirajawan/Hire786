@@ -45,6 +45,17 @@ class BrowserBasics(unittest.TestCase):
             b.read_page()
         self.assertIn("Open the HIRETRON browser first", str(err.exception))
 
+    def test_each_window_has_its_own_port_and_profile(self):
+        """Up to applier.browser_windows HIRETRON windows run applications side by side: window 1 keeps the
+        original profile (its logins), window n uses the next port and its own profile folder."""
+        d = Path(tempfile.mkdtemp())
+        one = browser.HiretronBrowser({}, d)
+        two = browser.HiretronBrowser({"applier": {"browser_port": 9400}}, d, window=2)
+        three = browser.HiretronBrowser({}, d, window=3)
+        self.assertEqual((one.port, one.profile), (browser.DEFAULT_PORT, d / "applier" / "browser"))
+        self.assertEqual((two.port, two.profile), (9401, d / "applier" / "browser-2"))
+        self.assertEqual((three.port, three.profile), (browser.DEFAULT_PORT + 2, d / "applier" / "browser-3"))
+
 
 
 def field(label, kind="text", value="", name="", fid=None, options=None, required=False, ctx="", in_form=False):

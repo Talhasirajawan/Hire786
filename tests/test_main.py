@@ -55,6 +55,22 @@ class ApplyCommandTest(unittest.TestCase):
         full.assert_not_called()
         self.assertEqual(resume.call_args.args[0]["id"], a.job_id)
 
+    def test_window_option_picks_the_hiretron_window(self):
+        """The dashboard runs up to three applications at once, each in its own HIRETRON window (--window n)."""
+        d = tempfile.mkdtemp()
+        db = DB(os.path.join(d, "test.db"))
+        db.upsert(Job(source="arbeitnow", title="QA", company="Acme", url="https://x/1"), "https://x/1", "c1",
+                  "2026-01-01")
+        db.commit()
+        job_id = db.con.execute("SELECT id FROM jobs").fetchone()[0]
+        cfg = {"db_path": os.path.join(d, "test.db"), "applier": {"browser_port": 9400}}
+        for argv, port in ((["--window", "2"], 9401), ([], 9400)):
+            with patch("sys.argv", ["main.py", "apply", str(job_id), "--auto", *argv]):
+                a = main.parse_args()
+            with patch("jobhunter.applier.flow.run_flow", return_value={"applied": False}) as full:
+                main.cmd_apply(a, cfg)
+            self.assertEqual(full.call_args.kwargs["browser"].port, port)
+
 
 class ServeCommandTest(unittest.TestCase):
     """`main.py serve` only opens the dashboard: no local agent process is started."""

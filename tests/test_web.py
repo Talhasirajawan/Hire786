@@ -328,7 +328,8 @@ class DashboardTest(unittest.TestCase):
         self.assertIn(f"apply {jid} --model opus --effort xhigh --profile-dir", log)
         self.assertIn("--auto", log)
         self.assertIn("--lang de", log)
-        desc_file = log.split("--description-file ")[1].splitlines()[0].strip()
+        self.assertIn("--window 1", log)  # the first free HIRETRON window
+        desc_file = log.split("--description-file ")[1].split(" --window ")[0].strip()
         self.assertEqual(open(desc_file, encoding="utf-8").read(), "Pasted ad")
 
     def test_resume_runs_apply_on_the_open_page(self):
@@ -368,16 +369,72 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
         pick.assert_called_once_with(Path(self.dir).resolve())               # the .venv next to main.py
 
-    def test_second_claude_run_refused(self):
-        self.use_claude("import time\ntime.sleep(30)\n")
-        jobs = self.get("/api/jobs?min_score=0")["jobs"]
-        self.assertTrue(self.post("/api/job/generate", {"id": jobs[0]["id"], "description": "A"})["started"])
-        with self.assertRaises(urllib.error.HTTPError) as err:
-            self.post("/api/job/generate", {"id": jobs[1]["id"], "description": "B"})
+    def use_windows(self, n):
+        """A fake main.py that prints its arguments and works for 30 s when the pasted ad says "slow", with n
+        HIRETRON windows."""
+        self.use_claude("import sys, time\nprint(' '.join(sys.argv[1:]), flush=True)\n"
+                        "if '--description-file' in sys.argv and "
+                        "open(sys.argv[sys.argv.index('--description-file') + 1]).read() == 'slow':\n"
+                        "    time.sleep(30)\n")
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        cfg["applier"]["browser_windows"] = n
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+        db = DB(cfg["db_path"])
+        for i in range(2, 4):
+            db.upsert(Job(source="arbeitnow", title=f"QA Tester {i}", company=f"Co{i}", url=f"https://x/old{i}"),
+                      f"https://x/old{i}", f"old{i}", "2026-01-01T00:00:00")
+        db.commit()
+        return [r[0] for r in db.con.execute("SELECT id FROM jobs ORDER BY id")]
+
+    def wait_status(self, jid, check):
+        for _ in range(200):
+            status = self.get(f"/api/job/generate/status?id={jid}")
+            if check(status):
+                return status
+            time.sleep(0.05)
+        self.fail(f"job {jid}: status never matched, last {status}")
+
+    def log_of(self, jid):
+        return open(os.path.join(self.dir, "data", f"ai_application_{jid}.log"), encoding="utf-8").read()
+
+    def test_runs_take_free_windows_then_wait_in_line(self):
+        """Each application runs in its own HIRETRON window, the lowest free one; with every window busy, the next
+        ones wait in line and start as soon as a window frees up."""
+        a, b, c, d = self.use_windows(2)
+        self.assertEqual(self.post("/api/job/generate", {"id": a, "description": "slow"})["window"], 1)
+        self.assertEqual(self.post("/api/job/generate", {"id": b, "description": "slow"})["window"], 2)
+        self.assertEqual(self.post("/api/job/generate", {"id": c, "description": "slow"})["queued"], 1)
+        self.assertEqual(self.post("/api/job/generate", {"id": d, "description": "slow"})["queued"], 2)
+        self.assertEqual(self.get(f"/api/job/generate/status?id={c}")["queued"], 1)
+        self.assertTrue(self.get(f"/api/job/generate/status?id={c}")["running"])
+        with self.assertRaises(urllib.error.HTTPError) as err:  # the same job twice
+            self.post("/api/job/generate", {"id": a, "description": "slow"})
         self.assertEqual(err.exception.code, 409)
-        result = self.post("/api/job/generate/cancel", {"id": jobs[0]["id"]})
-        self.assertTrue(result["cancelled"])
-        self.assertFalse(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
+        self.assertTrue(self.post("/api/job/generate/cancel", {"id": d})["cancelled"])  # leaves the line
+        self.assertFalse(self.get(f"/api/job/generate/status?id={d}")["running"])
+        self.assertTrue(self.post("/api/job/generate/cancel", {"id": a})["cancelled"])  # window 1 frees up
+        status = self.wait_status(c, lambda s: s.get("window") == 1)
+        self.assertNotIn("queued", status)
+        self.wait_status(c, lambda s: "--window 1" in self.log_of(c))
+        self.assertIn(f"apply {b} ", self.log_of(b))
+        self.assertIn("--window 2", self.log_of(b))
+        for jid in (b, c):
+            self.post("/api/job/generate/cancel", {"id": jid})
+
+    def test_resume_uses_the_window_of_the_jobs_run(self):
+        """Resume fills the page open in the window the job ran in: it waits for that window, never another."""
+        a, b = self.use_windows(2)[:2]
+        self.assertEqual(self.post("/api/job/generate", {"id": b, "description": "quick"})["window"], 1)
+        self.wait_generate(b)
+        self.assertEqual(self.post("/api/job/generate", {"id": a, "description": "slow"})["window"], 1)
+        queued = self.post("/api/job/generate", {"id": b, "resume": True})
+        self.assertEqual(queued["queued"], 1)  # window 2 is free, but b's page is in window 1
+        self.assertTrue(self.post("/api/job/generate/cancel", {"id": a})["cancelled"])
+        self.wait_status(b, lambda s: s.get("window") == 1)
+        self.wait_generate(b)
+        self.assertIn("--resume", self.log_of(b))
+        self.assertIn("--window 1", self.log_of(b))
 
     def test_cancel_with_nothing_running(self):
         self.use_claude()
@@ -445,9 +502,17 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(status["running"])
         self.assertEqual(status["stage"], "Filling the form")
         self.assertEqual(status["ready"]["message"], "Application filled")
-        # a run that only waits for the user's Submit does not block the next one
-        self.assertTrue(self.post("/api/job/generate", {"id": jobs[1]["id"], "description": "B"})["started"])
-        self.assertFalse(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
+        # a run that waits for the user's Submit keeps its window (it watches for the thank-you page there): with one
+        # window the next run waits in line until the user submits or clicks "Stop waiting for Submit"
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        cfg["applier"]["browser_windows"] = 1
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+        self.assertEqual(self.post("/api/job/generate", {"id": jobs[1]["id"], "description": "B"})["queued"], 1)
+        self.assertTrue(self.get(f"/api/job/generate/status?id={jobs[0]['id']}")["running"])
+        self.assertTrue(self.post("/api/job/generate/cancel", {"id": jobs[0]["id"]})["cancelled"])
+        self.wait_status(jobs[1]["id"], lambda s: s.get("window") == 1)
+        self.post("/api/job/generate/cancel", {"id": jobs[1]["id"]})
 
     def test_application_file_rejects_other_names(self):
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]

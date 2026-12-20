@@ -153,7 +153,9 @@ def cmd_apply(a, cfg):
 def _apply_auto(a, cfg, job, profile_dir, data_dir):
     """The one-button flow: full ad, CV and cover letter, form or email filled, then wait for the user's Submit."""
     from jobhunter.applier import flow
+    from jobhunter.applier.browser import HiretronBrowser
     db = DB(cfg["db_path"])
+    browser = HiretronBrowser(cfg, data_dir, window=getattr(a, "window", 1))
 
     def save_description(text):
         db.con.execute("UPDATE jobs SET description=? WHERE id=?", (text, job["id"]))
@@ -162,10 +164,10 @@ def _apply_auto(a, cfg, job, profile_dir, data_dir):
     try:
         if getattr(a, "resume", False):  # Resume: the page open in the HIRETRON window, with the CV already made
             report = flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model,
-                                      out=lambda line: print(line, flush=True))
+                                      browser=browser, out=lambda line: print(line, flush=True))
         else:
             report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, model=a.model,
-                                   lang=a.lang, out=lambda line: print(line, flush=True),
+                                   lang=a.lang, browser=browser, out=lambda line: print(line, flush=True),
                                    on_description=save_description)
     except Exception as e:  # every failure becomes one line the dashboard can show
         _apply_fail(str(e) or type(e).__name__)
@@ -345,6 +347,9 @@ def parse_args():
     ap.add_argument("--resume", action="store_true",
                     help="fill what is missing on the page open in the HIRETRON browser and the pages after it, "
                          "with the CV already made (no new CV), then wait for Submit")
+    ap.add_argument("--window", type=int, default=1,
+                    help="the HIRETRON window to work in (the dashboard runs up to applier.browser_windows "
+                         "applications at once, one per window)")
     ar = sub.add_parser("apply-review", help="approve, edit or remove one line of a generated application")
     ar.add_argument("job_id", type=int)
     ar.add_argument("key", help='line key from content.json, e.g. w0.2, profile, letter.1')

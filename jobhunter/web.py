@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -316,7 +317,7 @@ def _output_tail(path, lines=6, chars=600):
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except (OSError, TypeError):
         return ""
-    return "\n".join([l for l in text.splitlines() if l.strip()][-lines:])[-chars:]
+    return "\n".join([l for l in text.splitlines() if l.strip() and not WINDOW_LINE.match(l)][-lines:])[-chars:]
 
 
 # --------------------------------------------------------------------------- queries
@@ -650,6 +651,139 @@ def _stop_tree(process):
         process.wait(timeout=5)
 
 
+WINDOW_LINE = re.compile(r"WINDOW: (\d+)\s*$")
+
+
+def _last_window(log_path):
+    """The HIRETRON window the job's last run worked in (the first line of its log), or None."""
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            m = WINDOW_LINE.match(f.readline())
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
+
+
+class _NotStarted:
+    """A queued run that could not be started (no Python, no main.py): reads like a run that failed at once."""
+    returncode = 1
+
+    def __init__(self, window, log_path):
+        self.window, self.log_path, self.pid = window, log_path, None
+
+    def poll(self):
+        return 1
+
+
+class ApplicationWindows:
+    """Generate application runs (`main.py apply --window n`), one per HIRETRON window (applier.browser_windows).
+    A run takes the lowest free window, so window 1 (the one with the most logins) does most of the work; with every
+    window busy it waits in line and starts as soon as one frees up. A run that waits for the user's Submit keeps its
+    window: it watches that window for the thank-you page. Resume waits for the window the job ran in, where its
+    page is open."""
+
+    def __init__(self, count, every=0.5):
+        self.count = count      # () -> number of windows, read from the settings each time
+        self.every = every
+        self.lock = threading.Lock()
+        self.running = {}       # job id -> process (with .window and .log_path)
+        self.waiting = []       # in line: {"job_id", "args", "log_path", "window": the one it needs or None, "cwd"}
+        self._thread = None
+
+    def _free(self, needed):
+        busy = {p.window for p in self.running.values() if p.poll() is None}
+        if needed:
+            return None if needed in busy else needed
+        return next((w for w in range(1, max(1, int(self.count() or 1)) + 1) if w not in busy), None)
+
+    def _launch(self, request, window):
+        log_path = request["log_path"]
+        kwargs = {"stderr": subprocess.STDOUT}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "w", encoding="utf-8") as out:
+                out.write(f"WINDOW: {window}\n")  # Resume reads it: the job's page is open in this window
+                out.flush()
+                process = subprocess.Popen(request["args"] + ["--window", str(window)], cwd=request["cwd"],
+                                           stdout=out, **kwargs)
+        except OSError as e:
+            with open(log_path, "a", encoding="utf-8") as out:
+                out.write(f"Could not start the application: {e}\n")
+            process = _NotStarted(window, log_path)
+        process.window, process.log_path = window, log_path
+        return process
+
+    def _dispatch(self):
+        """Start every waiting run whose window is free, first come first served (lock held)."""
+        for request in list(self.waiting):
+            window = self._free(request["window"])
+            if window is not None:
+                self.waiting.remove(request)
+                self.running[request["job_id"]] = self._launch(request, window)
+
+    def _watch(self):
+        while True:
+            time.sleep(self.every)
+            with self.lock:
+                self._dispatch()
+                if not self.waiting:
+                    self._thread = None
+                    return
+
+    def start(self, job_id, args, log_path, window=None, cwd=None):
+        """{"window": n} when the run started, {"queued": place in line} when it waits, None when the job already
+        has a run (working or in line). `window`: the one it must use (Resume)."""
+        with self.lock:
+            p = self.running.get(job_id)
+            if (p is not None and p.poll() is None) or any(r["job_id"] == job_id for r in self.waiting):
+                return None
+            self.running.pop(job_id, None)
+            request = {"job_id": job_id, "args": list(args), "log_path": Path(log_path), "window": window,
+                       "cwd": cwd}
+            self.waiting.append(request)
+            self._dispatch()
+            if job_id in self.running:
+                return {"window": self.running[job_id].window}
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._watch, daemon=True)
+                self._thread.start()
+            return {"queued": self.waiting.index(request) + 1}
+
+    def status(self, job_id):
+        with self.lock:
+            for place, request in enumerate(self.waiting, 1):
+                if request["job_id"] == job_id:
+                    return {"running": True, "found": True, "queued": place}
+            process = self.running.get(job_id)
+            if process is None:
+                return {"running": False, "found": False}
+            if process.poll() is None:
+                return {"running": True, "found": True, "window": process.window, **_progress(process)}
+            self.running.pop(job_id, None)
+        done = {"running": False, "found": True, "window": process.window, "exit_code": process.returncode,
+                **_progress(process)}
+        if process.returncode:
+            done["output"] = _output_tail(process.log_path)
+        return done
+
+    def cancel(self, job_id):
+        """Take a run out of the line, or end it (main.py apply and its children; the window stays open)."""
+        with self.lock:
+            for request in self.waiting:
+                if request["job_id"] == job_id:
+                    self.waiting.remove(request)
+                    return True
+            process = self.running.pop(job_id, None)
+        if process is None or process.poll() is not None:
+            return False
+        _stop_tree(process)
+        with self.lock:
+            self._dispatch()
+        return True
+
+
 def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
                 application_profile_dir=None, browser_actions=None, rank_claude_run=None):
     store = ConfigStore(cfg, cfg_path)
@@ -681,8 +815,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             default = defaults_dir / filename
             if not default.exists() and source.exists():
                 shutil.copyfile(source, default)
-    ai_requests = {}
-    ai_requests_lock = threading.Lock()
+    windows = ApplicationWindows(lambda: applier.settings(store.load()).get("browser_windows"))
     # the HIRETRON browser (Claude applier part 2): one action at a time; tests pass their own actions
     browser_actions = browser_actions or (lambda c, data_dir: applier_forms.BrowserActions(c, data_dir))
     browser_lock = threading.Lock()
@@ -743,22 +876,12 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             if description:
                 args += ["--description-file", str(desc_path)]
             log_path = project_root / "data" / f"ai_application_{job_id}.log"
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            kwargs = {"stderr": subprocess.STDOUT}
-            if os.name == "nt":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            with ai_requests_lock:
-                for jid, p in list(ai_requests.items()):  # runs that only wait for a Submit make room
-                    if p.poll() is None and _progress(p).get("ready"):
-                        _stop_tree(p)
-                        ai_requests.pop(jid, None)
-                if any(p.poll() is None for p in ai_requests.values()):
-                    return self._json({"error": "Another application is being generated"}, 409)
-                with open(log_path, "w", encoding="utf-8") as out:
-                    process = subprocess.Popen(args, cwd=str(project_root), stdout=out, **kwargs)
-                process.log_path = log_path
-                ai_requests[job_id] = process
-            return self._json({"started": True, "job_id": job_id})
+            # Resume works on the page open in the window the job ran in (window 1 before there were more)
+            needed = (_last_window(log_path) or 1) if body.get("resume") is True else None
+            result = windows.start(job_id, args, log_path, window=needed, cwd=str(project_root))
+            if result is None:
+                return self._json({"error": "This job's application is already running or waiting"}, 409)
+            return self._json({"started": "window" in result, "job_id": job_id, **result})
 
         def _manual_apply(self, c, body):
             """Manual apply: a pasted job link -> the job (source "manual", Shortlisted) -> Generate application.
@@ -897,20 +1020,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     return self._send(200, path.read_bytes(), "application/pdf",
                                       {"Content-Disposition": f'inline; filename="{path.name}"'})
                 if u.path == "/api/job/generate/status":
-                    job_id = int(qs.get("id", 0))
-                    with ai_requests_lock:
-                        process = ai_requests.get(job_id)
-                    if process is None:
-                        return self._json({"running": False, "found": False})
-                    if process.poll() is not None:
-                        with ai_requests_lock:
-                            ai_requests.pop(job_id, None)
-                        done = {"running": False, "found": True, "exit_code": process.returncode,
-                                **_progress(process)}
-                        if process.returncode:
-                            done["output"] = _output_tail(getattr(process, "log_path", None))
-                        return self._json(done)
-                    return self._json({"running": True, "found": True, **_progress(process)})
+                    return self._json(windows.status(int(qs.get("id", 0))))
                 if u.path == "/api/config":
                     env = read_env(env_path)
                     keys = {k: bool(env.get(k) or os.environ.get(k)) for k in ENV_KEYS}
@@ -1063,12 +1173,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     job_id = int(body.get("id", 0))
                     if job_id <= 0:
                         return self._json({"error": "job id must be positive"}, 400)
-                    with ai_requests_lock:
-                        process = ai_requests.pop(job_id, None)
-                    if process is None or process.poll() is not None:
-                        return self._json({"cancelled": False, "running": False})
-                    _stop_tree(process)  # main.py apply and its children (Claude, the watcher)
-                    return self._json({"cancelled": True, "running": False})
+                    return self._json({"cancelled": windows.cancel(job_id), "running": False})
                 if path == "/api/config":
                     upd = body.get("config") or {}
                     test = copy.deepcopy(c)
