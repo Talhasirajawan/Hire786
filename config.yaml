@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------- general
 db_path: data/jobs.db
 log_file: data/jobhunter.log
-dedupe_by_content: true      # same company+title (ignoring m/w/d, GmbH...) from another source/URL = duplicate
+dedupe_by_content: true      # same company+title (ignoring m/w/d, GmbH...) from another source/URL = duplicate;
+                             # also the same job under another employer spelling (core.same_job)
                              # set false if you want e.g. the same title in several cities kept separately
 
 http:

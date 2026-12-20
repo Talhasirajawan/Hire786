@@ -98,7 +98,10 @@ a fetch on that interval while it is open.
 
 ## How it works
 fetch (each source isolated, failures logged and skipped) -> relevance + agency filters -> enrich -> dedupe
-(apply URL first, then company+title with m/w/d stripped) -> SQLite -> dashboard.
+(apply URL first, then company+title with m/w/d stripped, then the same job from another portal under another
+spelling of the employer: "Trimble Services GmbH" / "Trimble Inc.", same title, and mostly the same ad text or the
+same town within 14 days) -> SQLite -> dashboard. A merged job lists every portal it came from; the copy kept is
+the one with your application, status or notes.
 Which file does what: see `CLAUDE.md`.
 Details are fetched only for jobs not already known. Company feeds mark vanished jobs as closed.
 
@@ -118,6 +121,9 @@ after `recheck_days` (90). The results live in the database (`company_feeds`) an
 - Unofficial APIs (Bundesagentur) can change without notice.
 - Language/seniority/remote detection is heuristic: check `top` and adjust `config.yaml`.
 - Same company + same title in several cities counts as one job (`dedupe_by_content: false` to change).
+- An English and a German ad for the same job have different titles, so both are kept.
+- Two employers whose names start alike (e.g. two companies of one group) posting the same title in the same town
+  within 14 days count as one job.
 - Teamtailor, Join.com, softgarden, d.vinci, rexx, Workday, SAP SuccessFactors, Recruitee, Workable and Breezy
   are not supported (Remotive, Himalayas, Recruitee, Workable and Breezy were removed in Dec 2026: they never
   added a job).

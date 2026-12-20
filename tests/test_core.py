@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -469,6 +470,125 @@ class Database(unittest.TestCase):
         self.assertEqual(reader.count(), 2)
         reader.con.close()
         writer.con.close()
+
+
+AD = ("We are looking for a Quality Assurance Engineer to join our team in Braunschweig. You will design automated "
+      "tests with Playwright and Python, review requirements, report defects and work closely with developers "
+      "in an agile Scrum team. English is our working language; German is a plus.")
+OTHER_AD = ("Our hospital group needs a quality manager for medical devices: audits, ISO 13485 documentation, "
+            "supplier visits, risk files and training of nursing staff across five clinics in Lower Saxony.")
+
+
+def posting(company, location="Braunschweig", description=AD, posted="2026-12-10", title="Quality Assurance Engineer"):
+    return {"company": company, "title": title, "location": location, "description": description,
+            "posted": posted, "first_seen": posted + "T08:00:00+00:00"}
+
+
+class SameJobAcrossPortals(unittest.TestCase):
+    """One job posted on several portals under slightly different employer names is one job."""
+
+    def test_same_employer_by_name(self):
+        from jobhunter.core import same_employer
+        for a, b in [("Trimble Services GmbH", "Trimble Inc."), ("Materna", "Materna Information & Communications SE"),
+                     ("rohlik", "Rohlik Group"), ("Deutsche Apotheker- und Ärztebank", "Deutsche Apotheker- und Ärztebank eG"),
+                     ("BarmeniaGothaer", "Barmenia")]:
+            self.assertTrue(same_employer(a, b), (a, b))
+        for a, b in [("Deutsche Bahn AG", "Deutsche Bank AG"), ("TÜV SÜD", "TÜV Rheinland"), ("DB Systel", "DB Cargo"),
+                     ("SAP SE", "Sartorius AG"), ("Acme", ""), ("Stadtwerke München", "Stadtwerke Köln")]:
+            self.assertFalse(same_employer(a, b), (a, b))
+
+    def test_place_words_ignore_country_and_state(self):
+        from jobhunter.core import place_words
+        self.assertTrue(place_words("Munich, Bavaria, Germany") & place_words("München"))
+        self.assertTrue(place_words("Düsseldorf, North Rhine-Westphalia") & place_words("Dusseldorf"))
+        self.assertFalse(place_words("Berlin, Germany") & place_words("Hamburg, Germany"))
+        self.assertFalse(place_words("Nuremberg, Bavaria") & place_words("Augsburg, Bavaria, Germany"))
+
+    def test_same_ad_text_is_the_same_job(self):
+        from jobhunter.core import same_job
+        a = posting("Trimble Services GmbH")
+        b = posting("Trimble Inc.", location="Germany", posted="2026-11-01")  # a month apart, place unknown
+        self.assertTrue(same_job(a, b))
+
+    def test_short_snippets_count_when_place_and_date_match(self):
+        from jobhunter.core import same_job
+        a = posting("Bertrandt Group", location="Schwäbisch Hall, Baden-Württemberg", description="Test Engineer")
+        b = posting("Bertrandt", location="Schwäbisch Hall", description="", posted="2026-12-12")
+        self.assertTrue(same_job(a, b))
+        self.assertFalse(same_job(a, {**b, "posted": "2027-01-20"}), "seven weeks apart")
+        self.assertFalse(same_job(a, {**b, "location": "Ingolstadt"}), "another city")
+
+    def test_different_jobs_stay_apart(self):
+        from jobhunter.core import same_job
+        a = posting("Trimble Services GmbH")
+        self.assertFalse(same_job(a, posting("Trimble Inc.", title="Software Developer")))
+        self.assertFalse(same_job(posting("Deutsche Bahn AG"), posting("Deutsche Bank AG")))
+        self.assertFalse(same_job(a, posting("Trimble Inc.", location="Germany", description=OTHER_AD)))
+
+
+class DuplicatesInTheDatabase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.db = DB(os.path.join(self.dir, "jobs.db"))
+
+    def tearDown(self):
+        self.db.con.close()
+
+    def add(self, url, company, source="jooble", by_content=True, **kw):
+        p = posting(company, **kw)
+        job = Job(source=source, title=p["title"], company=company, url=url, location=p["location"],
+                  description=p["description"], posted=p["posted"])
+        return self.db.upsert(job, norm_url(url), content_key(company, job.title), p["first_seen"],
+                              by_content=by_content)
+
+    def rows(self):
+        return [dict(r) for r in self.db.con.execute("SELECT * FROM jobs ORDER BY id")]
+
+    def test_same_job_from_another_portal_is_a_duplicate(self):
+        self.assertEqual(self.add("https://jooble.org/1", "Trimble Services GmbH"), "new")
+        self.assertEqual(self.add("https://linkedin.com/jobs/2", "Trimble Inc.", source="linkedin"), "dup")
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.rows()[0]["sources"], "jooble,linkedin")
+        self.assertTrue(self.db.known(norm_url("https://linkedin.com/jobs/2")))
+        self.assertEqual(self.add("https://x.com/3", "Trimble Inc.", title="Software Developer"), "new")
+
+    def test_stored_duplicates_merge_and_keep_your_work(self):
+        self.add("https://jooble.org/1", "Trimble Services GmbH", by_content=False, posted="2026-12-09")
+        self.add("https://linkedin.com/jobs/2", "Trimble Inc.", source="linkedin", by_content=False)
+        first, second = [r["id"] for r in self.rows()]
+        self.db.set_notes(first, "asked Anna")
+        self.db.set_status(second, "applied")
+        self.db.con.execute("INSERT INTO aliases(url_key, job_id) VALUES('https://old/link', ?)", (first,))
+
+        self.assertEqual(self.db.merge_duplicates(), 1)
+
+        [kept] = self.rows()
+        self.assertEqual((kept["id"], kept["status"], kept["notes"]), (second, "applied", "asked Anna"))
+        self.assertEqual(kept["sources"], "jooble,linkedin")
+        self.assertEqual(kept["first_seen"][:10], "2026-12-09")
+        for url in ("https://jooble.org/1", "https://old/link"):
+            self.assertTrue(self.db.known(norm_url(url)), url)
+        self.assertEqual(self.db.merge_duplicates(), 0)
+
+    def test_the_job_with_an_application_is_kept(self):
+        self.add("https://jooble.org/1", "Trimble Services GmbH", by_content=False)
+        self.add("https://linkedin.com/jobs/2", "Trimble Inc.", source="linkedin", by_content=False)
+        second = self.rows()[1]["id"]
+        os.makedirs(os.path.join(self.dir, "applications"))
+        with open(os.path.join(self.dir, "applications", "index.json"), "w", encoding="utf-8") as f:
+            json.dump({str(second): "Trimble QA"}, f)
+        self.db.merge_duplicates()
+        self.assertEqual([r["id"] for r in self.rows()], [second])
+
+    def test_two_applications_are_never_merged(self):
+        self.add("https://jooble.org/1", "Trimble Services GmbH", by_content=False)
+        self.add("https://linkedin.com/jobs/2", "Trimble Inc.", source="linkedin", by_content=False)
+        ids = [r["id"] for r in self.rows()]
+        os.makedirs(os.path.join(self.dir, "applications"))
+        with open(os.path.join(self.dir, "applications", "index.json"), "w", encoding="utf-8") as f:
+            json.dump({str(i): f"app {i}" for i in ids}, f)
+        self.assertEqual(self.db.merge_duplicates(), 0)
+        self.assertEqual(len(self.rows()), 2)
 
 
 class Parsers(unittest.TestCase):

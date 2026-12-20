@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
@@ -177,6 +178,92 @@ def applicant_level(note):
 def content_key(company, title):
     """Same company + same title (ignoring m/w/d, GmbH, 'remote' ...) = same job."""
     return hashlib.sha1(f"{norm_company(company)}|{norm_title(title)}".encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------- one job on several portals
+# The same ad reaches us from several portals with the employer spelled differently ("Trimble Services GmbH" on
+# Jooble, "Trimble Inc." on LinkedIn), so content_key misses it. same_job() catches that case.
+def _plain(s):
+    """Lower case without accents: München -> munchen, Straße -> strasse."""
+    s = unicodedata.normalize("NFKD", (s or "").lower().replace("ß", "ss"))
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
+# a first word shared by unrelated employers ("Deutsche Bahn" / "Deutsche Bank"): the second word must match too
+_GENERIC_FIRST = {"deutsche", "deutscher", "deutsches", "the", "dr", "tuv", "stadtwerke", "sparkasse", "volksbank",
+                  "raiffeisenbank", "landesbank", "bank", "university", "universitat", "universitatsklinikum",
+                  "klinikum", "hochschule", "technische", "fraunhofer", "max", "helmholtz", "leibniz", "institut",
+                  "stadt", "landeshauptstadt", "kreis", "gemeinde", "bundesamt", "bundesagentur", "verband",
+                  "evangelische", "katholische", "st", "sankt", "die", "der", "das"}
+
+
+def same_employer(a, b):
+    """Two spellings of one employer, as portals write them: "Trimble Services GmbH" / "Trimble Inc.",
+    "Materna" / "Materna Information & Communications SE", "BarmeniaGothaer" / "Barmenia"."""
+    a, b = _plain(norm_company(a)).split(), _plain(norm_company(b)).split()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if a[0] in _GENERIC_FIRST or b[0] in _GENERIC_FIRST:
+        return len(a) > 1 and a[:2] == b[:2]
+    if a[0] == b[0] and len(a[0]) >= 3:
+        return True
+    ja, jb = "".join(a), "".join(b)
+    return min(len(ja), len(jb)) >= 4 and (ja.startswith(jb) or jb.startswith(ja))
+
+
+# words in a location that do not name a town: countries, states, "remote", river and spa prefixes ...
+_NOT_PLACES = {"germany", "deutschland", "europe", "europa", "region", "area", "metropolitan", "remote", "hybrid",
+               "home", "office", "homeoffice", "kreis", "landkreis", "stadt", "bundesweit", "nationwide", "und",
+               "bei", "der", "den", "dem", "die", "von", "vom", "zum", "zur", "the", "and", "near", "nord", "sud",
+               "ost", "west", "east", "north", "south", "lower", "upper", "main", "rhein", "donau", "oder", "bad",
+               "neu", "alt", "ober", "unter", "gross", "klein", "markt", "schwabisch",
+               "baden", "wurttemberg", "bayern", "bavaria", "hessen", "hesse", "niedersachsen", "saxony", "sachsen",
+               "anhalt", "thuringen", "thuringia", "nordrhein", "westfalen", "rhine", "westphalia", "rheinland",
+               "pfalz", "palatinate", "schleswig", "holstein", "mecklenburg", "vorpommern", "western", "pomerania",
+               "saarland", "brandenburg"}
+_PLACE_NAMES = {"munich": "munchen", "cologne": "koln", "nuremberg": "nurnberg", "hanover": "hannover",
+                "brunswick": "braunschweig"}
+
+
+def place_words(location):
+    """The town names in a location, in one spelling: "Munich, Bavaria, Germany" -> {"munchen"}."""
+    words = re.findall(r"[a-z]{3,}", _plain(location))
+    return {_PLACE_NAMES.get(w, w) for w in words if w not in _NOT_PLACES}
+
+
+def text_overlap(a, b, min_words=20):
+    """Share of the shorter text's words found in the other text; 0 when either is too short to tell."""
+    wa, wb = (set(re.findall(r"[a-z0-9]{3,}", _plain(t))) for t in (a, b))
+    small = min(len(wa), len(wb))
+    return len(wa & wb) / small if small >= min_words else 0.0
+
+
+def _day(job):
+    try:
+        return datetime.fromisoformat((job.get("posted") or job.get("first_seen") or "")[:10]).date()
+    except ValueError:
+        return None
+
+
+def same_job(a, b, days=14):
+    """a and b (mappings with company, title, location, description, posted, first_seen) are one job: same title
+    and employer, and either mostly the same ad text or the same town within `days` days of each other (portals
+    often carry only a short snippet of the ad)."""
+    title = norm_title(a.get("title"))
+    if not title or title != norm_title(b.get("title")):
+        return False
+    company = norm_company(a.get("company"))
+    if company and company == norm_company(b.get("company")):
+        return True
+    if not same_employer(a.get("company"), b.get("company")):
+        return False
+    if text_overlap(a.get("description"), b.get("description")) >= 0.6:
+        return True
+    da, db = _day(a), _day(b)
+    return bool(da and db and abs((da - db).days) <= days
+                and place_words(a.get("location")) & place_words(b.get("location")))
 
 
 # --------------------------------------------------------------------------- text

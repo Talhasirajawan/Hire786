@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import applicant_level, norm_company, redact, strip_tracking
+from .core import applicant_level, norm_company, norm_title, redact, same_job, strip_tracking
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
@@ -64,11 +64,16 @@ MIGRATIONS = [("jobs", "notes", "TEXT DEFAULT ''"), ("jobs", "language", "TEXT")
               ("jobs", "ai_qa", "TEXT"), ("jobs", "ai_german", "TEXT"), ("jobs", "ai_fit", "INTEGER"),
               ("jobs", "ai_reason", "TEXT"), ("jobs", "ai_at", "TEXT"),
               ("jobs", "top_company", "INTEGER DEFAULT 0"),   # companies/top.yaml or AI size "large"
-              ("jobs", "applicants", "TEXT DEFAULT ''")]      # LinkedIn's applicant note (Job.applicants)
+              ("jobs", "applicants", "TEXT DEFAULT ''"),      # LinkedIn's applicant note (Job.applicants)
+              ("jobs", "title_key", "TEXT")]                  # core.norm_title(title): finds one job on other portals
+# who wins when two stored jobs turn out to be one (merge_duplicates): the furthest along
+STATUS_RANK = {"new": 0, "interested": 1, "rejected": 2, "applied": 3, "interview": 4, "offer": 5}
+AI_COLUMNS = ("ai_qa", "ai_german", "ai_fit", "ai_reason", "ai_at")
 
 
 class DB:
     def __init__(self, path, dry_run=False):
+        self.path = str(path)
         if dry_run:
             # work on an in-memory copy so nothing is persisted
             self.con = sqlite3.connect(":memory:")
@@ -92,6 +97,12 @@ class DB:
             cols = {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}
             if col not in cols:
                 self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        self.con.execute("CREATE INDEX IF NOT EXISTS idx_jobs_title ON jobs(title_key)")
+        missing = self.con.execute("SELECT id, title FROM jobs WHERE title_key IS NULL").fetchall()
+        if missing:  # jobs stored before title_key existed
+            self.con.executemany("UPDATE jobs SET title_key=? WHERE id=?",
+                                 [(norm_title(r["title"]), r["id"]) for r in missing])
+            self.con.commit()
 
     # ---- lookups -------------------------------------------------------
     def known(self, url_key):
@@ -173,7 +184,9 @@ class DB:
             self.con.execute("UPDATE jobs SET last_seen=?, closed=0 WHERE id=?", (ts, al["job_id"]))
             return "seen", al["job_id"]
         if by_content:
-            d = self.con.execute("SELECT id, sources FROM jobs WHERE content_key=? LIMIT 1", (ckey,)).fetchone()
+            d = (self.con.execute("SELECT id, sources FROM jobs WHERE content_key=? LIMIT 1", (ckey,)).fetchone()
+                 or self._find_same_job(dict(company=job.company, title=job.title, location=job.location,
+                                             description=job.description, posted=job.posted, first_seen=ts)))
             if d:
                 srcs = set((d["sources"] or "").split(",")) | {job.source.split(":")[0]}
                 self.con.execute("UPDATE jobs SET sources=?, last_seen=?, closed=0 WHERE id=?",
@@ -183,14 +196,25 @@ class DB:
         cur = self.con.execute(
             """INSERT INTO jobs(url_key, content_key, source, sources, title, company, location, url,
                apply_url, description, posted, remote, german_required, english_ok, skills, seniority,
-               visa, score, first_seen, last_seen, language, german_reason, top_company, applicants)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               visa, score, first_seen, last_seen, language, german_reason, top_company, applicants, title_key)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (url_key, ckey, job.source, job.source.split(":")[0], job.title, job.company, job.location,
              job.url, job.apply_url, job.description, job.posted, job.remote, job.german_required,
              None if job.english_ok is None else int(job.english_ok), json.dumps(job.skills),
              job.seniority, int(job.visa), job.score, ts, ts,
-             job.language, job.german_reason, int(job.top_company), job.applicants or ""))
+             job.language, job.german_reason, int(job.top_company), job.applicants or "", norm_title(job.title)))
         return "new", cur.lastrowid
+
+    def _find_same_job(self, job):
+        """A stored job that is this one under another employer spelling (core.same_job), or None."""
+        key = norm_title(job.get("title"))
+        if not key:
+            return None
+        for r in self.con.execute("SELECT id, sources, last_seen, company, title, location, description, posted, "
+                                  "first_seen FROM jobs WHERE title_key=? ORDER BY id", (key,)):
+            if same_job(job, dict(r)):
+                return r
+        return None
 
     def close_missing(self, source, ts):
         """Mark jobs of this exact source (e.g. 'greenhouse:acme') not seen in this run as closed."""
@@ -342,23 +366,34 @@ class DB:
             if not mine:
                 al = self.con.execute("SELECT job_id FROM aliases WHERE url_key=?", (r["url_key"],)).fetchone()
                 mine = al and self.con.execute(find + "id=?", (al["job_id"],)).fetchone()
-            if not mine and by_content and r.get("content_key"):
-                mine = self.con.execute(find + "content_key=? LIMIT 1", (r["content_key"],)).fetchone()
-                if mine:  # same company + title from another URL: remember that URL for this job
+            fuzzy = False  # the same job under another portal's employer spelling (core.same_job)
+            if not mine and by_content:
+                mine = r.get("content_key") and self.con.execute(find + "content_key=? LIMIT 1",
+                                                                 (r["content_key"],)).fetchone()
+                if not mine:
+                    mine = self._find_same_job(r)
+                    fuzzy = bool(mine)
+                if mine:  # the same job from another URL: remember that URL for this job
                     self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)",
                                      (r["url_key"], mine["id"]))
             if not mine:
                 keep = [c for c in r if c != "id" and c in local_cols]
                 cur = self.con.execute(f"INSERT INTO jobs({', '.join(keep)}) VALUES({', '.join('?' * len(keep))})",
                                        [r[c] for c in keep])
+                self.con.execute("UPDATE jobs SET title_key=? WHERE id=?", (norm_title(r.get("title")), cur.lastrowid))
                 id_map[r["id"]] = cur.lastrowid
                 out["new"] += 1
                 continue
             id_map[r["id"]] = mine["id"]
             sets = {"sources": ",".join(sorted({s for s in f"{mine['sources'] or ''},{r.get('sources') or ''}"
                                                 .split(",") if s}))}
-            if (r.get("last_seen") or "") > (mine["last_seen"] or ""):
+            if fuzzy:  # this job keeps its own text; the other portal's copy only adds its source
+                if (r.get("last_seen") or "") > (mine["last_seen"] or ""):
+                    sets["last_seen"] = r["last_seen"]
+            elif (r.get("last_seen") or "") > (mine["last_seen"] or ""):
                 sets.update({c: r[c] for c in FETCH_COLUMNS if c in r and c in local_cols})
+                if "title" in sets:
+                    sets["title_key"] = norm_title(sets["title"])
                 sets.update(last_seen=r["last_seen"], closed=r.get("closed", 0))
                 if not sets.get("description"):
                     sets["description"] = mine["description"]  # never trade a description for an empty one
@@ -396,8 +431,87 @@ class DB:
                     count_key = key.replace("last_fetch:", "last_count:")
                     if count_key in theirs:
                         self.meta_set(count_key, theirs[count_key])
+        if by_content:
+            out["merged"] = self.merge_duplicates()
         self.commit()
         return out
+
+    # ---- one job on several portals ------------------------------------------
+    def _applications(self):
+        """Ids of the jobs with an application folder (data/applications/index.json next to this database);
+        None when the index cannot be read right now."""
+        if self.path == ":memory:":
+            return set()
+        path = Path(self.path).resolve().parent / "applications" / "index.json"
+        try:
+            return {int(k) for k in json.loads(path.read_text(encoding="utf-8"))} if path.is_file() else set()
+        except (OSError, ValueError):
+            return None
+
+    def merge_duplicates(self):
+        """Merge stored jobs that are one job reaching us from several portals under different employer spellings
+        (core.same_job). The job kept is the one with an application, else the furthest along (status), else the
+        one with notes, else the older one; it takes the others' sources, notes, URLs (aliases, so they are not
+        fetched again) and the longest description. Two jobs that both have an application are left alone.
+        Returns how many jobs were merged away."""
+        apps = self._applications()
+        if apps is None:  # index.json being replaced: do it next time rather than risk an application's job
+            return 0
+        merged = 0
+        keys = [r[0] for r in self.con.execute(
+            "SELECT title_key FROM jobs WHERE COALESCE(title_key, '') <> '' GROUP BY title_key HAVING COUNT(*) > 1")]
+        for key in keys:
+            rows = [dict(r) for r in self.con.execute("SELECT * FROM jobs WHERE title_key=? ORDER BY id", (key,))]
+            group = list(range(len(rows)))  # union-find: group[i] -> a job in the same group
+
+            def root(i):
+                while group[i] != i:
+                    i = group[i]
+                return i
+            for i in range(len(rows)):
+                for j in range(i + 1, len(rows)):
+                    if root(i) != root(j) and same_job(rows[i], rows[j]):
+                        group[root(j)] = root(i)
+            clusters = {}
+            for i, row in enumerate(rows):
+                clusters.setdefault(root(i), []).append(row)
+            for members in clusters.values():
+                if len(members) < 2:
+                    continue
+                keep = min(members, key=lambda r: (r["id"] not in apps, -STATUS_RANK.get(r["status"], 0),
+                                                   not r["notes"], not r["ai_at"], r["id"]))
+                for dup in members:
+                    if dup is not keep and not (dup["id"] in apps and keep["id"] in apps):
+                        self._absorb(keep, dup)
+                        merged += 1
+        if merged:
+            self.commit()
+        return merged
+
+    def _absorb(self, keep, dup):
+        """Fold the duplicate job `dup` into `keep` (both full rows as dicts) and delete it."""
+        status = max(keep["status"], dup["status"], key=lambda s: STATUS_RANK.get(s, 0))
+        sets = {
+            "sources": ",".join(sorted({s for s in f"{keep['sources'] or ''},{dup['sources'] or ''}".split(",") if s})),
+            "status": status,
+            "notes": "\n".join(dict.fromkeys(n for n in (keep["notes"], dup["notes"]) if n)),
+            "first_seen": min(t for t in (keep["first_seen"], dup["first_seen"], "9") if t),
+            "last_seen": max(keep["last_seen"] or "", dup["last_seen"] or ""),
+            "closed": min(keep["closed"] or 0, dup["closed"] or 0),
+            "description": max(keep["description"] or "", dup["description"] or "", key=len),
+            "apply_url": keep["apply_url"] or dup["apply_url"],
+            "applicants": keep["applicants"] or dup["applicants"],
+            "posted": keep["posted"] or dup["posted"],
+            "top_company": max(keep["top_company"] or 0, dup["top_company"] or 0),
+        }
+        if not keep["ai_at"] and dup["ai_at"]:
+            sets.update({c: dup[c] for c in AI_COLUMNS})
+        self.con.execute(f"UPDATE jobs SET {', '.join(f'{c}=?' for c in sets)} WHERE id=?",
+                         [*sets.values(), keep["id"]])
+        self.con.execute("UPDATE aliases SET job_id=? WHERE job_id=?", (keep["id"], dup["id"]))
+        self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)", (dup["url_key"], keep["id"]))
+        self.con.execute("DELETE FROM jobs WHERE id=?", (dup["id"],))
+        keep.update(sets)
 
     def clear(self):
         """Remove all stored jobs, aliases, rejects, run history, and fetch metadata."""

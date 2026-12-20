@@ -237,6 +237,21 @@ class PipelineTest(unittest.TestCase):
             pipeline.SOURCES = old_sources
             CFG["sources"]["ats_greenhouse"]["enabled"] = False
 
+    def test_run_merges_one_job_stored_from_two_portals(self):
+        db = DB(":memory:")
+        for url, company in (("https://jooble/1", "Trimble Services GmbH"), ("https://linkedin/2", "Trimble Inc.")):
+            job = Job(source="fake", title="Quality Assurance Engineer", company=company, url=url,
+                      location="Braunschweig", posted="2026-12-10")
+            db.upsert(job, url, company, "2026-12-10T08:00:00+00:00", by_content=False)  # stored before the check
+        old_sources = pipeline.SOURCES
+        try:
+            pipeline.SOURCES = {}
+            pipeline.Run(self.cfg, db, http=None, force=True).run()
+        finally:
+            pipeline.SOURCES = old_sources
+        self.assertEqual(db.count(), 1)
+        self.assertTrue(db.known("https://linkedin/2"))
+
     def test_ctx_overlap_only_for_auto_runs_after_a_fetch(self):
         """Only an Auto window after an earlier fetch contains the one-day re-read that sources may skip."""
         db = DB(":memory:")

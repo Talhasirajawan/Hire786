@@ -108,6 +108,33 @@ class Merge(unittest.TestCase):
         self.assertEqual([r["sources"] for r in rows], ["linkedin,stepstone"])
         self.assertTrue(self.local.known(norm_url("https://stepstone/9")))
 
+    def test_same_job_under_another_employer_name_is_merged(self):
+        ad = ("We are looking for a Quality Assurance Engineer in Braunschweig to automate tests with Playwright "
+              "and Python, report defects and work with developers in an agile Scrum team.")
+        add(self.local, "https://jooble/1", title="Quality Assurance Engineer", company="Trimble Services GmbH",
+            source="jooble", description=ad)
+        add(self.cloud, "https://linkedin/2", title="Quality Assurance Engineer", company="Trimble Inc.",
+            source="linkedin", description=ad)
+        n = self.local.merge_from(self.cloud_path)
+        self.assertEqual(n["new"], 0)
+        self.assertEqual([r["sources"] for r in self.local.con.execute("SELECT sources FROM jobs")],
+                         ["jooble,linkedin"])
+        self.assertTrue(self.local.known(norm_url("https://linkedin/2")))
+
+    def test_a_merged_duplicate_does_not_come_back_with_the_next_sync(self):
+        ad = ("We are looking for a Quality Assurance Engineer in Braunschweig to automate tests with Playwright "
+              "and Python, report defects and work with developers in an agile Scrum team.")
+        for db in (self.local, self.cloud):  # stored before duplicates were recognised
+            for url, company in (("https://jooble/1", "Trimble Services GmbH"), ("https://linkedin/2", "Trimble Inc.")):
+                job = scoring.enrich(Job(source="jooble", title="Quality Assurance Engineer", company=company,
+                                         url=url, location="Braunschweig", description=ad), CFG)
+                db.upsert(job, norm_url(url), content_key(company, job.title), "2026-11-30T10:00:00+00:00",
+                          by_content=False)
+            db.commit()
+        self.assertEqual(self.local.merge_duplicates(), 1)
+        n = self.local.merge_from(self.cloud_path)
+        self.assertEqual((n["new"], self.local.count()), (0, 1))
+
     def test_merging_twice_changes_nothing(self):
         add(self.cloud, "https://x/new", title="SDET")
         self.cloud.add_run("2026-11-30T11:00:00+00:00", "2026-11-30T11:10:00+00:00", "all", False, 1, 1, "")

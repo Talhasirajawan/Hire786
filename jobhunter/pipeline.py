@@ -234,6 +234,10 @@ class Run:
         except Cancelled:
             log.warning("run stopped by user")
         self.current = ""
+        if self.cfg.get("dedupe_by_content", True):
+            merged = self.db.merge_duplicates()  # one job stored from two portals (before the check knew it)
+            if merged:
+                log.info("%d duplicate jobs merged", merged)
         self.db.commit()
         return self.stats
 
