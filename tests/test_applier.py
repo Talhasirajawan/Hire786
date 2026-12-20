@@ -522,6 +522,15 @@ class NewLines(unittest.TestCase):
 
 
 class Claude(unittest.TestCase):
+    def test_agent_never_moves_a_form_on(self):
+        """The browser agent fills the open page only: Next / Continue / Weiter can send the application on the last
+        page, so the user clicks every button that moves a form on (TalentGlade, 2026-12-20)."""
+        rules = claude.AGENT_RULES
+        self.assertNotIn("to move on", rules)
+        never = rules[rules.index("NEVER click"):]
+        for word in ("Next", "Continue", "Weiter", "Review", "Submit", "Absenden"):
+            self.assertIn(word, never[:400], word)
+
     def run_claude(self, runner):
         return claude.run("{}", model="sonnet", effort="medium", timeout=5, workdir=Path(tempfile.mkdtemp()),
                           runner=runner)

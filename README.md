@@ -204,8 +204,11 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    first). With `applier.new_lines: true` Claude may also write new bullets that fit each job and the ad, and add
    ad keywords close to your stack to the skills; it never invents employers, titles, dates, degrees or
    certificates, and every such line is listed in `new_lines.txt` so you can prepare for the interview;
-3. clicks through to the application form (Apply / Jetzt bewerben, new tabs, several pages with Next / Weiter),
-   fills every field it can from your profile, your saved answers and Claude, and attaches the CV and cover letter.
+3. clicks through to the application form (Apply / Jetzt bewerben on the ad, new tabs) and fills every field it
+   can on the page that is open from your profile, your saved answers and Claude, and attaches the CV and cover
+   letter. It never clicks Next, Continue, Weiter, Review or Submit: on many sites the last page's Continue sends
+   the application, so you check each page and click on yourself; HIRETRON then fills the next page by itself
+   (while it waits for your Submit) and the card says so.
    Personal questions (salary, visa, gender, ...) come from your own `personal_information.json` and are never sent
    to Claude. Salary: the range the ad gives, else your `expected_salary` range ("55000 to 65000"); a field that
    takes one number gets the middle (60000); a monthly field gets it divided by 12. Hourly or daily rates come only
@@ -230,8 +233,8 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
 
 **Resume** (on the card once the job has an application): when the form shows a page HIRETRON missed, or you
 logged in or solved a captcha, open that page in the HIRETRON window and click Resume. Claude fills what is
-missing there and on the pages after it (never what is already filled), finishes the rest as the form agent and
-waits for your Submit again. It uses the CV and cover letter already made: no new CV, and nothing is submitted.
+missing there (never what is already filled), finishes the rest as the form agent, then fills each later page
+you move on to and waits for your Submit again. It uses the CV and cover letter already made: no new CV, and nothing is submitted.
 
 If the job page says the job is gone (expired, filled, "nicht mehr verfügbar"), its text is not used as the ad: the
 stored ad is kept and the card says so.

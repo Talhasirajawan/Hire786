@@ -413,7 +413,8 @@ class FlowLogic(unittest.TestCase):
                ("Easy Apply", "button", False, "button"), ("Apply now", "a", False, ""), ("Bewerben", "a", False, "")]
         no = [("Submit application", "button", True, "submit"), ("Apply", "button", True, "submit"),
               ("Bewerbung absenden", "button", False, "button"), ("Apply", "button", True, "button"),
-              ("We are looking for people who apply their skills to " + "x" * 80, "a", False, "")]
+              ("We are looking for people who apply their skills to " + "x" * 80, "a", False, ""),
+              ("Ich bin interessiert", "button", False, "button"), ("Interessiert", "a", False, "")]
         for args in yes:
             self.assertTrue(flow.is_apply_control(*args), args[0])
         for args in no:
@@ -427,13 +428,25 @@ class FlowLogic(unittest.TestCase):
         for url in ("https://acme.jobs.personio.de/job/1/apply", "https://www.adzuna.de/details/1"):
             self.assertFalse(flow.login_page(url), url)
 
-    def test_next_and_submit(self):
-        for t in ("Next", "Weiter", "Continue", "Review", "Überprüfen", "Save and continue"):
-            self.assertTrue(flow.is_next(t), t)
-        for t in ("Submit application", "Bewerbung absenden", "Send", "Apply", "Absenden"):
-            self.assertTrue(flow.is_submit(t), t)
-            self.assertFalse(flow.is_next(t), t)
-        self.assertFalse(flow.is_submit("Next"))
+    def test_no_button_moves_a_form_on(self):
+        """HIRETRON never clicks Next / Continue / Weiter: on many sites the last page's Continue sends the
+        application (TalentGlade, 2026-12-20). The user clicks every button that moves a form on."""
+        self.assertFalse(hasattr(flow, "is_next"))
+        self.assertFalse(hasattr(flow, "fill_all_pages"))
+
+    def test_next_form_page_to_fill(self):
+        """While HIRETRON waits for Submit, a form page the user moved on to gets filled: same site, not filled
+        before, with an empty field."""
+        page1 = [field("First name"), field("Email", kind="email")]
+        page2 = [field("Why us?", kind="textarea"), field("CV", kind="file")]
+        seen = {flow.page_signature(page1)}
+        url, host = "https://acme.talentglade.com/apply/1", "acme.talentglade.com"
+        self.assertEqual(flow.next_page_to_fill(page2, url, host, seen), flow.page_signature(page2))
+        self.assertIsNone(flow.next_page_to_fill(page1, url, host, seen))                    # filled before
+        self.assertIsNone(flow.next_page_to_fill(page2, "https://other.example/x", host, seen))  # another site
+        self.assertIsNone(flow.next_page_to_fill([field("Why us?", kind="textarea", value="Done.")], url, host,
+                                                 seen))                                       # nothing empty
+        self.assertIsNone(flow.next_page_to_fill([], url, host, seen))
 
     def test_resume_needs_an_application(self):
         with self.assertRaises(ValueError) as err:
@@ -790,7 +803,10 @@ class BrowserLive(unittest.TestCase):
         self.assertEqual(saved, {"Why do you want to work with us?": "I like testing payment flows."})
 
 
-    def flow_fixture(self):
+    def flow_fixture(self, user_clicks_next=False):
+        user = ("""<script>setInterval(() => { const fn = document.getElementById('fn');
+  if (fn && fn.value && !window.__moved) { window.__moved = 1; setTimeout(() => document.querySelector('#s1 button')
+  .click(), 2500); } }, 100);</script>""" if user_clicks_next else "")
         return write_pages(self.dir, {
             "ad.html": "<html><head><title>QA Engineer at Acme</title></head><body><main><h1>QA Engineer</h1>"
                        + "<p>We need Playwright and Python test automation for our payment platform.</p>" * 15
@@ -803,11 +819,11 @@ document.getElementById('s2').style.display='block'">Next</button></div>
 <label for="why">Why Acme?</label><textarea id="why"></textarea>
 <label><input type="checkbox" id="privacy"> I accept the privacy policy</label>
 <button type="submit">Submit application</button></div>
-</form></body></html>""",
+</form>""" + user + "</body></html>",
             "thanks.html": "<html><body><h1>Thank you for applying!</h1></body></html>",
         })
 
-    def test_one_button_flow_fills_every_page_and_never_submits(self):
+    def test_one_button_flow_fills_the_open_page_and_never_moves_on(self):
         url = self.flow_fixture()
         lines, descriptions = [], []
         out_dir = Path(self.dir) / "Applications"
@@ -829,8 +845,7 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         report = flow.run_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=Path(self.dir) / "data",
                                browser=self.b, claude_run=fake_claude, compile=WritingCompile([2]),
                                out=lines.append, watch_seconds=0, on_description=descriptions.append, model="sonnet")
-        self.assertEqual(set(models), {"sonnet"})  # the model picked for the job also answers the form questions
-        self.assertGreaterEqual(len(models), 2)
+        self.assertEqual(set(models), {"sonnet"})
         self.assertIn("Playwright and Python", descriptions[0])
         self.assertEqual([l for l in lines if l.startswith("STAGE: ")],
                          ["STAGE: Reading the job ad", "STAGE: Writing CV and cover letter",
@@ -840,13 +855,71 @@ document.getElementById('s2').style.display='block'">Next</button></div>
             self.assertTrue(page.url.endswith("form.html"))
             self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Alex")
             self.assertEqual(page.evaluate("document.getElementById('em').value"), "alex@example.com")
+            self.assertEqual(page.evaluate("document.getElementById('s2').style.display"), "none")  # Next: the user's
+            self.assertEqual(page.evaluate("document.getElementById('why').value"), "")
+            self.assertIsNone(page.evaluate("window.__submitted || null"))
+        self.assertIn("ready to submit", report["message"])
+
+    def test_the_next_page_is_filled_after_the_user_moves_on(self):
+        """After READY the run waits for Submit; when the user clicks Next, HIRETRON fills the new page and says
+        READY again. It never clicks Next or Submit itself."""
+        url = self.flow_fixture(user_clicks_next=True)
+        lines, models = [], []
+        out_dir = Path(self.dir) / "Applications"
+        cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(out_dir), "agent": False}}
+
+        def fake_claude(stdin, **kw):
+            request = json.loads(stdin)
+            models.append(kw["model"])
+            if "questions" in request:
+                return {"content": {"answers": [{"id": q["id"], "answer": "Your payment platform."}
+                                                for q in request["questions"]]}, "usage": {}, "cost_usd": 0}
+            content = claude_content()
+            content["application"] = {"method": "form", "email": "", "subject": "", "body": ""}
+            return {"content": content, "usage": {}, "cost_usd": 0}
+
+        job = {"id": 7, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
+               "description": "short", "url": url, "apply_url": ""}
+        flow.run_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=Path(self.dir) / "data", browser=self.b,
+                      claude_run=fake_claude, compile=WritingCompile([2]), out=lines.append, watch_seconds=7,
+                      model="sonnet")
+        self.assertEqual(set(models), {"sonnet"})  # the model picked for the job also answers the form questions
+        self.assertGreaterEqual(len(models), 2)
+        self.assertEqual(len([l for l in lines if l.startswith("READY: ")]), 2)
+        self.assertIn("STAGE: Filling the next page", lines)
+        with self.b.page() as page:
             self.assertEqual(page.evaluate("document.getElementById('cv').files[0].name"), "Alex_Muster_CV.pdf")
             self.assertEqual(page.evaluate("document.getElementById('why').value"), "Your payment platform.")
             self.assertFalse(page.evaluate("document.getElementById('privacy').checked"))
             self.assertIsNone(page.evaluate("window.__submitted || null"))
-        self.assertIn("ready to submit", report["message"])
         folder = out_dir / "Acme" / f"QA Engineer {__import__('datetime').date.today().isoformat()}"
         self.assertIn("Your payment platform.", (folder / "form_answers.txt").read_text(encoding="utf-8"))
+
+    def test_resume_never_clicks_continue_on_the_last_page(self):
+        """Regression (TalentGlade, 2026-12-20): Resume filled the last page and clicked its Continue button,
+        which sent the application. Now the page is filled and Continue stays for the user."""
+        page = write_pages(self.dir, {"setup.html": """<html><body><form onsubmit="return false;">
+<label for="net">Do you have a stable internet connection?</label><input id="net">
+<label for="note">Note to the reviewers</label><textarea id="note"></textarea>
+<label for="cv">CV</label><input id="cv" type="file">
+<button type="button" onclick="window.__sent = true; document.body.innerHTML = '<h1>Application sent</h1>'">
+Continue</button></form></body></html>"""})
+        cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(Path(self.dir) / "Applications"),
+                           "agent": False}}
+        data = Path(self.dir) / "data"
+        job = {"id": 11, "title": "QA Engineer", "company": "Acme", "location": "Berlin", "language": "en",
+               "description": "short", "url": page, "apply_url": ""}
+        applier_run.generate(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, compile=WritingCompile([2]),
+                             claude_run=lambda stdin, **kw: {"content": claude_content(), "usage": {}, "cost_usd": 0})
+        self.b.open_url(page)
+        report = flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, browser=self.b,
+                                  claude_run=lambda stdin, **kw: {"content": {"answers": [
+                                      {"id": q["id"], "answer": "Yes."} for q in json.loads(stdin)["questions"]]},
+                                      "usage": {}, "cost_usd": 0}, out=lambda line: None, watch_seconds=0)
+        self.assertTrue(report["filled"])
+        with self.b.page() as p:
+            self.assertIsNone(p.evaluate("window.__sent || null"))
+            self.assertEqual(p.evaluate("document.getElementById('note').value"), "Yes.")
 
     def test_flow_opens_the_ad_again_when_the_window_was_closed(self):
         url = self.flow_fixture()
@@ -898,15 +971,14 @@ document.getElementById('s2').style.display='block'">Next</button></div>
 
         report = flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, browser=self.b,
                                   claude_run=fake_claude, out=lines.append, watch_seconds=0)
-        self.assertTrue(requests and all("questions" in r for r in requests))
+        self.assertTrue(all("questions" in r for r in requests))  # no new CV
         self.assertIn("STAGE: Filling the form", lines)
         self.assertTrue(lines[-1].startswith("READY: "))
         self.assertIn("ready to submit", report["message"])
         with self.b.page() as page:
             self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Sam")
             self.assertEqual(page.evaluate("document.getElementById('em').value"), "alex@example.com")
-            self.assertEqual(page.evaluate("document.getElementById('cv').files[0].name"), "Alex_Muster_CV.pdf")
-            self.assertEqual(page.evaluate("document.getElementById('why').value"), "Your payment platform.")
+            self.assertEqual(page.evaluate("document.getElementById('s2').style.display"), "none")  # Next: the user's
             self.assertIsNone(page.evaluate("window.__submitted || null"))
 
     def test_watch_sees_the_thank_you_page(self):
@@ -951,8 +1023,9 @@ document.getElementById('s2').style.display='block'">Next</button></div>
 
     def test_next_link_outside_the_form_is_not_clicked(self):
         self.b.open_url(self.board_fixture().replace("board.html", "apply.html"))
-        report = flow.fill_all_pages(self.b, job={"id": 9, "title": "QA"}, cfg={}, profile_dir=profile_dir(),
-                                     data_dir=Path(self.dir) / "data", claude_run=None)
+        report = flow._fill_form(self.b, Path(self.dir), job={"id": 9, "title": "QA"}, cfg={"applier": {"agent": False}},
+                                 profile_dir=profile_dir(), data_dir=Path(self.dir) / "data", claude_run=None,
+                                 out=lambda line: None)
         with self.b.page() as page:
             self.assertTrue(page.url.endswith("apply.html"))
             self.assertEqual(page.evaluate("document.getElementById('fn').value"), "Alex")
@@ -1050,6 +1123,16 @@ Auf diesen Job bewerben</a></main>
         with self.b.page() as page:
             self.assertEqual(page.evaluate("document.getElementById('q1').value"), "")  # nothing half typed
             self.assertEqual(page.locator("[role=listbox]").count(), 0)
+
+    def test_tracker_ignores_what_hiretron_fills_on_a_new_page(self):
+        tracker = forms.AnswerTracker()
+        tracker.see([field("Why Acme?", kind="textarea")])                     # the user moved on: empty
+        filled = [field("Why Acme?", kind="textarea", value="Your payment platform.")]
+        tracker.restart(filled)                                                  # HIRETRON filled it
+        tracker.see(filled)
+        self.assertEqual(tracker.answers(), [])
+        tracker.see([field("Why Acme?", kind="textarea", value="I use your app.")])  # the user changes it
+        self.assertEqual(tracker.answers(), [("Why Acme?", "I use your app.", "textarea")])
 
     def test_watch_keeps_the_dropdown_answers_the_user_picks(self):
         self.b.open_url(write_pages(self.dir, {"rs.html": REACT_SELECT}))

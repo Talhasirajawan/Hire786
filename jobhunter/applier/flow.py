@@ -11,12 +11,9 @@ from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import quote
 
-_APPLY = re.compile(r"\bapply\b|bewerben|bewerbung starten|zur bewerbung|easy apply|interessiert", re.I)
+# Links from a job ad to its form. Never "Interessiert" (XING / StepStone send the profile to the recruiter with it).
+_APPLY = re.compile(r"\bapply\b|bewerben|bewerbung starten|zur bewerbung|easy apply", re.I)
 _SEND = re.compile(r"submit|\bsend\b|senden|absenden|abschicken", re.I)
-_NEXT = re.compile(r"^(next|continue|weiter|fortfahren|review|überprüfen|ueberpruefen|nächste|naechste"
-                   r"|save and continue|speichern und weiter|go to next)", re.I)
-_SUBMIT = re.compile(r"submit|\bsend\b|senden|absenden|abschicken|^apply( now)?$|^(jetzt )?bewerben$"
-                     r"|bewerbung (ab)?senden|^apply for this (job|position|role)$", re.I)
 _THANKS_URL = re.compile(r"thank|danke|success|confirmation|bestaetigung|bestätigung|submitted|/applied\b", re.I)
 _THANKS_TEXT = re.compile(
     r"thank you for (your )?(applying|application|interest)|thanks for applying"
@@ -45,15 +42,6 @@ def is_apply_control(text, tag, in_form, type_):
     if not t or len(t) > 40 or in_form or (type_ or "").lower() == "submit" or _SEND.search(t):
         return False
     return bool(_APPLY.search(t))
-
-
-def is_submit(text):
-    return bool(_SUBMIT.search(_clean(text)))
-
-
-def is_next(text):
-    t = _clean(text)
-    return bool(_NEXT.search(t)) and not is_submit(t)
 
 
 def thank_you(url, text):
@@ -97,7 +85,6 @@ _CONTROLS_JS = r"""(attr) => {
 _COOKIE_REJECT = re.compile(r"^(reject all|alle ablehnen|ablehnen|decline( all)?|only necessary|nur notwendige"
                             r"|nur erforderliche|necessary only|nur essenzielle)", re.I)
 MAX_HOPS = 4
-MAX_PAGES = 8
 READY_MESSAGE = "Application filled – ready to submit. Check it in the HIRETRON window, then submit it yourself."
 
 
@@ -194,41 +181,25 @@ def go_to_form(browser):
         return _has_form(page), ""
 
 
-def _signature(page):
-    from . import forms
-    return [(f["kind"], f["label"]) for f in forms.scan(page) if f["kind"] != "file"]
+def page_signature(fields):
+    """What tells one form page from another: its questions (files left out: the same upload can sit on every
+    page)."""
+    return tuple(sorted((f.get("kind") or "", f.get("label") or "") for f in fields or [] if f.get("kind") != "file"))
 
 
-def fill_all_pages(browser, *, job, cfg, profile_dir, data_dir, claude_run):
-    """Fill the open form; on a multi-page form click Next / Weiter and fill again. Stops before any Submit."""
-    from . import forms
-    filled, left, message, custom = [], [], "", 0
-    for _ in range(MAX_PAGES):
-        report = forms.fill_open_page(browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
-                                      claude_run=claude_run)
-        filled += report["filled"]
-        custom = report.get("custom", 0)  # on the page where the script stops
-        message = report["message"]
-        if report["message"].startswith(("HIRETRON does not", forms.NO_FORM)):
-            left += report["left"]
-            break
-        with browser.page() as page:
-            before = _signature(page)
-            in_form = any(f.get("in_form") for f in forms.scan(page))  # then Next must belong to that form
-            nxt = next((c for c in _controls(page, "data-hiretron-next")
-                        if is_next(c["text"]) and (c["in_form"] or not in_form)), None)
-            if nxt is None:
-                left += report["left"]
-                break
-            try:
-                _click(page, "data-hiretron-next", nxt["i"])
-            except Exception:
-                left += report["left"]
-                break
-            if _signature(page) == before:  # the site did not move on: something on this page needs the user
-                left += report["left"]
-                break
-    return {"filled": filled, "left": left, "message": message, "custom": custom}
+def _host(url):
+    from urllib.parse import urlsplit
+    return (urlsplit(url or "").hostname or "").lower()
+
+
+def next_page_to_fill(fields, url, host, seen):
+    """The signature of a form page the user moved on to while HIRETRON waits for Submit: on the application's site
+    (`host`), not filled before (`seen`), with an empty field. None for any other page."""
+    sig = page_signature(fields)
+    if not sig or sig in seen or _host(url) != host:
+        return None
+    empty = any(not str(f.get("value") or "").strip() for f in fields if f.get("kind") not in ("checkbox", "radio"))
+    return sig if empty else None
 
 
 def build_eml(to, subject, body, attachments):
@@ -268,28 +239,46 @@ def email_application(browser, folder, application):
                        "signed in). Check it, then click Send yourself."}
 
 
-def watch_for_thank_you(browser, seconds=1800, every=3, on_fields=None):
+def watch_for_thank_you(browser, seconds=1800, every=3, on_fields=None, fill_next_page=None):
     """True as soon as the open page is a thank-you page; False when the window closes or time runs out.
-    on_fields(fields) gets the form's fields on every look (to keep what the user types)."""
+    on_fields(fields) gets the form's fields on every look (to keep what the user types). fill_next_page(): called
+    when the user moved on to a form page HIRETRON has not filled (the page open at the first look counts as
+    filled), to fill it; HIRETRON itself never moves a form on."""
     from .browser import BrowserError
     deadline = time.time() + seconds
+    host, seen = None, set()
     while True:
+        todo = False
         try:
             with browser.page() as page:
-                if on_fields:
+                fields = []
+                if on_fields or fill_next_page:
                     try:
-                        on_fields(forms_module().scan(page))
+                        fields = forms_module().scan(page)
                     except BrowserError:
                         raise
                     except Exception:  # a page between navigations: look again next time
-                        pass
+                        fields = None
+                if on_fields and fields is not None:
+                    on_fields(fields)
                 text = page.evaluate("document.body ? document.body.innerText.slice(0, 5000) : ''")
                 if thank_you(page.url, text):
                     return True
+                if fill_next_page and fields is not None:
+                    if host is None:
+                        host, seen = _host(page.url), {page_signature(fields)}
+                    else:
+                        sig = next_page_to_fill(fields, page.url, host, seen)
+                        if sig:
+                            seen.add(sig)
+                            todo = True
         except BrowserError:
             return False
         except Exception:
             pass
+        if todo:
+            fill_next_page()
+            continue
         if time.time() >= deadline:
             return False
         time.sleep(min(every, max(0.2, deadline - time.time())))
@@ -371,13 +360,13 @@ def agent_finish(report, *, job, facts, files, cfg, port, claude_run=None):
     return merged
 
 
-def _write_answers(folder, report, resumed=False):
+def _write_answers(folder, report, resumed=False, heading="Resumed"):
     lines = [f"{f['label']}: {f.get('value', '')} ({f['source']})" for f in report["filled"]]
     lines += [f"{f['label']}: [left for you: {f['reason']}]" for f in report["left"]]
     path = Path(folder) / "form_answers.txt"
-    if resumed and path.is_file():  # Resume adds to what the first run filled
+    if resumed and path.is_file():  # Resume and later pages add to what the first run filled
         with path.open("a", encoding="utf-8") as f:
-            f.write("\nResumed " + time.strftime("%Y-%m-%d %H:%M") + ":\n" + "\n".join(lines) + "\n")
+            f.write(f"\n{heading} " + time.strftime("%Y-%m-%d %H:%M") + ":\n" + "\n".join(lines) + "\n")
     else:
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -387,14 +376,17 @@ def _with_model(cfg, model):
     return {**(cfg or {}), "applier": {**((cfg or {}).get("applier") or {}), "model": model}} if model else cfg
 
 
-def _fill_form(browser, folder, *, job, cfg, profile_dir, data_dir, claude_run, out):
-    """Click through to the application form, fill every page, let the Claude agent finish what is left."""
+def _fill_form(browser, folder, *, job, cfg, profile_dir, data_dir, claude_run, out, navigate=True,
+               stage="Filling the form"):
+    """Click through to the application form (navigate: from a job ad), fill the page that is open, let the
+    Claude agent finish what is left on it. Never clicks Next / Continue or Submit: on many sites the last
+    page's Continue sends the application, so the user moves the form on."""
     from . import run
-    found, note = go_to_form(browser)
-    out("STAGE: Filling the form")
+    found, note = go_to_form(browser) if navigate else (True, "")
+    out(f"STAGE: {stage}")
     if found:
-        report = fill_all_pages(browser, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
-                                claude_run=claude_run)
+        report = forms_module().fill_open_page(browser, job=job, cfg=cfg, profile_dir=profile_dir,
+                                               data_dir=data_dir, claude_run=claude_run)
     else:
         report = {"filled": [], "left": [],
                   "message": note or "No application form found: the ad may ask you to apply another way. The "
@@ -413,12 +405,18 @@ def _fill_form(browser, folder, *, job, cfg, profile_dir, data_dir, claude_run, 
     return report
 
 
-def _ready_and_wait(report, browser, folder, *, url, data_dir, out, watch_seconds, gone=False, resumed=False):
-    """Print the READY report, keep the answers in the folder, then wait for the user's Submit (the thank-you
-    page) and save the answers the user typed."""
+def _ready_message(report):
     if report["filled"] and not report["message"].startswith("HIRETRON does not") and "Email" not in report["message"]:
         needs = len(report["left"])
         report["message"] = READY_MESSAGE + (f" {needs} field(s) need you." if needs else "")
+
+
+def _ready_and_wait(report, browser, folder, *, url, data_dir, out, watch_seconds, gone=False, resumed=False,
+                    refill=None):
+    """Print the READY report, keep the answers in the folder, then wait for the user's Submit (the thank-you
+    page) and save the answers the user typed. refill(): fills a page the user moved on to meanwhile (READY again);
+    every button that moves the form on or sends it is the user's."""
+    _ready_message(report)
     if gone:
         report["message"] = "The job page says this job is no longer available. " + report["message"]
     _write_answers(folder, report, resumed)
@@ -428,7 +426,23 @@ def _ready_and_wait(report, browser, folder, *, url, data_dir, out, watch_second
     report["applied"] = False
     if watch_seconds and (report["filled"] or resumed):  # Resume took over the first run's wait for Submit
         tracker = forms_module().AnswerTracker()
-        report["applied"] = watch_for_thank_you(browser, seconds=watch_seconds, on_fields=tracker.see)
+
+        def fill_next_page():
+            try:
+                more = refill()
+                with browser.page() as page:
+                    tracker.restart(forms_module().scan(page))  # what HIRETRON filled is not the user's answer
+            except Exception as e:  # the window closed, Claude failed: the user finishes the page
+                out(f"Could not fill the next page: {e}")
+                return
+            _ready_message(more)
+            _write_answers(folder, more, True, heading="Next page")
+            report["filled"] += more["filled"]
+            report["left"] = more["left"]
+            out("READY: " + json.dumps({**{k: more[k] for k in ("message", "filled", "left")}, "folder": str(folder)},
+                                       ensure_ascii=False))
+        report["applied"] = watch_for_thank_you(browser, seconds=watch_seconds, on_fields=tracker.see,
+                                                fill_next_page=fill_next_page if refill else None)
         if report["applied"]:
             saved = forms_module().save_user_answers(data_dir, tracker.answers())
             if saved:
@@ -443,16 +457,26 @@ def resume_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, cl
     one) and on every page after it, let the Claude agent finish, then wait for Submit. Uses the job's application
     folder: no new CV or cover letter."""
     from . import claude, run
-    from .browser import HiretronBrowser
+    from .browser import BrowserError, HiretronBrowser
     folder = run.folder(job.get("id"), data_dir)
     if not folder:
         raise ValueError("This job has no application yet: click Generate application first")
     cfg = _with_model(cfg, model)
     browser = browser or HiretronBrowser(cfg, data_dir)
-    report = _fill_form(browser, folder, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
-                        claude_run=claude_run or claude.run, out=out)
+    try:  # a form page (any later page of it too) is filled where it is; from a job ad, click through to the form
+        with browser.page() as page:
+            navigate = not forms_module().scan(page)
+    except BrowserError:
+        raise
+    except Exception:
+        navigate = True
+    fill = dict(job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir, claude_run=claude_run or claude.run,
+                out=out)
+    report = _fill_form(browser, folder, navigate=navigate, **fill)
     return _ready_and_wait(report, browser, folder, url=job.get("apply_url") or job.get("url") or "",
-                           data_dir=data_dir, out=out, watch_seconds=watch_seconds, resumed=True)
+                           data_dir=data_dir, out=out, watch_seconds=watch_seconds, resumed=True,
+                           refill=lambda: _fill_form(browser, folder, navigate=False, stage="Filling the next page",
+                                                     **fill))
 
 
 def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=None, claude_run=None,
@@ -498,5 +522,11 @@ def run_flow(job, *, cfg, profile_dir, data_dir, browser=None, model=None, lang=
             browser.open_url(url)
         report = _fill_form(browser, folder, job=job, cfg=cfg, profile_dir=profile_dir, data_dir=data_dir,
                             claude_run=claude_run or claude.run, out=out)
+    if application.get("method") == "email" and application.get("email"):
+        refill = None  # an email: nothing to fill on later pages
+    else:
+        refill = lambda: _fill_form(browser, folder, job=job, cfg=cfg, profile_dir=profile_dir,  # noqa: E731
+                                    data_dir=data_dir, claude_run=claude_run or claude.run, out=out,
+                                    navigate=False, stage="Filling the next page")
     return _ready_and_wait(report, browser, folder, url=url, data_dir=data_dir, out=out,
-                           watch_seconds=watch_seconds, gone=gone)
+                           watch_seconds=watch_seconds, gone=gone, refill=refill)

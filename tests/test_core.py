@@ -446,7 +446,9 @@ class Database(unittest.TestCase):
     def test_filter_rejects_searches_job_fields(self):
         db = DB(":memory:")
         j = self.job("https://a.com/qa", title="QA Engineer", company="Acme Berlin")
-        db.save_filter_reject(j, norm_url(j.url), "2026-11-20T12:00:00+00:00",
+        from datetime import datetime, timedelta, timezone
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+        db.save_filter_reject(j, norm_url(j.url), yesterday,  # Filter Review shows the last 30 days
                               "Location is outside the configured Germany/Europe coverage")
         total, rows = db.filter_rejects(q="acme")
         self.assertEqual(total, 1)

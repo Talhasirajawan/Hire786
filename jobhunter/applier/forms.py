@@ -824,6 +824,13 @@ class AnswerTracker:
             self.first.setdefault(norm, value)
             self.last[norm] = (f["label"], value, f["kind"])
 
+    def restart(self, fields):
+        """HIRETRON just filled these fields (a page the user moved on to): only later changes are the user's."""
+        before = dict(self.first)
+        self.first = {}
+        self.see(fields)
+        self.first = {**before, **self.first}
+
     def answers(self):
         """[(label, value, kind)] the user entered, in the order HIRETRON first saw them."""
         return [self.last[n] for n in self.first if self.last[n][1] and self.last[n][1] != self.first[n]]

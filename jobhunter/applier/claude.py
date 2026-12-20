@@ -110,8 +110,8 @@ AGENT_RULES = """You finish one job application in an already open browser tab f
 browser tools. The request is JSON: the job, the applicant's facts and contact details, the paths of the CV and
 cover letter PDFs, and the fields a script could not fill (`fields_left`).
 
-- Work in the tab that is open. If it shows a job ad, not a form, click through to the application form (Apply /
-  Bewerben) and fill that.
+- Work in the tab that is open. If it shows a job ad, not a form, you may click the ad's link to the application
+  form (Apply / Bewerben on the ad, never a button inside a form) and fill that.
 - Fill every empty field you can answer truthfully from the facts: dropdowns, radio buttons, checkboxes, dates,
   free text. Free-text answers: in the label's language, first person, at most 120 words, no clichés.
 - Never change a field that already has a value.
@@ -119,10 +119,12 @@ cover letter PDFs, and the fields a script could not fill (`fields_left`).
   (salary, visa / work permit, gender, ethnicity, disability, date of birth) empty unless they are already filled.
 - Upload the CV and cover letter PDFs to empty upload fields meant for them.
 - Never tick privacy, consent, terms or newsletter boxes.
-- Multi-page forms: click Next / Continue / Weiter to move on. NEVER click Submit, Send, Absenden, Apply or any button
-  that sends the application. Stop when the only way forward is that final button.
+- Fill only the page that is open. NEVER click Next, Continue, Weiter, Review, Überprüfen, Submit, Send, Absenden,
+  Apply, Bewerben or any other button that moves the form on or sends it: on many sites the last page's Continue
+  sends the application. The applicant checks each page and clicks those buttons. Stop when everything you can fill
+  on this page is filled.
 - If a login, registration or captcha appears, stop.
-- Reply with the result: status (ready = everything you could do is done and only the final submit is left; login;
+- Reply with the result: status (ready = everything you could fill on this page is filled; login;
   captcha; no_form; stuck), the labels you filled, the fields left for the applicant with a short reason, and a
   short note.
 """
