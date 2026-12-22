@@ -19,7 +19,7 @@ from pathlib import Path
 from . import bank, build, claude, profile, validate
 
 DEFAULTS = {
-    "model": "opus", "effort": "high", "timeout_seconds": 1200,
+    "model": "claude-opus-5-6", "effort": "high", "timeout_seconds": 1200,
     "latex_cmd": ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"],
     "output_dir": "Applications", "fill_job_boards": False, "agent": True,
     "new_lines": False, "browser_windows": 3,

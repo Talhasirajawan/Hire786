@@ -24,6 +24,7 @@ from jobhunter.applier import run as applier_run
 from jobhunter.applier.browser import BrowserError
 from jobhunter.web import make_server
 from tests.test_applier import EXPERIENCE, FAKE_COMPILER, PERSONAL, PROFILE_DATA, FakeClaude
+from tests.test_mailwatch import FakeMail, mail
 from tests.test_ranking import FakeRank, add_job
 
 
@@ -105,8 +106,9 @@ class DashboardTest(unittest.TestCase):
         ])}
         self.actions = FakeActions()
         self.fake_rank = FakeRank()
+        self.fake_mail = FakeMail()
         self.srv = make_server(cfg, 0, cfg_path=self.cfg_path, env_path=self.env,
-                               rank_claude_run=self.fake_rank,
+                               rank_claude_run=self.fake_rank, mail_claude_run=self.fake_mail,
                                application_profile_dir=self.application_profile_dir,
                                browser_actions=lambda c, d: self.actions)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -220,7 +222,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_settings_sections_in_page(self):
         page = self.raw("/").read().decode()
-        for sid in ["search", "ranking", "exclusions", "sources", "companies", "alerts", "application-profile"]:
+        for sid in ["search", "sources", "ranking", "application-profile"]:
             self.assertIn(f'id="st-{sid}"', page)
             self.assertIn(f'data-tab="{sid}"', page)
         self.assertIn('id="application-profile-json"', page)
@@ -228,6 +230,82 @@ class DashboardTest(unittest.TestCase):
         self.assertIn('id="application-profile-extract"', page)
         self.assertIn('id="application-profile-restore"', page)
         self.assertIn('id="application-profile-diff"', page)
+
+    def add_jobs(self, rows):
+        """rows: (title, fields to set). Returns {title: id}."""
+        db = DB(os.path.join(self.dir, "t.db"))
+        ids = {}
+        for i, (title, fields) in enumerate(rows):
+            db.upsert(Job(source="arbeitnow", title=title, company=f"Firm {i}", url=f"https://y/{i}"),
+                      f"https://y/{i}", f"y{i}", "2026-12-01T00:00:00+00:00")
+            jid = ids[title] = db.con.execute("SELECT id FROM jobs WHERE url=?", (f"https://y/{i}",)).fetchone()[0]
+            db.con.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in fields)} WHERE id=?", (*fields.values(), jid))
+        db.commit()
+        return ids
+
+    def test_undo_restores_the_status_and_the_applied_date(self):
+        day = "2026-12-01T09:00:00+00:00"
+        ids = self.add_jobs([("Sent", {"status": "interview", "applied_at": day}), ("Open", {"ai_fit": 50})])
+        row = lambda t: [self.get(f"/api/job?id={ids[t]}")[k] for k in ("status", "applied_at")]
+        r = self.post("/api/status", {"ids": list(ids.values()), "status": "new"})
+        self.assertEqual(row("Sent"), ["new", None])
+        self.assertEqual(self.post("/api/status", {"restore": r["before"]})["updated"], 2)
+        self.assertEqual((row("Sent"), row("Open")), (["interview", day], ["new", None]))
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post("/api/status", {"restore": [{"id": ids["Open"], "status": "hacked"}]})
+
+    def test_newest_first_and_best_fit_first(self):
+        ok = {"english_ok": 1, "ai_qa": "yes"}
+        self.add_jobs([("Old great", {**ok, "posted": "2026-12-01", "ai_fit": 95}),
+                       ("Today morning", {**ok, "posted": "2026-12-22T06:00:00+00:00", "ai_fit": 40}),
+                       ("Today noon", {**ok, "posted": "2026-12-22T12:00:00+00:00", "ai_fit": 10}),
+                       ("Day only, weak", {**ok, "posted": "2026-12-21", "ai_fit": 30}),
+                       ("Day only, strong", {**ok, "posted": "2026-12-21", "ai_fit": 80})])
+        titles = lambda sort: [j["title"] for j in self.get(f"/api/jobs?status=new&min_score=0&limit=5&sort={sort}")["jobs"]]
+        self.assertEqual(titles("newest"), ["Today noon", "Today morning", "Day only, strong", "Day only, weak", "Old great"])
+        self.assertEqual(titles("fit")[:2], ["Old great", "Day only, strong"])
+
+    def test_counts_of_the_job_lists(self):
+        """To review = new, English OK, not ruled out by the AI; Not a fit leaves out jobs the employer rejected."""
+        before = self.get("/api/jobs?min_score=0")["counts"]
+        self.add_jobs([("Good", {"english_ok": 1, "ai_qa": "yes"}), ("Not ranked yet", {"english_ok": 1}),
+                       ("German", {"english_ok": 0, "ai_qa": "yes"}), ("Bakery", {"english_ok": 1, "ai_qa": "no"}),
+                       ("Closed", {"english_ok": 1, "ai_qa": "yes", "closed": 1}),
+                       ("Passed", {"status": "rejected"}),
+                       ("Turned down", {"status": "rejected", "applied_at": "2026-12-05T00:00:00+00:00"})])
+        d = self.get("/api/jobs?min_score=0&status=passed")
+        self.assertEqual(d["counts"]["review"] - before["review"], 2)
+        self.assertEqual(d["counts"]["passed"], 1)
+        self.assertEqual([j["title"] for j in d["jobs"]], ["Passed"])
+
+    def test_language_filter_asks_the_ai_first(self):
+        """The filter, To review and the statistics agree with the tag on the tile: the AI's answer, else the rules."""
+        language = lambda: {r["k"]: r["c"] for r in self.get("/api/stats")["by_language"]}
+        before, stats = self.get("/api/jobs?min_score=0")["counts"], language()
+        ids = self.add_jobs([("AI none", {"english_ok": 0, "ai_qa": "yes", "ai_german": "none"}),
+                             ("AI plus", {"english_ok": None, "ai_qa": "yes", "ai_german": "nice"}),
+                             ("AI required", {"english_ok": 1, "ai_qa": "yes", "ai_german": "required"}),
+                             ("Rules English", {"english_ok": 1}), ("Rules German", {"english_ok": 0}),
+                             ("Nobody knows", {"english_ok": None})])
+        found = lambda e: {j["title"] for j in self.get(f"/api/jobs?min_score=0&english={e}")["jobs"]} & set(ids)
+        english = {"AI none", "AI plus", "Rules English"}
+        self.assertEqual(found("ok"), english)
+        self.assertEqual(found("german"), {"AI required", "Rules German"})
+        self.assertEqual(found("unknown"), {"Nobody knows"})
+        self.assertEqual(found("ok_or_unknown"), english | {"Nobody knows"})
+        self.assertEqual(self.get("/api/jobs?min_score=0")["counts"]["review"] - before["review"], 3)
+        self.assertEqual({k: n - stats.get(k, 0) for k, n in language().items()},
+                         {"English OK": 3, "German required": 2, "Language unclear": 1})
+
+    def test_one_job_has_everything_the_side_panel_shows(self):
+        jid = self.add_jobs([("Tester", {"status": "applied", "applied_at": "2026-12-05T00:00:00+00:00"})])["Tester"]
+        db = DB(os.path.join(self.dir, "t.db"))
+        db.save_mail_event({"message_id": "m1", "job_id": jid, "received": "2026-12-06T08:00:00+00:00",
+                            "kind": "confirmation", "subject": "Thanks", "company": "Firm 0"})
+        db.commit()
+        d = self.get(f"/api/job?id={jid}")
+        self.assertEqual((d["applied_at"], [e["subject"] for e in d["emails"]], d["has_application"]),
+                         ("2026-12-05T00:00:00+00:00", ["Thanks"], False))
 
     def test_filters_and_search(self):
         d = self.get("/api/jobs?status=new&min_score=0")
@@ -321,11 +399,13 @@ class DashboardTest(unittest.TestCase):
     def test_claude_engine_spawns_apply_command(self):
         self.use_claude("import sys\nprint(' '.join(sys.argv[1:]))\nprint('application: done')\n")
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
-        self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "Pasted ad", "model": "opus",
+        self.assertTrue(self.post("/api/job/generate", {"id": jid, "description": "Pasted ad", "model": "sonnet",
                                                         "effort": "xhigh", "lang": "de"})["started"])
         self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
         log = open(os.path.join(self.dir, "data", f"ai_application_{jid}.log"), encoding="utf-8").read()
-        self.assertIn(f"apply {jid} --model opus --effort xhigh --profile-dir", log)
+        self.assertIn(f"apply {jid} --profile-dir", log)  # model and effort: config.yaml only, no choice per job
+        self.assertNotIn("--model", log)
+        self.assertNotIn("--effort", log)
         self.assertIn("--auto", log)
         self.assertIn("--lang de", log)
         self.assertIn("--window 1", log)  # the first free HIRETRON window
@@ -335,10 +415,10 @@ class DashboardTest(unittest.TestCase):
     def test_resume_runs_apply_on_the_open_page(self):
         self.use_claude("import sys\nprint(' '.join(sys.argv[1:]))\nprint('application: done')\n")
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
-        self.assertTrue(self.post("/api/job/generate", {"id": jid, "resume": True, "effort": "high"})["started"])
+        self.assertTrue(self.post("/api/job/generate", {"id": jid, "resume": True})["started"])
         self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
         log = open(os.path.join(self.dir, "data", f"ai_application_{jid}.log"), encoding="utf-8").read()
-        self.assertIn(f"apply {jid} --model opus --effort high", log)
+        self.assertIn(f"apply {jid} --profile-dir", log)
         self.assertIn("--resume", log)
         self.assertNotIn("--description-file", log)
 
@@ -480,9 +560,9 @@ class DashboardTest(unittest.TestCase):
 
     def test_app_js_is_one_button(self):
         app_js = self.raw("/static/app.js").read()
-        for part in (b"ai-app-model", b"Application filled", b"/api/application/open-folder", b"status.ready"):
+        for part in (b"Application filled", b"/api/application/open-folder", b"status.ready"):
             self.assertIn(part, app_js)
-        for gone in (b"Rebuild PDFs", b"Use this page for CV", b"Remember answers", b"ai-app-lang"):
+        for gone in (b"Rebuild PDFs", b"Use this page for CV", b"Remember answers", b"ai-app-lang", b"ai-app-model"):
             self.assertNotIn(gone, app_js)
 
     def test_status_shows_steps_and_ready_report(self):
@@ -540,7 +620,7 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("This page has little text: open the full job ad first",
                       json.loads(err.exception.read())["error"])
         self.actions.text = "Full ad. " * 100
-        self.assertTrue(self.post("/api/job/use-page", {"id": jid, "model": "opus"})["started"])
+        self.assertTrue(self.post("/api/job/use-page", {"id": jid})["started"])
         self.assertEqual(self.wait_generate(jid)["exit_code"], 0)
         self.assertEqual(self.get(f"/api/job?id={jid}")["description"], ("Full ad. " * 100).strip())
 
@@ -559,7 +639,7 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("does not show the job ad", need["reason"])
         self.assertEqual(self.manual_jobs(), [])                              # nothing saved yet
         started = self.post("/api/job/manual", {"url": url, "title": "Software Tester", "company": "Beta GmbH",
-                                                "description": "Full ad. " * 100, "model": "opus"})
+                                                "description": "Full ad. " * 100})
         self.assertTrue(started["started"])
         self.assertEqual(self.wait_generate(started["job_id"])["exit_code"], 0)
         self.assertEqual(len(self.actions.opened), 1)                         # all three given: page not read again
@@ -568,7 +648,7 @@ class DashboardTest(unittest.TestCase):
                          (started["job_id"], "Software Tester", "Beta GmbH", "interested",
                           "https://careers.beta.example/jobs/42"))
         log = open(os.path.join(self.dir, "data", f"ai_application_{row['id']}.log"), encoding="utf-8").read()
-        self.assertIn("--model opus --effort high", log)  # no choice sent: the config's effort
+        self.assertIn(f"apply {row['id']} --profile-dir", log)
 
     def test_manual_apply_reads_job_posting_data_and_reuses_a_known_link(self):
         self.use_claude("print('application: done')\n")
@@ -942,6 +1022,68 @@ Spoken Languages & \begin{cvbullets}\item English (C2) | German (B1)\end{cvbulle
             self.assertEqual(e.exception.code, 409)
         finally:
             self.srv.runner.state["running"] = False
+
+
+    # ---------------------------------------------------------------- Pipeline (Outlook mail)
+    def _pipeline_jobs(self):
+        db = DB(yaml.safe_load(open(self.cfg_path, encoding="utf-8"))["db_path"])
+        ids = {}
+        for title, status in (("Sent", "applied"), ("Talking", "interview"), ("Won", "offer"), ("Lost", "rejected"),
+                              ("Not a fit", "rejected"), ("Fresh", "new")):
+            cur = db.con.execute("INSERT INTO jobs(url_key, title, company, status, first_seen, sources) "
+                                 "VALUES(?,?,?,?,?,?)", (f"https://p/{title}", title, "Acme", status,
+                                                         "2026-12-01T08:00:00+00:00", "arbeitnow"))
+            ids[title] = cur.lastrowid
+        db.con.execute("UPDATE jobs SET applied_at='2026-12-02T00:00:00+00:00' WHERE id IN (?,?,?,?)",
+                       (ids["Sent"], ids["Talking"], ids["Won"], ids["Lost"]))
+        base = {"sender": "hr@acme.de", "company": "Acme", "title": "", "summary": "", "next_step": "",
+                "location": "", "contact": "", "deadline": "", "web_link": "", "checked_at": ""}
+        db.save_mail_event({**base, "message_id": "m1", "job_id": ids["Talking"], "kind": "confirmation",
+                            "received": "2026-12-03T10:00:00Z", "subject": "Thanks", "event_at": ""})
+        db.save_mail_event({**base, "message_id": "m2", "job_id": ids["Talking"], "kind": "interview",
+                            "received": "2026-12-20T10:00:00Z", "subject": "Interview",
+                            "event_at": "2099-01-07T14:00:00+01:00", "location": "Teams"})
+        db.commit()
+        db.con.close()
+        return ids
+
+    def test_pipeline_shows_each_application_in_its_stage_with_its_emails(self):
+        ids = self._pipeline_jobs()
+        d = self.get("/api/pipeline")
+        cols = {k: [j["id"] for j in v] for k, v in d["columns"].items()}
+        self.assertEqual(cols, {"applied": [ids["Sent"]], "interview": [ids["Talking"]], "offer": [ids["Won"]],
+                                "rejected": [ids["Lost"]]})
+        card = d["columns"]["interview"][0]
+        self.assertEqual([e["message_id"] for e in card["emails"]], ["m2", "m1"])
+        self.assertEqual(card["next_event"]["event_at"], "2099-01-07T14:00:00+01:00")
+        self.assertTrue(card["confirmed"])
+        self.assertFalse(d["columns"]["applied"][0]["confirmed"])
+        self.assertIn("mail", d)
+        self.assertEqual(d["unmatched"], [])
+
+    def test_check_mail_now_reads_the_mail_and_moves_the_card(self):
+        ids = self._pipeline_jobs()
+        self.fake_mail.emails = [mail("m9", "offer", ids["Sent"])]
+        self.assertTrue(self.post("/api/mail/check", {})["started"])
+        for _ in range(200):
+            s = self.get("/api/mail")
+            if not s["running"] and s["finished"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual((s["error"], s["moved"]), ("", 1))
+        self.assertEqual([j["id"] for j in self.get("/api/pipeline")["columns"]["offer"]],
+                         sorted([ids["Won"], ids["Sent"]], reverse=True))
+        self.assertTrue(self.fake_mail.calls[0]["connectors"])
+
+    def test_check_mail_now_is_refused_when_mail_checks_are_off(self):
+        cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))
+        cfg["mail"] = {"enabled": False}
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.post("/api/mail/check", {})
+        self.assertEqual(e.exception.code, 409)
+        self.assertEqual(self.fake_mail.calls, [])
 
 
 if __name__ == "__main__":

@@ -137,7 +137,7 @@ def cmd_apply(a, cfg):
         _apply_fail(f"job {a.job_id} not found")
     job = dict(row)
     job["url"] = job.pop("apply_url") or job["url"]
-    if getattr(a, "effort", None):  # the dashboard's choice for this job: every Claude call of the application
+    if getattr(a, "effort", None):  # for this job: every Claude call of the application
         cfg = {**cfg, "applier": {**(cfg.get("applier") or {}), "effort": a.effort}}
     if a.description_file:
         job["description"] = Path(a.description_file).read_text(encoding="utf-8")
@@ -239,6 +239,21 @@ def cmd_rank(a, cfg):
         print(f"companies: {c['rated']} rated" + (f"; stopped: {c['error']}" if c["error"] else ""))
 
 
+def cmd_mail(a, cfg):
+    """Read the replies in your Outlook mailbox (claude.ai Microsoft 365 connector, read only) and move the Pipeline
+    cards; see jobhunter/mailwatch.py."""
+    from jobhunter import mailwatch
+    if not mailwatch.settings(cfg)["enabled"]:
+        return print("mail: off (set mail.enabled in config.yaml)")
+    db = DB(cfg["db_path"])
+    try:
+        r = mailwatch.check(db, cfg, log=print)
+    finally:
+        db.con.close()
+    print(f"mail: {r['emails']} new emails, {r['moved']} cards moved, {r['created']} new applications"
+          + (f"; stopped: {r['error']}" if r["error"] else ""))
+
+
 def cmd_discover(a, cfg):
     """Look up the career boards of employers in the database (jobhunter/discover.py); the ats_* sources poll the
     boards found once a day. The cloud run calls this after each fetch."""
@@ -262,7 +277,7 @@ def dashboard_running(port, host="127.0.0.1"):
 
 
 def cmd_refresh(a, cfg):
-    """sync + rank without the dashboard. The Windows task "HIRETRON refresh" runs this every 2 hours with
+    """sync + rank + mail check without the dashboard. The Windows task "HIRETRON refresh" runs this every 2 hours with
     pythonw (no window; output in data/refresh.log). Skipped while the dashboard is open: it syncs and ranks itself."""
     if sys.stdout is not None:
         return _refresh(a, cfg)
@@ -284,6 +299,11 @@ def _refresh(a, cfg):
         cmd_rank(argparse.Namespace(limit=None, all=False, model=None, profile_dir=None), cfg)
     except Exception:
         traceback.print_exc()
+    if ((cfg.get("mail") or {}).get("enabled", True)):  # the replies to your applications: the Pipeline cards
+        try:
+            cmd_mail(argparse.Namespace(), cfg)
+        except Exception:
+            traceback.print_exc()
 
 
 def cmd_serve(a, cfg):
@@ -327,16 +347,19 @@ def parse_args():
     sub.add_parser("snapshot", help="write a gzip copy of the database (used by the cloud run)").add_argument("out")
     dc = sub.add_parser("discover", help="find the career boards (Personio, Greenhouse, ...) of employers in the database")
     dc.add_argument("--limit", type=int, help="employers to look up (default: discovery.per_run in config.yaml)")
-    rf = sub.add_parser("refresh", help="sync + rank without the dashboard (the Windows task runs it every 2 hours)")
+    rf = sub.add_parser("refresh", help="sync + rank + mail check without the dashboard (the Windows task runs it "
+                                        "every 2 hours)")
     rf.add_argument("--port", type=int, default=8001, help="skipped while the dashboard listens on this port")
     rk = sub.add_parser("rank", help="AI ranking of open new jobs via Claude Code (your own login)")
     rk.add_argument("--limit", type=int, help="rank at most this many jobs")
     rk.add_argument("--all", action="store_true", help="rank again jobs that already have an AI rank")
     rk.add_argument("--model", help="Claude model (default: ranking.model in config.yaml, haiku)")
     rk.add_argument("--profile-dir", help=f"folder with the profile JSONs (default: {PROFILE_DIR.name})")
+    sub.add_parser("mail", help="read Outlook replies to your applications (Microsoft 365 connector, read only) "
+                                "and move the Pipeline cards")
     ap = sub.add_parser("apply", help="tailored CV + cover letter for one job via Claude Code (your own login)")
     ap.add_argument("job_id", type=int)
-    ap.add_argument("--model", choices=["sonnet", "opus"], help="default: applier.model in config.yaml")
+    ap.add_argument("--model", help="Claude model (default: applier.model in config.yaml)")
     ap.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"],
                     help="default: applier.effort in config.yaml")
     ap.add_argument("--lang", choices=["en", "de"], help="default: the job ad's language")
@@ -384,7 +407,7 @@ def main():
 COMMANDS = {"run": cmd_run, "inspect": cmd_inspect, "check-slugs": cmd_check_slugs, "top": cmd_top,
             "export": cmd_export, "status": cmd_status, "rescore": cmd_rescore, "backfill": cmd_backfill,
             "serve": cmd_serve, "clear": cmd_clear, "sync": cmd_sync, "snapshot": cmd_snapshot, "rank": cmd_rank,
-            "refresh": cmd_refresh, "discover": cmd_discover, "apply": cmd_apply, "apply-review": cmd_apply_review,
+            "refresh": cmd_refresh, "mail": cmd_mail, "discover": cmd_discover, "apply": cmd_apply, "apply-review": cmd_apply_review,
             "apply-rebuild": cmd_apply_rebuild, "apply-fill": cmd_apply_fill}
 
 

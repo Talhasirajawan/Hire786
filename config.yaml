@@ -252,10 +252,10 @@ sync:
 # Generate application: tailored CV + cover letter via Claude Code (`claude -p`) on this computer's own Claude
 # login (Pro/Max). Your profile: Settings › Application profile. Output: data/applications/ (git-ignored).
 applier:
-  model: opus             # opus | sonnet (the dashboard can pick per job; that model also answers and finishes the form)
+  model: claude-opus-5-6  # writes the CV and cover letter, answers and finishes the form. Full name on purpose: the
+                          # short name "opus" is whatever Opus the installed Claude Code knows (2.1.332: Opus 5.5)
   effort: high            # low | medium | high | xhigh | max: CV, cover letter, form answers and the form agent
-                          # (the dashboard offers Opus at high = this default, or at xhigh = extra high, per job)
-  timeout_seconds: 1200   # per Claude call (the form agent gets twice this); extra high effort thinks long
+  timeout_seconds: 1200   # per Claude call (the form agent gets twice this); high effort thinks long
   latex_cmd: ["%LOCALAPPDATA%/Programs/tectonic/tectonic.exe", "-X", "compile", "--keep-logs"]
   browser_path: ""        # Microsoft Edge for the HIRETRON browser ("" = the standard install path)
   browser_port: 9333      # local debugging port of the HIRETRON browser (127.0.0.1 only)
@@ -279,3 +279,19 @@ ranking:
   batch_size: 25          # jobs per Claude call
   desc_chars: 1500        # how much of each ad Claude reads
   auto_after_run: true    # rank new jobs by themselves: when the dashboard opens, after a cloud sync and a run
+
+# ----------------------------------------------------------------- Pipeline (Outlook mail)
+# Claude (your own login) reads the replies to your applications in your Outlook.com mailbox through the claude.ai
+# Microsoft 365 connector (claude.ai/customize/connectors, Personal account) and moves the cards on the dashboard's
+# Pipeline page: confirmation -> Applied, interview / test -> Interview, offer -> Offer, rejection -> Rejected.
+# Read only: the call gets the Outlook search / read tools and nothing else. Emails are kept in data/jobs.db only.
+# Runs while the dashboard is open, from the "Check mail now" button, from the "HIRETRON refresh" task and with
+# `python main.py mail`. Never in the GitHub cloud run.
+mail:
+  enabled: true
+  model: haiku            # reads and sorts the emails
+  effort: low
+  check_minutes: 120      # how often the open dashboard checks
+  since: "2026-12-01"     # the first check reads mail from this day on
+  overlap_hours: 24       # each check re-reads this much of the last one (emails already stored are skipped)
+  timeout_seconds: 900

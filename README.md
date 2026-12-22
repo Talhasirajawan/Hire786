@@ -34,45 +34,58 @@ was created using a Python installation that has since moved or been removed. Re
 ## Dashboard
 `python main.py serve` opens http://127.0.0.1:8001 (localhost only). Pages:
 
-- **Jobs**: status tabs (New, Shortlisted, Applied, Interviewing, Offer, Archived), search
-  (`playwright berlin -senior`), filters for language, work mode, seniority, source, minimum score, posted within,
-  skills, visa, notes, new in last run; sort; bulk status; per job: score breakdown, German-requirement reason,
-  notes, **Generate application** (tailored résumé and cover letter via the Claude applier); CSV export.
-- **Colors** (legend above the list): a violet stripe = top company, a green stripe and *New* = posted in the last
-  24 hours (no posting date: found in the last 24 hours), green *Few applicants* / grey count / amber *Over 100*
-  = how many applied (LinkedIn jobs only: its search card says "Be an early applicant", the job page the count; later
-  runs keep it current), status tags in their own color (Shortlisted orange, Applied blue, Interviewing teal, Offer
-  green), closed and archived jobs faded.
-- **Top companies**: jobs at big employers get a *Top company* badge, a filter and `scoring.top_company` points
-  (10). A company counts when it is on `companies/top.yaml` (`top:`; edit freely, then `main.py rescore`) or the
-  AI ranking rated it large (about 1,000+ employees); `not_top:` overrules both. Recruiters and job boards never count.
-- **Working student**: Werkstudent jobs, the same list and filters as Jobs. They are left out of Jobs, get no
-  student penalty, and the AI ranking judges them like any other job (internships and thesis
-  jobs stay in Jobs with the student penalty).
-- **Manual apply**: paste a job link from anywhere; see the applier section below.
-- **Filter Review**: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
-  Each reason has its color: too old grey, location blue, not a QA title teal, hardware / lab amber, your exclusion
-  rules red, agency violet, German required pink.
-- **Runs**: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
-  results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect
-  after the current request returns), and run history.
-- **Analytics**: totals, language / work mode / source / score / skill breakdowns, jobs per day.
+- **Jobs**: newest first under day headings (Today, Yesterday, Last 7 days ...), two tiles side by side. Click a job
+  and it opens on the right with the list in one column beside it; ✕ closes it and brings the two columns back.
+  - *Lists*: **To review** (new, English OK, not ruled out by the AI), **Saved**, **Not a fit**, **All jobs**. Jobs
+    you applied to are on the Pipeline page.
+  - *Tile*: the posting age on the left is the strongest color: solid green under 24 hours, soft green up to 3 days,
+    grey up to 7, only an outline when older ("found" = the ad names no date). Then title, company (★ = top company),
+    place, work mode, level, how many applied (LinkedIn jobs only: green *Few applicants*, amber from 100 on), the
+    AI's reason, and one number: the AI's fit, or the rules' score until the AI has read the job. Tags appear for
+    exceptions only (German required, language unclear, closed, maybe not QA).
+  - *Buttons*: **Generate application** (orange; outlined once you have applied), **Open posting**, and two icons, Save
+    and Not a fit. The job leaves the list, the next one opens, and the message offers **Undo**.
+  - *Side panel*: click a job for the full ad, notes, emails, language reason, score breakdown, Mark applied, Resume.
+  - *Language*: the filter, the tags, To review and the statistics use the AI's answer, and the rules only until the
+    AI has read the job. **English OK** includes jobs where German is only a plus (tag *German a plus*).
+  - *Filters*: search (`playwright berlin -senior`), work mode, level, date, language; **More filters** has source,
+    minimum score, skills, working student jobs, top companies, new in last run, found on 2+ sources, visa, notes,
+    not QA, closed. Active filters show as chips: click one to remove it.
+  - *⋯ menu*: select several jobs and change them together, export the list as CSV, rank with AI.
+  - **Add job link**: apply to a job you found somewhere else; see the applier section below.
+- **Pipeline**: your applications by stage (Applied, Interview, Offer, Rejected), moved by the replies in your
+  Outlook mailbox; see "Pipeline" below.
+- **Activity**:
+  - *Runs*: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
+    results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect
+    after the current request returns), and run history.
+  - *Filter Review*: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
+    Each reason has its color: too old grey, location blue, not a QA title teal, hardware / lab amber, your exclusion
+    rules red, agency violet, German required pink.
+  - *Statistics*: totals, language / work mode / source / score / skill breakdowns, jobs per day.
 - **Settings**:
-  - *Search*: keyword groups (add / remove / switch off), extra title words, skills, allowed locations.
-  - *Scoring*: German-requirement rules (ratio, minimum words, your own regex patterns for English OK / German
-    required / German likely), every score weight, a scoring lab for a pasted posting with the unsaved settings,
-    "Preview impact" on stored jobs before you save, and "Rescore all jobs now".
-  - *Exclusions*: agency drop, on-site, merge duplicates, blocked titles / companies (regex), penalty words.
-  - *Sources*: every source option and its API keys (written to `.env`).
-  - *Companies*: edit the `companies/*.yaml` lists, add a company with a form, check all feeds. A company with
+  - *Search*: keyword groups (add / remove / switch off), extra title words, skills, allowed locations, and what to
+    leave out: agency postings, on-site jobs, duplicates, titles / companies (regex), penalty words.
+  - *Sources*: every source option and its API keys (written to `.env`); the auto-run interval; the
+    `companies/*.yaml` lists: edit them, add a company with a form, check all feeds. A company with
     `enabled: false` is parked (kept in the list, not fetched); `country: DE` marks a German company whose
     office names are small towns the location filter does not know.
-  - *Automation*: auto-run interval.
-  - *Application profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
+  - *Scoring*: every score weight, German-requirement rules (ratio, minimum words, your own regex patterns for
+    English OK / German required / German likely), a scoring lab for a pasted posting with the unsaved settings,
+    "Preview impact" on stored jobs before you save, and "Rescore all jobs now".
+  - *My profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
     the applier; import a LaTeX CV to review before/after changes per file and save each file separately;
     **Restore defaults** brings back the original profiles. An education entry may have `"details": [...]` (for
     example a thesis title and topics); the CV prints them under the university. Mark a training that was not
     certified as "(trained)": the applier never calls it certified.
+
+**Top companies**: jobs at big employers get a ★, a filter and `scoring.top_company` points
+(10). A company counts when it is on `companies/top.yaml` (`top:`; edit freely, then `main.py rescore`) or the
+AI ranking rated it large (about 1,000+ employees); `not_top:` overrules both. Recruiters and job boards never count.
+
+**Working student jobs** (Werkstudent) have their own filter and are left out of the lists otherwise. They get no
+student penalty, and the AI ranking judges them like any other job (internships and thesis jobs stay in the lists
+with the student penalty).
 
 Saving settings writes `config.yaml` (comments are kept when `ruamel.yaml` is installed) and can rescore stored
 jobs; exclusion rules then also hide stored jobs that match. With `dashboard.auto_run_hours > 0` the dashboard runs
@@ -87,12 +100,13 @@ a fetch on that interval while it is open.
 | `rescore` | re-evaluate stored jobs after editing config.yaml (also hides jobs matching new exclusions) |
 | `backfill [--limit 200]` | fetch missing Bundesagentur descriptions, re-score, close agency postings |
 | `inspect SOURCE` / `check-slugs` | verify API shapes / company slugs |
-| `serve [--port 8001]` | open the local dashboard (filters, Open & apply, status buttons) |
+| `serve [--port 8001]` | open the local dashboard (jobs, applications, runs, settings) |
 | `export jobs.csv` | CSV export |
 | `rank [--limit N] [--all] [--model haiku]` | AI ranking of open new jobs with your Claude login (see below); `--all` ranks again |
 | `sync` / `snapshot FILE` | merge the cloud run's jobs into `data/jobs.db` / write the gzip copy the cloud run publishes |
 | `discover [--limit N]` | look up the career boards of employers in the database (the cloud run does this) |
-| `refresh [--port 8001]` | `sync` + `rank` without the dashboard (the Windows task below runs it); skipped while the dashboard is open |
+| `mail` | read the replies to your applications in Outlook (read only) and move the Pipeline cards (see below) |
+| `refresh [--port 8001]` | `sync` + `rank` + `mail` without the dashboard (the Windows task below runs it); skipped while the dashboard is open |
 | `clear` | delete every job, filter reject and run from the database (fresh start) |
 | `apply-fill <job id>` | fill the form open in the HIRETRON browser for that job (never submits) |
 
@@ -170,13 +184,12 @@ may refuse GitHub's servers; a source that fails never stops a run, and they sti
 Claude (Haiku by default, your own Claude Code login, as for the applier) reads the open new jobs in batches of 25 and
 says per job: software QA or not (factory, lab and hardware quality roles are not), how much German it needs, fit
 0-100 against your profile, and a one-line reason. Each job is ranked once and the answer is kept; the cloud sync
-never overwrites it. The dashboard sorts by **AI rank** (software QA without German first, then German a plus,
-then German required, each newest first, best fit first within a day; a job not ranked yet that the rules call
-English OK sorts with the first group, so new jobs never wait at the bottom), shows an AI pill on every card (hover
-for the reason) and hides jobs that are not QA (switch "Hide non-QA (AI)" off to see them).
+never overwrites it. The dashboard shows the fit and the reason on every tile, sorts by date (**Newest first**; within
+one time the better fit first) or by **Best fit first**, and leaves jobs that are not QA out of To review (More
+filters, "Hide jobs that are not QA"). A job not ranked yet stays in the list with the rules' score.
 
 Ranking starts by itself (`ranking.auto_after_run`) when the dashboard opens, after a cloud sync brings new jobs and
-after every dashboard run; also from the **Rank with AI (N)** button, or with `python main.py rank`; never in the
+after every dashboard run; also from the **Rank with AI (N)** in the ⋯ menu, or with `python main.py rank`; never in the
 GitHub cloud run. It saves after every batch; a Claude usage limit stops it with a message, and the next run goes
 on. With the dashboard closed, the Windows task **HIRETRON refresh** runs `main.py refresh` (sync, then rank)
 every 2 hours at :50, 30 minutes after the cloud run, while you are logged in; no window (`pythonw`), output in
@@ -197,8 +210,33 @@ After the jobs, Claude rates each new employer name once (large, mid, small, age
 sent, 50 per call) for the top-company check, and the jobs are rescored when new sizes came in
 (`ranking.rate_companies: false` turns this off).
 
+## Pipeline: where each application stands, from your Outlook mail
+The **Pipeline** page shows your applications in four columns: Applied, Interview, Offer, Rejected. Claude (Haiku,
+your own Claude Code login) reads the replies in your Outlook.com mailbox (the address on your CV) and moves the cards:
+a confirmation marks a job applied (also one you never marked), an interview or test invitation moves it to
+Interview, an offer to Offer, a rejection to Rejected. Each card shows when you applied, whether the employer
+replied, the next interview or test (day and time, Teams / Zoom link or address, who you meet), deadlines, the next
+step and the latest email; click a card for every reply (with a link that opens it in Outlook), your notes and the status buttons. A reply about
+an application you made outside HIRETRON gets its own card (*from email*). Jobs you marked "Not a fit" never show here.
+
+**Link Outlook once**: open https://claude.ai/customize/connectors, click **Connect** on Microsoft 365, choose
+**Personal account** and sign in with your Outlook.com address. Then restart Claude Code. HIRETRON needs no Outlook
+app, no Edge window and no Microsoft app registration.
+
+The mail is checked every 2 hours while the dashboard is open (`mail.check_minutes`), with **Check mail now**, by
+the Windows task **HIRETRON refresh** while the dashboard is closed, and with `python main.py mail`. The first check
+reads mail from `mail.since` (1 Dec 2026) on; each later one starts a day before the last (`mail.overlap_hours`),
+and an email already stored is skipped.
+
+Read only and locked down: the call gets the Outlook search and read tools only. Every Microsoft 365 tool that
+sends, replies, forwards, moves, labels, deletes or changes the calendar is denied by name, as are all plugin tools
+and the other claude.ai connectors; anything else is refused (`--permission-mode dontAsk`), hooks are off, and
+Claude is told to treat email text as data. What it finds (sender, subject, a one-line summary, times, links,
+names) is stored in `data/jobs.db` only; the cloud database never contains it. Claude sees the company, title and
+status of your applications to match the replies. Settings: `mail:` in config.yaml (`enabled: false` turns it off).
+
 ## Claude applier: one button from job to filled application
-**Generate application** on a job card does the whole application, on this computer's own Claude login (Pro or
+**Generate application** on a job does the whole application, on this computer's own Claude login (Pro or
 Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly limits):
 
 1. opens the job link in the HIRETRON browser (a separate Edge window with its own profile; your logins stay
@@ -253,7 +291,7 @@ that waits for your Submit keeps its window until the thank-you page shows or yo
 The card says which window a run is in. Each window runs its own Claude, so your plan's limits go about that many
 times faster while they all work.
 
-**Resume** (on the card once the job has an application): when the form shows a page HIRETRON missed, or you
+**Resume** (in the side panel once the job has an application): when the form shows a page HIRETRON missed, or you
 logged in or solved a captcha, open that page in the HIRETRON window and click Resume. Claude fills what is
 missing there (never what is already filled), finishes the rest as the form agent, then fills each later page
 you move on to and waits for your Submit again. It uses the CV and cover letter already made: no new CV, and nothing is submitted.
@@ -271,20 +309,19 @@ Files, one folder per company: `Applications/<Company>/<Job title> <date>/` with
 profile, when there are any) and `content.json` (git-ignored; set
 `applier.output_dir` to keep them elsewhere).
 
-**Manual apply** (its own page in the sidebar) does the same for a job found anywhere else: paste its link and press
-Apply. HIRETRON reads the page in the HIRETRON browser: title, company and location from the job data most job
+**Add job link** (on the Jobs page) does the same for a job found anywhere else: paste its link and press Generate
+application. HIRETRON reads the page in the HIRETRON browser: title, company and location from the job data most job
 sites embed (schema.org JobPosting), the ad from that data or the page text. It asks only for what the page does
 not show: the ad text (login wall, blocked, nearly empty or expired page) and / or the title and company. The job
-is added to your list (source Manual, Shortlisted; a link already in the list reuses that job) and Generate
-application starts. Below the box the page lists every job you added or applied to by link, newest first, each
-card with its progress, Ready and Stop controls (the same job's card in the Jobs list shows the same progress).
+is added to **Saved** (a link already in the list reuses that job) and opens beside the list with its progress. More
+filters, Source, "Added by link" lists every job you added this way.
 
 Setup:
 1. Install [Claude Code](https://code.claude.com) and log in once in a terminal (`claude`).
 2. Install Tectonic (one program, no admin rights): unzip the Windows release from
    https://github.com/tectonic-typesetting/tectonic/releases into `%LOCALAPPDATA%\Programs\tectonic\`, or set
    `applier.latex_cmd` in `config.yaml` to where it is. The first build downloads LaTeX packages once.
-3. Settings › Application profile: import your LaTeX CV (or fill the three profile files). Optional fields in
+3. Settings › My profile: import your LaTeX CV (or fill the three profile files). Optional fields in
    `personal_information.json`: `availability` / `availability_de` (printed in bold after the profile text),
    `work_permit` / `work_permit_de` (printed in the header and the letter when set).
 4. Optional: your signature as `data/applier/signature.png`.

@@ -9,6 +9,9 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
+
+import yaml
 
 import sys
 
@@ -598,6 +601,19 @@ class Claude(unittest.TestCase):
             self.run_claude(FakeRunner(stdout=json.dumps({"is_error": False, "result": "text only"})))
         self.assertIn("no structured output", str(err.exception))
 
+    def test_room_for_a_long_answer(self):
+        """Claude Code gives a model it does not know yet 32,000 output tokens; thinking counts too."""
+        ok = json.dumps({"is_error": False, "structured_output": {"a": 1}})
+        with patch.dict(os.environ):
+            os.environ.pop("CLAUDE_CODE_MAX_OUTPUT_TOKENS", None)
+            runner = FakeRunner(stdout=ok)
+            self.run_claude(runner)
+            self.assertEqual(runner.calls[0][1]["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "64000")
+            os.environ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "50000"  # the user's own setting wins
+            runner = FakeRunner(stdout=ok)
+            self.run_claude(runner)
+            self.assertEqual(runner.calls[0][1]["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "50000")
+
     def test_structured_output_returned(self):
         out = self.run_claude(FakeRunner(stdout=json.dumps({
             "is_error": False, "structured_output": {"headline": "QA"}, "usage": {"output_tokens": 9},
@@ -677,10 +693,14 @@ class Orchestrator(unittest.TestCase):
         return run.generate(job, cfg=self.cfg, profile_dir=self.profiles, data_dir=self.data,
                             claude_run=fake or FakeClaude(), compile=compile or FakeCompile([2]), today=TODAY, **kw)
 
-    def test_applying_defaults_to_opus_at_high_effort(self):
-        s = run.settings({})
-        self.assertEqual((s["model"], s["effort"]), ("opus", "high"))
-        self.assertGreaterEqual(int(s["timeout_seconds"]), 1200)  # extra high effort thinks long
+    def test_applying_uses_opus_5_6_at_high_effort(self):
+        """The full model name: the short name "opus" is whatever Opus the installed Claude Code knows (2.1.332:
+        Opus 5.5)."""
+        shipped = yaml.safe_load((Path(__file__).resolve().parents[1] / "config.yaml").read_text(encoding="utf-8"))
+        for cfg in ({}, shipped):
+            s = run.settings(cfg)
+            self.assertEqual((s["model"], s["effort"]), ("claude-opus-5-6", "high"))
+            self.assertGreaterEqual(int(s["timeout_seconds"]), 1200)  # high effort thinks long
 
     def test_parallel_runs_keep_every_index_entry(self):
         """Up to three applications run at once (one per HIRETRON window): each adds its folder to index.json, and
@@ -709,7 +729,7 @@ class Orchestrator(unittest.TestCase):
         self.assertEqual(folder, self.out / "Zeta & Co" / "QA Automation Engineer 2026-12-02")
         self.assertEqual(run.index(self.data), {"7": str(folder)})
         saved = run.load(7, self.data)
-        self.assertEqual(saved["model"], "opus")
+        self.assertEqual(saved["model"], "claude-opus-5-6")
         self.assertEqual(saved["labels"], {"w0": "Acme GmbH · QA Engineer", "w1": "Beta Inc. · Junior Tester",
                                            "p0": "Test Library"})
         self.assertEqual(saved["content"]["work"][0]["bullets"][2]["status"], "new")

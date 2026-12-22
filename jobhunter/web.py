@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
-from . import ranking, scoring
+from . import mailwatch, ranking, scoring
 from .cv_import import merge_application_profiles
 from .core import Http, Job, applicant_level, content_key, norm_url, now_iso, redact, strip_tracking
 from .db import DB, MAIN_LIST
@@ -55,7 +55,8 @@ SORTS = {"ai": ("CASE WHEN ai_qa='yes' AND ai_german='none' THEN 0 WHEN ai_qa IS
                "WHEN ai_qa='yes' AND ai_german='nice' THEN 1 WHEN ai_qa='yes' THEN 2 WHEN ai_qa='no' THEN 4 ELSE 3 END, "
                "substr(COALESCE(NULLIF(posted,''), first_seen), 1, 10) DESC, COALESCE(ai_fit, -1) DESC, score DESC"),
          "score": "score DESC, COALESCE(NULLIF(posted,''), first_seen) DESC",
-         "newest": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
+         "newest": "COALESCE(NULLIF(posted,''), first_seen) DESC, COALESCE(ai_fit, -1) DESC, score DESC",
+         "fit": "COALESCE(ai_fit, -1) DESC, score DESC, COALESCE(NULLIF(posted,''), first_seen) DESC",
          "posted": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
          "company": "company COLLATE NOCASE, score DESC"}
 
@@ -331,10 +332,46 @@ def _job_dict(r):
         "top_company": bool(r["top_company"]) if "top_company" in r.keys() else False,
         "score": r["score"], "status": r["status"], "sources": r["sources"],
         "first_seen": r["first_seen"] or "", "first_seen_ts": r["first_seen"] or "",
+        "applied_at": r["applied_at"] if "applied_at" in r.keys() else None,
         "closed": bool(r["closed"]), "has_notes": bool(r["notes"]), "has_description": bool(r["description"]),
         **{k: (r[k] if k in r.keys() else None) for k in ("ai_qa", "ai_german", "ai_fit", "ai_reason")},
         "applicants": applicants, "applicants_level": applicant_level(applicants),  # LinkedIn's note, else ""
     }
+
+
+PIPELINE_COLUMNS = ("applied", "interview", "offer", "rejected")
+
+
+def pipeline(db, now=None):
+    """The Pipeline page: the applications per stage, each with its emails (newest first), the next interview or
+    test still to come (`next_event`), whether the employer confirmed it (any reply counts) and when it was sent."""
+    now = now or datetime.now(timezone.utc)
+    events = db.mail_events_by_job()
+    cols = {k: [] for k in PIPELINE_COLUMNS}
+    for r in db.pipeline_rows():
+        emails = events.get(r["id"], [])
+        upcoming = []
+        for e in emails:
+            try:
+                if e["event_at"] and mailwatch._iso(e["event_at"]) >= now - timedelta(hours=2):
+                    upcoming.append((mailwatch._iso(e["event_at"]), e))
+            except ValueError:
+                pass
+        cols[r["status"]].append({
+            **_job_dict(r), "applied_at": r["applied_at"], "emails": emails,
+            "confirmed": bool(emails),
+            "next_event": min(upcoming, key=lambda x: x[0])[1] if upcoming else None,
+        })
+    return {"columns": cols, "unmatched": db.unmatched_mail()}
+
+
+# Can you apply without German? 1 / 0 / NULL = unclear. The AI's answer counts ("nice" = German is only a plus), the rules
+# only until the AI has read the job; the same order as the tag on the tile (jobChips in app.js)
+ENGLISH = "(CASE ai_german WHEN 'none' THEN 1 WHEN 'nice' THEN 1 WHEN 'required' THEN 0 ELSE english_ok END)"
+# Dashboard lists that are more than one status: "To review" = new jobs worth a look (English OK, not ruled out by the
+# AI); "Not a fit" = jobs you passed on, without the ones an employer rejected (those are in the Pipeline)
+TO_REVIEW = f"status='new' AND {ENGLISH}=1 AND COALESCE(ai_qa,'')<>'no'"
+PASSED = "status='rejected' AND applied_at IS NULL"
 
 
 def query_jobs(db, p):
@@ -343,7 +380,9 @@ def query_jobs(db, p):
     where, args = [view], []
     if p.get("closed") != "1":
         where.append("closed=0")
-    if p.get("status") and p["status"] != "all":
+    if p.get("status") == "passed":
+        where.append(PASSED)
+    elif p.get("status") and p["status"] != "all":
         where.append("status=?")
         args.append(p["status"])
     r = p.get("remote", "any")
@@ -354,13 +393,13 @@ def query_jobs(db, p):
         args.append(r)
     e = p.get("english", "any")
     if e == "ok":
-        where.append("english_ok=1")
+        where.append(f"{ENGLISH}=1")
     elif e == "ok_or_unknown":
-        where.append("(english_ok IS NULL OR english_ok=1)")
+        where.append(f"COALESCE({ENGLISH},1)=1")
     elif e == "unknown":
-        where.append("english_ok IS NULL")
+        where.append(f"{ENGLISH} IS NULL")
     elif e == "german":
-        where.append("english_ok=0")
+        where.append(f"{ENGLISH}=0")
     if p.get("seniority") and p["seniority"] != "any":
         where.append("seniority=?")
         args.append(p["seniority"])
@@ -432,6 +471,8 @@ def query_jobs(db, p):
     for row in db.con.execute(f"SELECT status, COUNT(*) c FROM jobs WHERE closed=0 AND {view} GROUP BY status"):
         counts[row["status"]] = row["c"]
     counts["all"] = sum(counts.values())
+    for name, cond in (("review", TO_REVIEW), ("passed", PASSED)):
+        counts[name] = db.con.execute(f"SELECT COUNT(*) c FROM jobs WHERE closed=0 AND {view} AND {cond}").fetchone()["c"]
     return {"jobs": [_job_dict(x) for x in rows], "counts": counts, "total": total}
 
 
@@ -442,7 +483,7 @@ def job_detail(db, cfg, job_id):
     j = scoring.enrich(Job.from_row(r), cfg, db.company_sizes())
     return {**_job_dict(r), "description": (r["description"] or "")[:12000], "notes": r["notes"] or "",
             "breakdown": scoring.explain(j, cfg), "german_reason": j.german_reason, "detected_language": j.language,
-            "rescored": j.score}
+            "rescored": j.score, "emails": db.mail_events_by_job().get(job_id, [])}
 
 
 def lab(cfg, body):
@@ -489,7 +530,7 @@ def stats(db):
         "by_source": q("SELECT CASE WHEN INSTR(source, ':') > 0 THEN SUBSTR(source, 1, INSTR(source, ':') - 1) "
                        "ELSE source END k, COUNT(*) c, ROUND(AVG(score),1) avg FROM jobs WHERE closed=0 "
                        "GROUP BY 1 ORDER BY 2 DESC"),
-        "by_language": q("SELECT CASE english_ok WHEN 1 THEN 'English OK' WHEN 0 THEN 'German required' "
+        "by_language": q(f"SELECT CASE {ENGLISH} WHEN 1 THEN 'English OK' WHEN 0 THEN 'German required' "
                          "ELSE 'Language unclear' END k, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY 1 ORDER BY 2 DESC"),
         "by_remote": q("SELECT remote k, COUNT(*) c FROM jobs WHERE closed=0 GROUP BY 1 ORDER BY 2 DESC"),
         "by_status": q("SELECT status k, COUNT(*) c FROM jobs GROUP BY 1 ORDER BY 2 DESC"),
@@ -785,10 +826,11 @@ class ApplicationWindows:
 
 
 def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
-                application_profile_dir=None, browser_actions=None, rank_claude_run=None):
+                application_profile_dir=None, browser_actions=None, rank_claude_run=None, mail_claude_run=None):
     store = ConfigStore(cfg, cfg_path)
     runner = Runner(store, http_factory)
     sched = AutoRun(store, runner)
+    mail = mailwatch.MailWatcher(store.load, claude_run=mail_claude_run)  # the Pipeline page's Outlook checks
     profile_dir = Path(application_profile_dir) if application_profile_dir else (
         Path(__file__).resolve().parent.parent / "profile"
     )
@@ -822,6 +864,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
     if auto_run:
         sched.start()
         cloud.start()
+        mail.begin()
 
     class H(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype="application/json", extra=None):
@@ -862,13 +905,9 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             if description:
                 desc_path.parent.mkdir(parents=True, exist_ok=True)
                 desc_path.write_text(description, encoding="utf-8")
-            settings = applier.settings(c)
-            model = body.get("model") if body.get("model") in ("sonnet", "opus") else settings["model"]
-            effort = body.get("effort") if body.get("effort") in ("high", "xhigh") else settings["effort"]  # the picker
             args = [app_python(project_root), "-u", str(project_root / "main.py"),
                     "--config", str(Path(cfg_path).resolve()) if cfg_path else "config.yaml",
-                    "apply", str(job_id), "--model", model, "--effort", effort, "--profile-dir", str(profile_dir),
-                    "--auto"]
+                    "apply", str(job_id), "--profile-dir", str(profile_dir), "--auto"]
             if body.get("resume") is True:  # Resume: the page open in the HIRETRON window, no new CV
                 args.append("--resume")
             if body.get("lang") in ("en", "de"):
@@ -998,6 +1037,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     return self._json({"jobs": self._mark_applications(c, [_job_dict(r) for r in rows])})
                 if u.path == "/api/job":
                     d = job_detail(self._db(c), c, int(qs.get("id", 0)))
+                    if d:
+                        self._mark_applications(c, [d])
                     return self._json(d or {"error": "not found"}, 200 if d else 404)
                 if u.path == "/api/browser/page":
                     return self._browser(c, lambda a: a.page())
@@ -1043,6 +1084,10 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     return self._json({**runner.status(qs.get("after", 0)), "sync": cloud.state})
                 if u.path == "/api/rank":
                     return self._json({**ranker.status(), "enabled": bool(ranking.settings(c)["enabled"])})
+                if u.path == "/api/pipeline":
+                    return self._json({**pipeline(self._db(c)), "mail": mail.status()})
+                if u.path == "/api/mail":
+                    return self._json(mail.status())
                 if u.path == "/api/stats":
                     return self._json(stats(self._db(c)))
                 if u.path == "/api/companies":
@@ -1074,13 +1119,19 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             try:
                 c = store.load()
                 if path == "/api/status":
-                    if body.get("status") not in STATUSES:
+                    undo = body.get("restore")  # the "before" of an earlier change: the page's Undo
+                    if any(s not in STATUSES for s in ([b["status"] for b in undo] if undo else [body.get("status")])):
                         return self._send(400, '{"error":"bad status"}')
-                    ids = body.get("ids") or [body["id"]]
                     db = self._db(c)
-                    n = sum(db.set_status(int(i), body["status"]) for i in ids)
+                    if undo:
+                        n = sum(db.restore_status(b) for b in undo)
+                        db.commit()
+                        return self._json({"updated": n})
+                    ids = [int(i) for i in body.get("ids") or [body["id"]]]
+                    before = db.statuses(ids)
+                    n = sum(db.set_status(i, body["status"]) for i in ids)
                     db.commit()
-                    return self._json({"updated": n})
+                    return self._json({"updated": n, "before": before})
                 if path == "/api/notes":
                     db = self._db(c)
                     n = db.set_notes(int(body["id"]), str(body.get("notes", ""))[:5000])
@@ -1210,6 +1261,12 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                                       200 if ok else 409)
                 if path == "/api/rank/stop":
                     return self._json({"stopping": ranker.stop()})
+                if path == "/api/mail/check":
+                    if not mailwatch.settings(c)["enabled"]:
+                        return self._json({"error": "Mail checks are off (mail.enabled in config.yaml)"}, 409)
+                    ok = mail.start()
+                    return self._json({"started": ok, "reason": "" if ok else "A mail check is already running"},
+                                      200 if ok else 409)
                 if path == "/api/db/clear":
                     if runner.state["running"]:
                         return self._json({"error": "cannot clear database while a pipeline run is in progress"}, 409)
@@ -1325,11 +1382,15 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         def log_message(self, *a):  # keep the console quiet
             pass
 
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)  # localhost only
-    srv.daemon_threads = True
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        request_queue_size = 64  # default 5: with several tabs open Windows refuses the connections that do not fit
+
+    srv = Server(("127.0.0.1", port), H)  # localhost only
     srv.runner = runner
     srv.ranker = ranker
     srv.cloud = cloud
+    srv.mail = mail
     return srv
 
 

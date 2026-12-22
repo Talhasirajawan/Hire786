@@ -16,6 +16,8 @@ from . import style
 PROMPT = Path(__file__).parent / "prompt.md"
 MAX_DESCRIPTION = 12000
 SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# Claude Code gives a model newer than itself only 32,000 output tokens, thinking included.
+MAX_OUTPUT_TOKENS = "64000"
 # Claude does not need these to write; the program prints them from the profile.
 NOT_SENT = ("email", "phone", "linkedin", "github", "portfolio")
 
@@ -173,22 +175,34 @@ def request_text(facts, job, lang, bank_lines, new_lines=False):
     }, ensure_ascii=False, indent=1)
 
 
-def command(model, effort, schema_path, system_path, mcp_config=None, allowed_tools=None):
+def command(model, effort, schema_path, system_path, mcp_config=None, allowed_tools=None, connectors=False,
+            disallowed_tools=None):
     """The isolated call. With mcp_config / allowed_tools the call also gets those MCP tools (the form agent: the
-    Playwright browser tool only); built-in tools (shell, files, web) stay off either way."""
+    Playwright browser tool only); built-in tools (shell, files, web) stay off either way.
+
+    connectors=True (the mail check, jobhunter/mailwatch.py): the claude.ai connectors (Microsoft 365) load only with
+    the user's settings, so neither --strict-mcp-config nor --setting-sources "" may be passed. The call is locked
+    down instead: dontAsk refuses every tool not in allowed_tools (whatever defaultMode the user set), hooks are off
+    (no plugin hook sees what the call reads) and disallowed_tools are removed from the context."""
     cmd = ["claude", "-p", "--model", model, "--effort", effort, "--output-format", "json",
-           "--json-schema", Path(schema_path).read_text(encoding="utf-8"),
-           "--tools", "", "--strict-mcp-config"]
+           "--json-schema", Path(schema_path).read_text(encoding="utf-8"), "--tools", ""]
+    if connectors:
+        cmd += ["--permission-mode", "dontAsk", "--settings", json.dumps({"disableAllHooks": True})]
+    else:
+        cmd += ["--strict-mcp-config"]
     if mcp_config:
         cmd += ["--mcp-config", str(mcp_config)]
     if allowed_tools:
         cmd += ["--allowedTools", ",".join(allowed_tools)]
-    return cmd + ["--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
-                  "--system-prompt-file", str(system_path)]
+    if disallowed_tools:
+        cmd += ["--disallowedTools", ",".join(disallowed_tools)]
+    if not connectors:
+        cmd += ["--setting-sources", ""]
+    return cmd + ["--disable-slash-commands", "--no-session-persistence", "--system-prompt-file", str(system_path)]
 
 
 def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system=None, schema=None,
-        mcp_config=None, allowed_tools=None, cwd=None):
+        mcp_config=None, allowed_tools=None, cwd=None, connectors=False, disallowed_tools=None):
     """Run Claude once (default: the CV / letter prompt and schema). Returns {"content": structured output, "usage": ..., "cost_usd": ...}; raises ClaudeError
     with Claude's own message (usage limit, login) when the call fails."""
     workdir = Path(workdir)
@@ -199,9 +213,11 @@ def run(stdin, *, model, effort, timeout, workdir, runner=subprocess.run, system
     # an empty folder (no CLAUDE.md); the form agent gets the job's application folder instead: its browser tool may
     # upload files only from there, so the CV and cover letter can be attached and nothing else
     cwd = Path(cwd) if cwd else Path(tempfile.mkdtemp(prefix="claude_cwd_", dir=workdir))
-    cmd = command(model, effort, schema_path, system_path, mcp_config=mcp_config, allowed_tools=allowed_tools)
+    cmd = command(model, effort, schema_path, system_path, mcp_config=mcp_config, allowed_tools=allowed_tools,
+                  connectors=connectors, disallowed_tools=disallowed_tools)
     cmd[0] = shutil.which("claude") or "claude"
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
+    env.setdefault("CLAUDE_CODE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)
     kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
     try:
         r = runner(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(cwd),

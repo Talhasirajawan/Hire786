@@ -43,7 +43,7 @@ function initTheme(){
 initTheme();
 
 /* ================================================================ TOAST / ERROR CENTER */
-function toast(msg, isErr=false){
+function toast(msg, isErr=false, action=null){  // action: {label, run} = a button in the message (Undo)
   const c = $("toast-container");
   const t = el("div", "toast" + (isErr ? " err" : " ok"));
   
@@ -55,6 +55,11 @@ function toast(msg, isErr=false){
   cnt.appendChild(el("div", "", msg));
   t.appendChild(cnt);
   
+  if(action){
+    const b = el("button", "link", action.label);
+    b.onclick = () => { t.remove(); action.run(); };
+    t.appendChild(b);
+  }
   const close = el("button", "toast-close", "×");
   close.title = "Dismiss";
   close.onclick = () => {
@@ -73,7 +78,7 @@ function toast(msg, isErr=false){
         t.style.transform = "translateY(10px) scale(0.95)";
         setTimeout(() => t.remove(), 200);
       }
-    }, 4500);
+    }, action ? 8000 : 4500);
   }
 }
 
@@ -123,82 +128,77 @@ const fmtTime = t => {
 /* ================================================================ DISPLAY LABELS */
 // The words the page shows for stored values, in one place so every view uses the same terms.
 const LABELS = {
-  status: {new: "New", interested: "Shortlisted", applied: "Applied", interview: "Interviewing", offer: "Offer",
-           rejected: "Archived"},
+  status: {new: "New", interested: "Saved", applied: "Applied", interview: "Interview", offer: "Offer", rejected: "Rejected"},
   remote: {remote: "Remote", hybrid: "Hybrid", onsite: "On-site", unknown: "Work mode unknown"},
   seniority: {unspecified: "Mid-level", junior: "Junior", senior: "Senior", very_senior: "Lead and above",
               student: "Student / intern", working_student: "Working student"},
   german: {required: "required", likely: "likely required", plus: "a plus", no: "not required",
            unlikely: "unlikely", unknown: "unknown"},
+  ai_german: {none: "not needed (AI)", nice: "a plus (AI)", required: "required (AI)"},
   language: {de: "German", en: "English", mixed: "Mixed", unknown: "Unknown"},
 };
 const labelOf = (kind, value) => (LABELS[kind] || {})[value] ?? value ?? "";
 
 /* ================================================================ NAVIGATION */
+// Four pages. Names stored by older versions open the page (and tab) that holds their content now.
+const VIEWS = ["jobs", "pipeline", "activity", "settings"];
+const MOVED = {students: ["jobs"], manual: ["jobs"], run: ["activity", "runs"], review: ["activity", "review"],
+               stats: ["activity", "stats"]};
 let currentView = store.get("view", "jobs");
-if(!Array.from(document.querySelectorAll("#main-nav button"))
-  .some(button => button.dataset.view === currentView)){
-  currentView = "jobs";
+if(MOVED[currentView]){
+  if(MOVED[currentView][1]) store.set("activityTab", MOVED[currentView][1]);
+  currentView = MOVED[currentView][0];
 }
-function initNav(){
-  const navBtns = document.querySelectorAll("#main-nav button");
-  navBtns.forEach(btn => {
-    btn.onclick = () => switchView(btn.dataset.view);
-  });
-}
-// The Working student view is the Jobs view with students=1 (own list, same filters and cards)
-function jobsLike(v){ return v === "jobs" || v === "students"; }
+if(!VIEWS.includes(currentView)) currentView = "jobs";
+
+document.querySelectorAll("#main-nav button").forEach(b => { b.onclick = () => switchView(b.dataset.view); });
 function switchView(k){
+  if(k !== currentView) hidePanel();
   currentView = k;
   store.set("view", k);
+  $("shell").dataset.view = k;
   document.querySelectorAll("#main-nav button").forEach(b => {
     b.classList.toggle("active", b.dataset.view === k);
+    if(b.dataset.view === k) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
-  // Show filter panel only in jobs view
-  const fp = document.getElementById("sidebar-filters");
-  const sep = document.getElementById("filter-sep");
-  if(fp){ fp.style.display = jobsLike(k) ? "" : "none"; }
-  if(sep){ sep.style.display = jobsLike(k) ? "" : "none"; }
-  $("filter-fab").style.display = jobsLike(k) ? "" : "none";  // "" = CSS decides (shown only when collapsed)
-  document.querySelectorAll(".yt-main > .view").forEach(v => {
-    v.classList.toggle("active", v.id === "v-" + (k === "students" ? "jobs" : k));
-  });
-  if(jobsLike(k)) loadJobs(true);
-  if(k === "review") loadRelevanceReview(true);
-  if(k === "manual") loadManualJobs();
-  if(k === "stats") loadStats();
-  if(k === "run") loadHistory();
-  if(k === "settings") {
-    initSettingsSubnav();
-    labRun();
-    loadCompanies();
-  }
+  VIEWS.forEach(v => $("v-" + v).classList.toggle("active", v === k));
+  $("main").scrollTop = 0;
+  if(k === "jobs") loadJobs(true);
+  if(k === "pipeline") loadPipeline();
+  if(k === "activity") ACTIVITY.show();
+  if(k === "settings") SETTINGS.show();
 }
-initNav();
 
-/* ================================================================ SETTINGS SUB-NAV */
-const SECTIONS = ["search", "ranking", "exclusions", "sources", "companies", "alerts", "application-profile"];
-let currentSettingsTab = store.get("settingsTab", "search");
-function initSettingsSubnav(){
-  const tabBtns = document.querySelectorAll("#settings-nav button");
-  tabBtns.forEach(btn => {
-    btn.onclick = () => switchSettingsTab(btn.dataset.tab);
-  });
-  switchSettingsTab(currentSettingsTab);
+// The tab bar of a page: one tab open at a time, remembered. `load[tab]` runs each time the tab is shown.
+function subTabs(navId, prefix, storeKey, load, moved={}){
+  const btns = [...document.querySelectorAll(`#${navId} button`)], tabs = btns.map(b => b.dataset.tab);
+  const T = {
+    current: store.get(storeKey, tabs[0]),
+    show(tab=T.current){
+      tab = moved[tab] || tab;
+      if(!tabs.includes(tab)) tab = tabs[0];
+      T.current = tab;
+      store.set(storeKey, tab);
+      btns.forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      tabs.forEach(t => $(prefix + t).classList.toggle("active", t === tab));
+      if(load[tab]) load[tab]();
+    }
+  };
+  btns.forEach(b => { b.onclick = () => T.show(b.dataset.tab); });
+  return T;
 }
-function switchSettingsTab(tab){
-  if(!SECTIONS.includes(tab)) tab = "search";  // e.g. a section id stored by an older version
-  currentSettingsTab = tab;
-  store.set("settingsTab", tab);
-  document.querySelectorAll("#settings-nav button").forEach(b => {
-    b.classList.toggle("active", b.dataset.tab === tab);
-  });
-  document.querySelectorAll(".settings-section").forEach(s => {
-    s.classList.toggle("active", s.id === "st-" + tab);
-  });
-  if(tab === "application-profile") loadApplicationProfiles();
-  if(tab === "ranking") labRun();
-}
+const ACTIVITY = subTabs("activity-nav", "av-", "activityTab",
+  {runs: () => loadHistory(), review: () => loadRelevanceReview(true), stats: () => loadStats()});
+const SETTINGS = subTabs("settings-nav", "st-", "settingsTab",
+  {sources: () => loadCompanies(), ranking: () => labRun(), "application-profile": () => loadApplicationProfiles()},
+  {exclusions: "search", companies: "sources", alerts: "sources"});
+$("runpill").onclick = () => { switchView("activity"); ACTIVITY.show("runs"); };
+
+// Dropdown panels (<details class="pop">): a click elsewhere or Escape closes them
+document.addEventListener("click", e => {
+  document.querySelectorAll("details.pop[open]").forEach(d => { if(!d.contains(e.target)) d.open = false; });
+});
+document.querySelectorAll(".menu button").forEach(b => b.addEventListener("click", () => { b.closest("details").open = false; }));
 
 /* ================================================================ APPLICATION PROFILE JSON */
 const APPLICATION_PROFILE_FILES = ["personal_information", "profile_data", "experience_data"];
@@ -495,7 +495,7 @@ $("sb-save").onclick = async () => {
       const d = await api("/api/config", {config: CFG, rescore: $("sb-rescore").checked});
       toast("Settings saved" + (d.rescored !== undefined ? ` · rescored ${d.rescored} jobs` : ""));
       (d.warnings || []).forEach(w => toast(w, true));
-      if(jobsLike(currentView)) loadJobs(true);
+      if(currentView === "jobs") loadJobs(true);
     }
     await loadConfig();  // fresh key status chips and saved state
   } catch(e){
@@ -694,7 +694,8 @@ const SRC = {  // name, one-line note, .env keys it needs
   stepstone: ["StepStone", "stepstone.de search results."],
   xing: ["XING", "xing.com job search."],
   englishjobs: ["EnglishJobs.de", "English-language jobs in Germany."],
-  manual: ["Manual", "Jobs you added with Manual apply (a pasted link)."],
+  manual: ["Added by link", "Jobs you added with Add job link."],
+  email: ["Outlook reply", "Applications made outside HIRETRON, known from the reply."],
   ats_greenhouse: ["Greenhouse", "Company feed: career boards of the Greenhouse companies under Companies."],
   ats_lever: ["Lever", "Company feed: career boards of the Lever companies under Companies."],
   ats_personio: ["Personio", "Company feed: career boards of the Personio companies under Companies."],
@@ -738,8 +739,8 @@ function sourceRow(s){
   generic(body, "sources." + s, ["enabled"]);
   (keys || []).forEach(k => keyField(body, k));
   if(s.startsWith("ats_")){  // company feeds: one per platform (ats_greenhouse ...)
-    const a = el("button", "btn sm ghost", "Edit company list");
-    a.onclick = () => switchSettingsTab("companies");
+    const a = el("button", "btn sm", "Edit company list");
+    a.onclick = () => { $("companies-card").open = true; $("companies-card").scrollIntoView({behavior: "smooth"}); };
     body.appendChild(a);
   }
   chev.onclick = () => r.classList.toggle("open");
@@ -775,15 +776,8 @@ function buildSettings(){
   const roles = CFG.roles = CFG.roles || {active: []};
   roles.active = roles.active || [];
   Object.keys(roles).filter(k => k !== "active").forEach(k => {
-    const box = el("div", "card");
-    box.style.background = "var(--surface-subtle)";
-    box.style.marginBottom = "10px";
-    
-    const head = el("div", "row between");
-    head.style.display = "flex";
-    head.style.justifyContent = "space-between";
-    head.style.alignItems = "center";
-    
+    const box = el("div", "role");
+    const head = el("div", "role-head");
     const l = el("div", "sw-line");
     l.appendChild(switchEl(roles.active.includes(k), on => {
       roles.active = on ? [...new Set([...roles.active, k])] : roles.active.filter(x => x !== k);
@@ -792,7 +786,7 @@ function buildSettings(){
     l.appendChild(el("b", "", k.toUpperCase()));
     head.appendChild(l);
     
-    const del = el("button", "btn sm ghost danger", "Delete group");
+    const del = el("button", "btn sm danger", "Delete group");
     del.onclick = () => {
       if(!confirm(`Delete keyword group "${k}"?`)) return;
       delete roles[k];
@@ -804,7 +798,6 @@ function buildSettings(){
     box.appendChild(head);
     
     const f = el("div", "field");
-    f.style.marginTop = "8px";
     box.appendChild(f);
     tagList(f, "roles." + k, {});
     R.appendChild(box);
@@ -860,14 +853,14 @@ function buildSettings(){
 
   // Source filter
   const fs = $("f-source");
-  const cur = fs.value;
   fs.innerHTML = '<option value="any">All sources</option>';
-  META.sources.filter(s => !!((CFG.sources || {})[s] || {}).enabled).forEach(s => {
+  [...META.sources.filter(s => !!((CFG.sources || {})[s] || {}).enabled), "manual"].forEach(s => {
     const o = el("option", "", sourceLabel(s));
     o.value = s;
     fs.appendChild(o);
   });
-  fs.value = cur || "any";
+  fs.value = F.source;
+  if(fs.selectedIndex < 0) fs.value = F.source = "any";  // that source is switched off now
   (META.warnings || []).forEach(w => toast(w, true));
 }
 
@@ -881,102 +874,108 @@ $("addrole").onclick = () => {
   changed();
 };
 
-/* ================================================================ JOBS LOGIC */
-const STABS = [...Object.entries(LABELS.status), ["all", "All"]];
+/* ================================================================ JOBS: lists and filters */
+// The lists above the jobs. `status` and `count` as /api/jobs knows them; english / ai_hide = where that list's filters
+// start: To review shows only jobs worth a look, the other lists show everything they hold.
+const LISTS = {
+  new: {label: "To review", status: "new", count: "review", english: "ok", ai_hide: true},
+  interested: {label: "Saved", status: "interested", count: "interested", english: "any", ai_hide: false},
+  passed: {label: "Not a fit", status: "passed", count: "passed", english: "any", ai_hide: false},
+  all: {label: "All jobs", status: "all", count: "all", english: "any", ai_hide: false},
+};
 const FDEF = {
-  q: "", english: "any", remote: "any", seniority: "any",
-  source: "any", min_score: 0, days: "0", last_run: false, multi_source: false,
-  visa: false, top: false, notes: false, closed: false, ai_hide: true, sort: "ai", skills: []
+  q: "", remote: "any", seniority: "any", source: "any", min_score: 0, days: "0", students: false, last_run: false,
+  multi_source: false, visa: false, top: false, notes: false, closed: false, sort: "newest", skills: [], list: {}
 };
+const PER_LIST = ["english", "ai_hide"];  // filters whose default depends on the list; choices are kept per list
+let F = Object.assign({}, FDEF, store.get("filters2", {})),
+    jobStatus = store.get("jobList", "new"),
+    shown = [], jobsTotal = 0, selected = new Set(), selecting = false, topSkills = [], skillsAll = false;
+if(!LISTS[jobStatus]) jobStatus = "new";
 
-let F = Object.assign({}, FDEF, store.get("filters", {})),
-    jobStatus = store.get("jobStatus", "new"),
-    offset = 0, shown = [], selected = new Set(), openCards = new Set(), topSkills = [];
-// AI ranking arrived after filters were saved: switch saved filters to AI rank once
-if(!store.get("aiRankDefault", false)){
-  F.sort = "ai";
-  F.ai_hide = true;
-  store.set("filters", F);
-  store.set("aiRankDefault", true);
+const fdef = k => PER_LIST.includes(k) ? LISTS[jobStatus][k] : FDEF[k];
+const fget = k => PER_LIST.includes(k) ? ((F.list[jobStatus] || {})[k] ?? LISTS[jobStatus][k]) : F[k];
+function fset(k, v){
+  if(PER_LIST.includes(k)) F.list = {...F.list, [jobStatus]: {...F.list[jobStatus], [k]: v}};
+  else F[k] = v;
 }
 
-const FIDS = ["q", "source", "min_score", "days", "last_run", "multi_source", "visa", "top", "notes", "closed", "ai_hide",
-  "sort"];
 const CHOICES = {
-  remote: [["any", "Any"], ["remote_hybrid", "Remote or hybrid"], ["remote", "Remote"], ["hybrid", "Hybrid"], ["onsite", "On-site"]],
-  seniority: [["any", "Any"], ["unspecified", "Mid-level"], ["senior", "Senior"], ["junior", "Junior"],
-    ["very_senior", "Lead and above"], ["student", "Student / intern"]]
+  remote: [["any", "Any work mode"], ["remote_hybrid", "Remote or hybrid"], ["remote", "Remote"], ["hybrid", "Hybrid"],
+           ["onsite", "On-site"]],
+  seniority: [["any", "Any level"], ["unspecified", "Mid-level"], ["senior", "Senior"], ["junior", "Junior"],
+              ["very_senior", "Lead and above"], ["student", "Student / intern"]]
 };
-let skillsAll = false;  // "+N more" pressed
+Object.entries(CHOICES).forEach(([k, options]) => options.forEach(([v, label]) => {
+  const o = el("option", "", label);
+  o.value = v;
+  $("f-" + k).appendChild(o);
+}));
 
-// Filters that differ from the defaults (sort is an order, not a filter; all skills count as one).
-function activeFilterCount(){
-  return Object.keys(FDEF).filter(k => k !== "sort" && k !== "skills" && String(F[k]) !== String(FDEF[k])).length
-    + ((F.skills || []).length ? 1 : 0);
-}
-function updateFilterBadge(){
-  const n = activeFilterCount(), b = $("filter-badge"), r = $("f-reset");
-  b.textContent = n;
-  b.style.display = n ? "" : "none";
-  r.textContent = `Reset (${n})`;
-  r.style.display = n ? "" : "none";
-}
-
-// Single-choice chip row (workplace, seniority) bound to F[key].
-function chipGroup(hostId, key, options){
-  const h = $(hostId);
-  h.innerHTML = "";
-  options.forEach(([v, label]) => {
-    const c = el("button", "chip" + (F[key] === v ? " primary" : ""), label);
-    c.dataset.v = v;
-    c.onclick = () => { F[key] = v; chipGroup(hostId, key, options); fchange(); };
-    h.appendChild(c);
-  });
-}
+const FIDS = ["q", "remote", "seniority", "days", "english", "source", "min_score", "students", "top", "last_run",
+              "multi_source", "visa", "notes", "ai_hide", "closed", "sort"];
+const inMore = k => !!$("f-" + k).closest("#f-more");
 
 function filtersToUI(){
   FIDS.forEach(k => {
-    const e = $("f-" + k);
-    if(e.type === "checkbox") e.checked = !!F[k];
-    else e.value = F[k];
+    const e = $("f-" + k), v = fget(k);
+    if(e.type === "checkbox") e.checked = !!v;
+    else if(document.activeElement !== e || e.type !== "search") e.value = v;
+    if(e.tagName === "SELECT" && e.selectedIndex < 0) e.value = fdef(k);  // e.g. a source switched off since
   });
   $("f-min-v").textContent = F.min_score;
-  chipGroup("f-remote", "remote", CHOICES.remote);
-  chipGroup("f-seniority", "seniority", CHOICES.seniority);
-  updateLangQuickBar();
   renderSkillFilter();
-  updateFilterBadge();
+  renderActiveFilters();
 }
 
-function updateLangQuickBar(){
-  document.querySelectorAll("#lang-quick-bar .yt-chip").forEach(b => {
-    b.classList.toggle("active", b.dataset.lang === F.english);
+// Every filter that differs from the list's start as a chip: click removes it
+function renderActiveFilters(){
+  const box = $("f-active"), active = [];
+  FIDS.filter(k => k !== "sort" && String(fget(k)) !== String(fdef(k))).forEach(k => {
+    const e = $("f-" + k);
+    const label = k === "q" ? `“${F.q}”` : k === "min_score" ? `Score ${F.min_score}+`
+      : e.tagName === "SELECT" ? e.selectedOptions[0].textContent
+      : (fget(k) ? "" : "Off: ") + e.closest("label").firstChild.textContent.trim();
+    active.push([label, () => fset(k, fdef(k)), inMore(k)]);
   });
+  F.skills.forEach(s => active.push([s, () => { F.skills = F.skills.filter(x => x !== s); }, true]));
+  FIDS.forEach(k => { if($("f-" + k).tagName === "SELECT") $("f-" + k).classList.toggle("on", k !== "sort" && String(fget(k)) !== String(fdef(k))); });
+  const n = active.filter(a => a[2]).length;
+  $("f-more").firstElementChild.textContent = "More filters" + (n ? ` (${n})` : "");
+  $("f-more").firstElementChild.classList.toggle("on", n > 0);
+  box.innerHTML = "";
+  box.hidden = !active.length;
+  active.forEach(([label, clear]) => {
+    const c = el("button", "chip removable", label);
+    c.title = "Remove this filter";
+    c.appendChild(el("span", "x", "✕"));
+    c.onclick = () => { clear(); filtersToUI(); fchange(0); };
+    box.appendChild(c);
+  });
+  if(active.length > 1){
+    const all = el("button", "link", "Clear all");
+    all.onclick = resetFilters;
+    box.appendChild(all);
+  }
 }
-
-// Quick language switcher buttons
-document.querySelectorAll("#lang-quick-bar .yt-chip").forEach(btn => {
-  btn.onclick = () => {
-    F.english = btn.dataset.lang;
-    updateLangQuickBar();
-    fchange();
-  };
-});
+function resetFilters(){
+  F = Object.assign({}, FDEF, {skills: [], sort: F.sort, list: {...F.list, [jobStatus]: {}}});
+  $("f-q").value = "";
+  filtersToUI();
+  fchange(0);
+}
 
 function renderSkillFilter(){
   const h = $("f-skills");
   h.innerHTML = "";
-  const all = [...new Set([...(F.skills || []), ...topSkills])].slice(0, 18);
-  if(!all.length){
-    h.appendChild(el("span", "card-desc", "No skills found yet"));
-    return;
-  }
-  const list = skillsAll ? all : all.slice(0, 10);
-  list.forEach(s => {
+  const all = [...new Set([...F.skills, ...topSkills])].slice(0, 18);
+  if(!all.length) return h.appendChild(el("span", "muted", "No skills found yet"));
+  (skillsAll ? all : all.slice(0, 10)).forEach(s => {
     const on = F.skills.includes(s);
     const c = el("button", "chip" + (on ? " primary" : ""), s);
-    c.style.cursor = "pointer";
-    c.onclick = () => {
+    c.setAttribute("aria-pressed", on);
+    c.onclick = e => {
+      e.stopPropagation();  // the chip is replaced: the click must not count as "outside" and close the panel
       F.skills = on ? F.skills.filter(x => x !== s) : [...F.skills, s];
       renderSkillFilter();
       fchange();
@@ -984,64 +983,74 @@ function renderSkillFilter(){
     h.appendChild(c);
   });
   if(all.length > 10){
-    const m = el("button", "chip more", skillsAll ? "Show less" : `+${all.length - 10} more`);
-    m.onclick = () => { skillsAll = !skillsAll; renderSkillFilter(); };
+    const m = el("button", "link", skillsAll ? "Show less" : `${all.length - 10} more`);
+    m.onclick = e => { e.stopPropagation(); skillsAll = !skillsAll; renderSkillFilter(); };
     h.appendChild(m);
   }
 }
 
 function params(extra){
+  const on = k => fget(k) ? "1" : "0";
   return new URLSearchParams(Object.assign({
-    status: jobStatus, q: F.q, english: F.english,
-    remote: F.remote, seniority: F.seniority, source: F.source, min_score: F.min_score,
-    days: F.days, last_run: F.last_run ? "1" : "0", multi_source: F.multi_source ? "1" : "0",
-    visa: F.visa ? "1" : "0", top: F.top ? "1" : "0", notes: F.notes ? "1" : "0",
-    closed: F.closed ? "1" : "0", ai_hide_nonqa: F.ai_hide ? "1" : "0", sort: F.sort, skills: F.skills.join(","),
-    students: currentView === "students" ? "1" : "0"
+    status: LISTS[jobStatus].status, q: F.q, english: fget("english"), remote: F.remote, seniority: F.seniority,
+    source: F.source, min_score: F.min_score, days: F.days, last_run: on("last_run"), multi_source: on("multi_source"),
+    visa: on("visa"), top: on("top"), notes: on("notes"), closed: on("closed"), ai_hide_nonqa: on("ai_hide"),
+    students: on("students"), sort: F.sort, skills: F.skills.join(",")
   }, extra || {}));
 }
 
-function fchange(){
-  store.set("filters", F);
-  updateFilterBadge();
+function fchange(wait=200){
+  store.set("filters2", F);
+  renderActiveFilters();
   clearTimeout(fchange.t);
-  fchange.t = setTimeout(() => loadJobs(true), 200);
+  fchange.t = setTimeout(() => loadJobs(true), wait);
 }
-
 FIDS.forEach(k => {
   const e = $("f-" + k);
   e.addEventListener(e.type === "checkbox" || e.tagName === "SELECT" ? "change" : "input", () => {
-    F[k] = e.type === "checkbox" ? e.checked : e.value;
+    fset(k, e.type === "checkbox" ? e.checked : e.value);
     if(k === "min_score") $("f-min-v").textContent = e.value;
-    if(k === "english") updateLangQuickBar();
     fchange();
   });
 });
+$("f-export").onclick = () => { location.href = "/api/export.csv?" + params(); };
 
-$("f-reset").onclick = () => {
-  F = Object.assign({}, FDEF, {skills: [], sort: F.sort});
+function openList(k){
+  jobStatus = k;
+  store.set("jobList", k);
+  setSelecting(false);
   filtersToUI();
-  fchange();
-};
-$("f-export").onclick = e => {
-  e.preventDefault();
-  location.href = "/api/export.csv?" + params();
-};
+}
+function renderTabs(c){
+  const t = $("stabs");
+  t.innerHTML = "";
+  Object.entries(LISTS).forEach(([k, l]) => {
+    const b = el("button", "tab" + (k === jobStatus ? " active" : ""), l.label);
+    b.dataset.list = k;
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", k === jobStatus);
+    b.appendChild(el("span", "n", String(c[l.count] ?? 0)));
+    b.onclick = () => { openList(k); $("main").scrollTop = 0; loadJobs(true); };
+    t.appendChild(b);
+  });
+}
+function renderCount(){
+  $("jcount").textContent = `${jobsTotal} job${jobsTotal === 1 ? "" : "s"}` + (F.students ? " for working students" : "");
+  $("more").hidden = shown.length >= jobsTotal;
+}
 
 async function loadJobs(reset){
-  if(reset){
-    offset = 0;
-    shown = [];
-    selected.clear();
-  }
+  const ticket = loadJobs.ticket = (loadJobs.ticket || 0) + 1;  // only the newest answer counts
   try {
-    const d = await api("/api/jobs?" + params({limit: 60, offset}));
-    renderTabs(d.counts);
+    const d = await api("/api/jobs?" + params({limit: 60, offset: reset ? 0 : shown.length}));
+    if(ticket !== loadJobs.ticket) return;
     shown = reset ? d.jobs : shown.concat(d.jobs);
-    offset = shown.length;
-    $("jcount").textContent = (currentView === "students" ? "Working student · " : "") + `${d.total} job${d.total === 1 ? "" : "s"}` + (shown.length < d.total ? ` · showing ${shown.length}` : "");
-    $("more").style.display = shown.length < d.total ? "inline-block" : "none";
+    if(reset) selected.clear();
+    jobsTotal = d.total;
+    renderTabs(d.counts);
+    renderCount();
     renderJobs();
+    if(reset && currentView === "jobs") keepPanelFilled();
   } catch(e){
     toast("Could not load jobs: " + e.message, true);
   }
@@ -1057,18 +1066,18 @@ let relevanceReviewTimer = null;
 // Filter Review: the kind of reason a run left a job out (worded in pipeline.Run._judge / scoring), with its color.
 // First match wins: "hardware testing exclusion" is hardware, not one of your exclusion rules.
 const REASON_KINDS = [
-  [/run date window/i, "Too old", "rk-time"],
-  [/location is outside|on-site jobs/i, "Location", "rk-place"],
-  [/agency/i, "Agency", "rk-agency"],
-  [/exclusion rule/i, "Your exclusion rules", "rk-excluded"],
-  [/english is required/i, "German required", "rk-language"],
-  [/hardware|factor(y|ies)|\blabs?\b/i, "Hardware / lab", "rk-hardware"],
-  [/missing job url/i, "Incomplete", "rk-time"],
-  [/title/i, "Not a QA title", "rk-title"],
+  [/run date window/i, "Too old", "muted"],
+  [/location is outside|on-site jobs/i, "Location", "info"],
+  [/agency/i, "Agency", "violet"],
+  [/exclusion rule/i, "Your exclusion rules", "bad"],
+  [/english is required/i, "German required", "pink"],
+  [/hardware|factor(y|ies)|\blabs?\b/i, "Hardware / lab", "warn"],
+  [/missing job url/i, "Incomplete", "muted"],
+  [/title/i, "Not a QA title", "teal"],
 ];
 function reasonKind(reason){
   const hit = REASON_KINDS.find(([rx]) => rx.test(reason || ""));
-  return hit ? [hit[1], hit[2]] : ["Other", "rk-time"];
+  return hit ? [hit[1], hit[2]] : ["Other", "muted"];
 }
 
 async function loadRelevanceReview(reset){
@@ -1084,7 +1093,7 @@ async function loadRelevanceReview(reset){
     relevanceReviewRows = reset ? d.jobs : relevanceReviewRows.concat(d.jobs);
     relevanceReviewTotal = d.total;
     relevanceReviewOffset = relevanceReviewRows.length;
-    $("review-count").textContent = `${d.total} job${d.total === 1 ? "" : "s"}`;
+    $("review-count").textContent = `${d.total.toLocaleString()} job${d.total === 1 ? "" : "s"} a filter left out in the last 30 days, with the reason`;
     const list = $("review-list");
     list.innerHTML = "";
     if(!relevanceReviewRows.length){
@@ -1093,33 +1102,32 @@ async function loadRelevanceReview(reset){
     }
     relevanceReviewRows.forEach(j => {
       const [kind, kcls] = reasonKind(j.reason);
-      const card = el("article", "job-card rk-card " + kcls);
-      const head = el("div", "job-card-header");
-      const title = el("a", "review-title", j.title || "Untitled job");
+      const card = el("article", "tile rk");
+      const head = el("div", "rk-head");
+      const title = el("a", "tile-title", j.title || "Untitled job");
       title.href = safeUrl(j.apply_url || j.url);
       title.target = "_blank";
       title.rel = "noopener noreferrer";
       head.appendChild(title);
-      if(j.score != null) head.appendChild(el("span", "score-badge", `Score ${Number(j.score).toFixed(0)}`));
+      head.appendChild(el("span", "chip " + kcls, kind));
       card.appendChild(head);
-      const meta = [j.company, j.location, sourceLabel(j.source), j.posted ? `Posted ${j.posted}` : "", `Filtered ${fmtTime(j.rejected_at)}`]
-        .filter(Boolean).join(" · ");
-      card.appendChild(el("div", "job-meta-text", meta));
-      const why = el("p", "review-reason");
-      why.appendChild(el("span", "chip rk " + kcls, kind));
+      const facts = el("div", "facts");
+      facts.appendChild(el("b", "company", j.company || "Unknown company"));
+      [j.location, sourceLabel(j.source), j.posted ? "Posted " + fmtDay(j.posted) : "", "Left out " + fmtTime(j.rejected_at)]
+        .filter(Boolean).forEach(t => facts.appendChild(el("span", "", t)));
+      card.appendChild(facts);
+      const why = el("p", "reason");
       why.appendChild(document.createTextNode(j.reason || ""));
       card.appendChild(why);
       if(j.description){
-        const details = el("details", "review-description");
+        const details = el("details", "more");
         details.appendChild(el("summary", "", "Description"));
-        details.appendChild(el("p", "", j.description));
+        details.appendChild(el("div", "ad-text", j.description));
         card.appendChild(details);
-      } else {
-        card.appendChild(el("p", "job-meta-text", "No description available."));
       }
       list.appendChild(card);
     });
-    $("review-more").style.display = relevanceReviewRows.length < relevanceReviewTotal ? "inline-block" : "none";
+    $("review-more").hidden = relevanceReviewRows.length >= relevanceReviewTotal;
   } catch(e){
     toast("Could not load filter review: " + e.message, true);
   }
@@ -1129,117 +1137,208 @@ $("review-q").oninput = (e) => {
   clearTimeout(relevanceReviewTimer);
   relevanceReviewTimer = setTimeout(() => {
     relevanceReviewQuery = e.target.value.trim();
-    $("review-clear").disabled = !relevanceReviewQuery;
     loadRelevanceReview(true);
   }, 250);
-};
-$("review-clear").onclick = () => {
-  $("review-q").value = "";
-  relevanceReviewQuery = "";
-  $("review-clear").disabled = true;
-  loadRelevanceReview(true);
 };
 $("review-export").onclick = () => {
   const params = new URLSearchParams({q: relevanceReviewQuery});
   location.href = "/api/filter-rejected.csv?" + params;
 };
 
-function renderTabs(c){
-  const t = $("stabs");
-  t.innerHTML = "";
-  STABS.forEach(([k, l]) => {
-    const b = el("button", "status-tab" + (k === jobStatus ? " active" : ""));
-    b.appendChild(el("span", "", l));
-    b.appendChild(el("span", "cnt", String(c[k] ?? 0)));
-    b.onclick = () => {
-      jobStatus = k;
-      store.set("jobStatus", k);
-      loadJobs(true);
-    };
-    t.appendChild(b);
-  });
-}
-
+/* ================================================================ AGE: how fresh a job is */
 function localYMD(d){
   const pad = n => String(n).padStart(2, "0");
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 }
-
-function timeTag(j){
-  const p = j.posted;
-  if(!p) return "";
-  try {
-    const isDateTime = p.includes("T") || p.includes(" ");
-    const now = new Date();
-    const todayStr = localYMD(now);
-    const yesterdayStr = localYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
-
-    if(isDateTime){
-      const iso = p.endsWith("Z") || p.includes("+") ? p : p.replace(" ", "T") + "Z";
-      const d = new Date(iso);
-      if(!isNaN(d.getTime())){
-        const diffMin = Math.max(0, Math.round((Date.now() - d.getTime())/60000));
-        const hm = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-        const postYMD = localYMD(d);
-
-        if(diffMin < 60) return "Posted " + diffMin + " min ago (" + hm + ")";
-        if(postYMD === todayStr) {
-          const hours = Math.max(1, Math.round(diffMin/60));
-          return "Posted " + hours + " h ago (" + hm + ")";
-        }
-        if(postYMD === yesterdayStr) {
-          return "Posted yesterday (" + hm + ")";
-        }
-        const [ty, tm, td] = postYMD.split("-").map(Number);
-        const targetD = new Date(ty, tm - 1, td);
-        const todayD = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const diffDays = Math.max(2, Math.round((todayD - targetD) / 86400000));
-        return "Posted " + diffDays + " days ago (" + postYMD + ")";
-      }
-    } else {
-      const dateStr = p.slice(0, 10);
-      if(dateStr === todayStr) return "Posted today";
-      if(dateStr === yesterdayStr) return "Posted yesterday";
-      const [ty, tm, td] = dateStr.split("-").map(Number);
-      const targetD = new Date(ty, tm - 1, td);
-      const todayD = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const diffDays = Math.max(2, Math.round((todayD - targetD) / 86400000));
-      return "Posted " + diffDays + " days ago (" + dateStr + ")";
-    }
-  } catch(e){}
-  return "Posted " + p;
+// When a job was posted (no posting date: first found). Many sources give only a day: timed = false.
+function postedAt(j){
+  const p = j.posted || j.first_seen || "";
+  const timed = /\d[T ]\d/.test(p);
+  const at = timed ? new Date(p.replace(" ", "T") + (/Z$|[+-]\d\d:?\d\d$/.test(p) ? "" : "Z"))
+                   : new Date(+p.slice(0, 4), +p.slice(5, 7) - 1, +p.slice(8, 10));
+  return !p || isNaN(at) ? null : {at, timed, found: !j.posted};
+}
+function daysAgo(at, now=new Date()){  // calendar days: yesterday evening is 1, however few hours ago
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.max(0, Math.round((day(now) - day(at)) / 86400000));
+}
+const AGE_GROUPS = ["Today", "Yesterday", "Last 7 days", "Last 14 days", "Older"];
+// {big: "3 h", small: "14:05", heat: "now" | "warm" | "mild" | "cold", group: index in AGE_GROUPS, title}
+function age(j, now=new Date()){
+  const p = postedAt(j);
+  if(!p) return {big: "?", small: "no date", heat: "cold", group: 4, title: "No posting date"};
+  const mins = Math.max(0, Math.round((now - p.at) / 60000)), days = daysAgo(p.at, now);
+  const recent = p.timed && mins < 24 * 60;
+  const date = p.at.toLocaleDateString([], {day: "numeric", month: "short"});
+  const clock = p.at.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+  return {
+    big: recent ? (mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h`) : days === 0 ? "Today"
+      : days < 100 ? `${days} day${days === 1 ? "" : "s"}` : `${Math.round(days / 30)} mo`,
+    small: p.found ? "found" : recent ? clock : date,
+    heat: recent || days === 0 ? "now" : days <= 3 ? "warm" : days <= 7 ? "mild" : "cold",
+    group: days === 0 ? 0 : days === 1 ? 1 : days < 7 ? 2 : days < 14 ? 3 : 4,
+    title: (p.found ? "First found " : "Posted ") + p.at.toLocaleDateString([], {dateStyle: "full"}) + (p.timed ? ", " + clock : "")
+  };
+}
+function ageBlock(j){
+  const a = age(j), b = el("div", "age " + a.heat);
+  b.title = a.title;
+  b.appendChild(el("b", "", a.big));
+  b.appendChild(el("span", "", a.small));
+  return b;
 }
 
-
-
-const OPUS_EFFORTS = [["high", "Opus · high"], ["xhigh", "Opus · extra high"]];  // Generate application picker
-const RESET = ["new", "Reset status"];
-const NEXT_STATUS = {  // status -> [status, button label] shown on the job card
-  new: [["interested", "Shortlist"], ["applied", "Mark applied"], ["rejected", "Not a fit"]],
+/* ================================================================ JOB TILE */
+const ICON = {
+  save: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  pass: '<path d="M18 6 6 18M6 6l12 12"/>',
+  back: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
+};
+function iconBtn(icon, label, onclick){
+  const b = el("button", "btn icon quiet");
+  b.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[icon]}</svg>`;
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  b.onclick = onclick;
+  return b;
+}
+// The status moves offered from each status: [new status, button]. The tile shows Save / Not a fit as icons, the side
+// panel shows them all.
+const RESET = ["new", "Back to review"];
+const NEXT_STATUS = {
+  new: [["interested", "Save"], ["applied", "Mark applied"], ["rejected", "Not a fit"]],
   interested: [["applied", "Mark applied"], ["rejected", "Not a fit"], RESET],
-  applied: [["interview", "Interviewing"], ["rejected", "Rejected"], RESET],
-  interview: [["offer", "Offer received"], ["rejected", "Rejected"], RESET],
-  offer: [RESET],
+  applied: [["interview", "Interview"], ["rejected", "Rejected"], ["new", "Not applied"]],
+  interview: [["offer", "Offer received"], ["rejected", "Rejected"], ["applied", "Back to applied"]],
+  offer: [["interview", "Back to interview"]],
   rejected: [RESET],
 };
+const STATUS_CHIP = {interested: "primary", applied: "info", interview: "teal", offer: "offer", rejected: "muted"};
+const jobTitle = j => j.title || (String(j.sources || "").includes("email") ? "Role not named in the email" : "Untitled job");
+const hasApplied = j => !!j.applied_at || ["applied", "interview", "offer"].includes(j.status);
+const statusName = j => j.status === "rejected" && !j.applied_at ? "Not a fit" : labelOf("status", j.status);
 
-const LANG = j => j.english_ok === 1 ? ["English OK", "good"] : j.english_ok === 0 ? ["German required", "bad"] : ["Language unclear", "warn"];
+// Chips are for exceptions only: what would stop you, and the status where a list mixes them
+function jobChips(j, all=false){
+  const chips = [];
+  if(j.status !== "new" && (all || jobStatus === "all")) chips.push([statusName(j), STATUS_CHIP[j.status]]);
+  if(j.closed) chips.push(["Listing closed", "bad"]);
+  if(j.ai_german === "required" || (!j.ai_german && j.english_ok === 0)) chips.push(["German required", "bad"]);
+  else if(j.ai_german === "nice") chips.push(["German a plus", "warn"]);
+  else if(!j.ai_german && j.english_ok == null) chips.push(["Language unclear", "warn"]);
+  else if(all || fget("english") !== "ok") chips.push(["English OK", "good"]);
+  if(j.ai_qa === "no") chips.push(["Not QA", "bad"]);
+  if(j.ai_qa === "unclear") chips.push(["Maybe not QA", "warn"]);
+  if(j.visa) chips.push(["Visa / relocation", "good"]);
+  return chips.map(([text, cls]) => el("span", "chip " + (cls || ""), text));
+}
+// company, place and the facts that matter, as separate words with space between them
+function jobFacts(j){
+  const box = el("div", "facts");
+  const c = el("b", "company", j.company || "Unknown company");
+  if(j.top_company){
+    const star = el("span", "star", " ★");
+    star.title = "Top company: on companies/top.yaml or rated large by AI";
+    c.appendChild(star);
+  }
+  box.appendChild(c);
+  [j.location, j.remote && j.remote !== "unknown" ? labelOf("remote", j.remote) : "",
+   j.seniority && j.seniority !== "unspecified" ? labelOf("seniority", j.seniority) : "",
+   j.applicants_level === "few" ? "Few applicants" : j.applicants].filter(Boolean)
+    .forEach(t => box.appendChild(el("span", t === "Few applicants" ? "few" : j.applicants_level === "many" && t === j.applicants ? "many" : "", t)));
+  return box;
+}
+function fitNumber(j){  // one number: the AI's fit, or the rules' score until the AI has read the job
+  const ai = j.ai_fit != null, v = ai ? j.ai_fit : Math.round(j.score);
+  const f = el("div", "fit" + (v >= 70 ? " hi" : v < 40 ? " lo" : ""));
+  f.title = ai ? "How well the job fits you, 0-100, rated by AI" : "Score from your settings, 0-100. AI has not read this job yet";
+  f.appendChild(el("b", "", String(v)));
+  f.appendChild(el("span", "", ai ? "fit" : "score"));
+  return f;
+}
+function openPostingLink(j){
+  const a = el("a", "btn outline", "Open posting");
+  a.href = safeUrl(j.link);
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+function jobTile(j){
+  const t = el("article", "tile job" + (j.closed || j.status === "rejected" ? " dim" : ""));
+  t.dataset.jobCardId = j.id;
+  t.classList.toggle("open", !!panelJob && panelJob.id === j.id);
+  t.classList.toggle("selected", selected.has(j.id));
+  t.onclick = e => { if(!e.target.closest("button, a, input, label") && !String(getSelection())) openJob(j); };
+  if(selecting){
+    const cb = el("input", "job-cb");
+    cb.type = "checkbox";
+    cb.checked = selected.has(j.id);
+    cb.setAttribute("aria-label", "Select " + j.title);
+    cb.onchange = () => {
+      cb.checked ? selected.add(j.id) : selected.delete(j.id);
+      t.classList.toggle("selected", cb.checked);
+      bulkbar();
+    };
+    t.appendChild(cb);
+  }
+  t.appendChild(ageBlock(j));
+
+  const mid = el("div", "tile-main");
+  const title = el("button", "tile-title", jobTitle(j));
+  title.onclick = () => openJob(j);
+  mid.appendChild(title);
+  mid.appendChild(jobFacts(j));
+  const chips = jobChips(j);
+  if(chips.length){
+    const row = el("div", "chips-row");
+    row.append(...chips);
+    mid.appendChild(row);
+  }
+  if(j.ai_reason) mid.appendChild(el("p", "reason", j.ai_reason));
+  t.appendChild(mid);
+  t.appendChild(fitNumber(j));
+
+  const act = el("div", "tile-actions");
+  act.append(generateButton(j), openPostingLink(j));
+  const quick = el("div", "quick");
+  if(j.status === "new") quick.appendChild(iconBtn("save", "Save for later", () => setStatus([j.id], "interested")));
+  if(["new", "interested"].includes(j.status)) quick.appendChild(iconBtn("pass", "Not a fit", () => setStatus([j.id], "rejected")));
+  if(j.status === "rejected" && !j.applied_at) quick.appendChild(iconBtn("back", "Back to review", () => setStatus([j.id], "new")));
+  act.appendChild(quick);
+  t.appendChild(act);
+  t.appendChild(progressSlot(j.id));
+  return t;
+}
 
 function renderJobs(){
-  const L = $("jlist");
+  const L = $("jlist"), top = $("main").scrollTop;
   L.innerHTML = "";
   bulkbar();
   if(!shown.length){
     const e = el("div", "empty-state");
-    e.appendChild(el("div", "", "No jobs match these filters."));
-    const b = el("button", "btn primary", "Reset filters");
-    b.style.marginTop = "14px";
-    b.onclick = () => $("f-reset").click();
-    e.appendChild(b);
+    const filtered = !$("f-active").hidden;
+    e.appendChild(el("p", "", filtered ? "No jobs match these filters."
+      : jobStatus === "new" ? "Nothing left to review. New jobs arrive every 2 hours."
+      : jobStatus === "interested" ? "No saved jobs. Save a job to come back to it later." : "No jobs here."));
+    if(filtered){
+      const b = el("button", "btn", "Clear filters");
+      b.onclick = resetFilters;
+      e.appendChild(b);
+    }
     L.appendChild(e);
     return;
   }
-  shown.forEach(j => L.appendChild(createJobCard(j)));
+  let group = -1;
+  shown.forEach(j => {
+    const g = F.sort === "newest" ? age(j).group : -1;
+    if(g > group){  // only onwards: a date without a time can sort next to the neighbouring day
+      group = g;
+      L.appendChild(el("h2", "day", AGE_GROUPS[g]));
+    }
+    L.appendChild(jobTile(j));
+  });
+  $("main").scrollTop = top;
 }
 
 const aiAppStates = new Map();
@@ -1280,7 +1379,7 @@ function applyResumeButtonState(btn, st){
 // Applications run side by side, one per HIRETRON window (applier.browser_windows): the card says which window, or
 // its place in line while every window is busy.
 const inLine = n => `Waiting for a free HIRETRON window (${n === 1 ? "next" : "#" + n + " in line"})`;
-const inWindow = (st, text) => st.window ? `Window ${st.window} · ${text}` : text;
+const inWindow = (st, text) => st.window ? `Window ${st.window}: ${text}` : text;
 
 // Start a Claude application run for a card (Generate application or Resume) and follow its progress.
 async function startAiApp(j, makeBody, message, note){
@@ -1295,7 +1394,7 @@ async function startAiApp(j, makeBody, message, note){
     tickTimer: null,
   };
   aiAppStates.set(j.id, st);
-  document.querySelectorAll(`.job-card[data-job-card-id="${j.id}"] .fill-report-slot`).forEach(s => { s.innerHTML = ""; });
+  document.querySelectorAll(`[data-job-card-id="${j.id}"] .fill-report-slot`).forEach(s => { s.innerHTML = ""; });
   syncAiAppCardUI(j.id);
   try {
     const started = await api("/api/job/generate", {id: j.id, ...(await makeBody())});
@@ -1317,10 +1416,10 @@ async function startAiApp(j, makeBody, message, note){
   }
 }
 
-// Every card of the job: it can be in the Jobs list and on the Manual apply page at the same time.
+// Every place the job shows: its tile and the side panel.
 function syncAiAppCardUI(jobId){
   const st = aiAppStates.get(jobId);
-  document.querySelectorAll(`.job-card[data-job-card-id="${jobId}"]`).forEach(card => {
+  document.querySelectorAll(`[data-job-card-id="${jobId}"]`).forEach(card => {
     const btn = card.querySelector(".ai-app-btn");
     if(btn) applyAiButtonState(btn, st);
     const resume = card.querySelector(".ai-app-resume-btn");
@@ -1427,6 +1526,7 @@ function startAiAppPolling(j){
             latest.message = "Submitted: marked as applied";
             toast("Submitted: the job is marked as applied");
             j.status = "applied";
+            statusChanged([j.id], "applied");
           } else if(status.ready){
             latest.ready = status.ready;
             latest.message = inWindow(latest, "Application filled – ready to submit");
@@ -1457,257 +1557,234 @@ function startAiAppPolling(j){
   }, 2000);
 }
 
-// Color coding: posted in the last 24 hours (a date without a time: today); no posting date: found in the last 24 hours
-function isNewJob(j){
-  const p = j.posted || "";
-  if(p && !p.includes("T") && !p.includes(" ")) return p.slice(0, 10) === localYMD(new Date());
-  const ts = p || j.first_seen || "";
-  if(!ts) return false;
-  const t = new Date(/Z$|[+-]\d\d:\d\d$/.test(ts) ? ts : ts.replace(" ", "T") + "Z").getTime();
-  return !isNaN(t) && Date.now() - t < 24 * 3600 * 1000;
-}
-// LinkedIn's applicant note (applicants_level from the server: few / some / many)
-const APPLICANT_CHIP = {few: "good", some: "muted", many: "warn"};
-const STATUS_CHIP = {interested: "primary", applied: "info", interview: "teal", offer: "offer", rejected: "muted"};
-
-function createJobCard(j){
-  const fresh = isNewJob(j);
-  const card = el("div", "job-card" + (selected.has(j.id) ? " selected" : "") +
-    (j.top_company ? " stripe-top" : fresh ? " stripe-new" : "") + (j.closed || j.status === "rejected" ? " dim" : ""));
-  card.dataset.jobCardId = j.id;
-  const scoreVal = Math.round(j.score);
-  const scoreClass = scoreVal >= 60 ? "score-hi" : scoreVal >= 40 ? "score-mid" : "score-low";
-  const [lt, lc] = LANG(j);
-  const srcList = (j.sources || "").split(",").map(s => s.trim()).filter(Boolean).map(sourceLabel);
-  const isMulti = srcList.length > 1;
-  const srcDisplay = isMulti ? srcList.slice(0, -1).join(", ") + " & " + srcList[srcList.length - 1] : (srcList[0] || "");
-  const isOpen = openCards.has(j.id);
-  const tt = timeTag(j);
-
-  // 1. Header Row
-  const header = el("div", "job-card-header");
-  const hLeft = el("div", "job-card-header-left");
-
-  // Selection Checkbox
-  const cb = el("input", "job-cb");
-  cb.type = "checkbox";
-  cb.checked = selected.has(j.id);
-  cb.onchange = () => {
-    cb.checked ? selected.add(j.id) : selected.delete(j.id);
-    card.classList.toggle("selected", cb.checked);
-    bulkbar();
-  };
-  hLeft.appendChild(cb);
-  if(fresh){
-    const nw = el("span", "chip new", "New");
-    nw.title = j.posted ? "Posted in the last 24 hours" : "Found in the last 24 hours";
-    hLeft.appendChild(nw);
-  }
-
-  // Company Name
-  hLeft.appendChild(el("span", "job-company", j.company || "Unknown company"));
-
-  // Location
-  if(j.location){
-    hLeft.appendChild(el("span", "job-dot", "•"));
-    hLeft.appendChild(el("span", "job-meta-text", j.location));
-  }
-
-  // Publication Recency
-  if(tt){
-    hLeft.appendChild(el("span", "job-dot", "•"));
-    hLeft.appendChild(el("span", "job-meta-text" + (fresh ? " fresh" : ""), tt));
-  }
-
-  // Source / Cross-post
-  hLeft.appendChild(el("span", "job-dot", "•"));
-  hLeft.appendChild(el("span", "chip" + (isMulti ? " primary" : ""), srcDisplay));
-
-  header.appendChild(hLeft);
-
-  // AI rank pill (jobhunter/ranking.py): fit, German need, the reason on hover
-  if(j.ai_qa){
-    const german = {none: "English OK", nice: "German a plus", required: "German required"}[j.ai_german] || "";
-    const label = j.ai_qa === "no" ? "Not QA" : j.ai_qa === "unclear" ? "QA unclear" : german;
-    const ab = el("div", `ai-badge ai-qa-${j.ai_qa} ai-de-${j.ai_german || "x"}`);
-    ab.appendChild(el("span", "", "AI " + (j.ai_fit == null ? "–" : j.ai_fit)));
-    ab.appendChild(el("span", "", label));
-    ab.title = j.ai_reason || "";
-    header.appendChild(ab);
-  }
-
-  // Match Score Pill
-  const sc = el("div", "score-badge " + scoreClass);
-  sc.appendChild(el("span", "", String(scoreVal)));
-  sc.appendChild(el("span", "", "Score"));
-  header.appendChild(sc);
-
-  card.appendChild(header);
-
-  // 2. Title Row
-  const titleRow = el("div", "job-title-row");
-  const a = el("a", "job-title", j.title || "(Untitled Posting)");
-  a.href = safeUrl(j.link);
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  titleRow.appendChild(a);
-  card.appendChild(titleRow);
-
-  // 3. Chips Row
-  const chips = el("div", "job-chips");
-
-  // Big employer (companies/top.yaml or AI-rated large)
-  if(j.top_company){
-    const top = el("span", "chip top", "★ Top company");
-    top.title = "Big employer: on companies/top.yaml or rated large by AI";
-    chips.appendChild(top);
-  }
-
-  // How many applied (LinkedIn only)
-  if(j.applicants_level){
-    const ap = el("span", "chip " + APPLICANT_CHIP[j.applicants_level],
-                  j.applicants_level === "few" ? "Few applicants" : j.applicants);
-    ap.title = "LinkedIn: " + j.applicants;
-    chips.appendChild(ap);
-  }
-
-  // Language Requirement
-  chips.appendChild(el("span", "chip " + lc, lt));
-
-  // Remote / Hybrid
-  if(j.remote && j.remote !== "unknown"){
-    const rc = j.remote === "remote" ? "good" : j.remote === "hybrid" ? "primary" : "";
-    chips.appendChild(el("span", "chip " + rc, labelOf("remote", j.remote)));
-  }
-
-  // Seniority
-  if(j.seniority){
-    const level = labelOf("seniority", j.seniority);
-    chips.appendChild(el("span", "chip " + (["senior", "very_senior"].includes(j.seniority) ? "warn" : ""), level));
-  }
-
-  // Visa
-  if(j.visa) chips.appendChild(el("span", "chip good", "Visa / relocation"));
-
-  // Status (if not new)
-  if(j.status && j.status !== "new"){
-    chips.appendChild(el("span", "chip " + (STATUS_CHIP[j.status] || "primary"), labelOf("status", j.status)));
-  }
-
-  // Personal Notes Indicator
-  if(j.has_notes) chips.appendChild(el("span", "chip primary", "Notes"));
-
-  // Closed
-  if(j.closed) chips.appendChild(el("span", "chip bad", "Listing closed"));
-
-  // Skills Tags (up to 8)
-  (j.skills || []).slice(0, 8).forEach(s => chips.appendChild(el("span", "chip", s)));
-
-  card.appendChild(chips);
-
-  // 4. Actions Toolbar (ALWAYS VISIBLE - NO HOVER!)
-  const actBar = el("div", "job-actions-bar");
-  const actLeft = el("div", "job-actions-left");
-
-  // Primary Apply Button
-  const applyBtn = el("a", "btn sm primary", "Open posting ↗");
-  applyBtn.href = safeUrl(j.link);
-  applyBtn.target = "_blank";
-  applyBtn.rel = "noopener noreferrer";
-  actLeft.appendChild(applyBtn);
-
-  const generateBtn = el("button", "btn sm ai-app-btn", "Generate application");
-  generateBtn.onclick = async () => {
+// Generate application on a tile or in the side panel. While a run works the same button stops it.
+function generateButton(j){
+  // orange only while there is something to apply to
+  const b = el("button", `btn ${hasApplied(j) ? "outline" : "primary"} ai-app-btn`);
+  applyAiButtonState(b, aiAppStates.get(j.id));
+  b.onclick = async () => {
     const cur = aiAppStates.get(j.id);
-    if(cur && cur.phase === "running"){
-      clearAiAppTimers(cur);
-      const wasQueued = !!cur.queued;
-      cur.phase = "stopping";
-      cur.message = "Stopping…";
-      syncAiAppCardUI(j.id);
-      try {
-        const result = await api("/api/job/generate/cancel", {id: j.id});
-        cur.finishedAt = Date.now();
-        cur.phase = "stopped";
-        cur.message = !result.cancelled ? "Nothing was running" : wasQueued ? "Left the line" : "Stopped";
-        toast(!result.cancelled ? "Nothing was running" : wasQueued ? "Left the line" : "Generation stopped");
-      } catch(e){
-        cur.finishedAt = Date.now();
-        cur.phase = "failed";
-        cur.message = "Could not stop cleanly: " + e.message;
-        toast(e.message, true);
-      }
-      syncAiAppCardUI(j.id);
+    if(!cur || cur.phase !== "running"){
+      openJob(j);  // its progress and what is left for you show there
+      await startAiApp(j, async () => {
+        const detail = await api("/api/job?id=" + j.id);
+        return {description: String(detail.description || "").trim()};  // the flow reads the full ad from the job page
+      }, "Reading the job ad…", "Generating application…");
       return;
     }
-
-    await startAiApp(j, async () => {
-      const detail = await api("/api/job?id=" + j.id);
-      const description = String(detail.description || "").trim();  // the flow reads the full ad from the job page
-      return {description, model: "opus", effort: modelSel.value};
-    }, "Reading the job ad…", "Generating application…");
+    clearAiAppTimers(cur);
+    const wasQueued = !!cur.queued;
+    cur.phase = "stopping";
+    cur.message = "Stopping…";
+    syncAiAppCardUI(j.id);
+    try {
+      const result = await api("/api/job/generate/cancel", {id: j.id});
+      cur.phase = "stopped";
+      cur.message = !result.cancelled ? "Nothing was running" : wasQueued ? "Left the line" : "Stopped";
+      toast(cur.message);
+    } catch(e){
+      cur.phase = "failed";
+      cur.message = "Could not stop cleanly: " + e.message;
+      toast(e.message, true);
+    }
+    cur.finishedAt = Date.now();
+    syncAiAppCardUI(j.id);
   };
-  // Resume: Claude fills what is missing on the page open in the HIRETRON window, with the CV already made
-  const resumeBtn = el("button", "btn sm ai-app-resume-btn", "Resume");
-  resumeBtn.title = "Claude checks the page open in the HIRETRON window and fills what is missing there (no new "
-    + "CV) and on the next pages, then waits for your Submit. It never sends the application";
-  resumeBtn.dataset.hasApp = j.has_application ? "1" : "";
-  resumeBtn.onclick = () => startAiApp(j, async () => ({model: "opus", effort: modelSel.value, resume: true}),
+  return b;
+}
+// Resume: Claude fills what is missing on the page open in the HIRETRON window, with the CV already made
+function resumeButton(j){
+  const b = el("button", "btn ai-app-resume-btn", "Resume");
+  b.title = "Claude checks the page open in the HIRETRON window and fills what is missing there (no new CV) and on the "
+    + "next pages, then waits for your Submit. It never sends the application";
+  b.dataset.hasApp = j.has_application ? "1" : "";
+  b.onclick = () => startAiApp(j, async () => ({resume: true}),
     "Filling the open page…", "Resume: Claude checks the page open in the HIRETRON window…");
-  applyResumeButtonState(resumeBtn, aiAppStates.get(j.id));
-  // Claude applier choices
-  const modelSel = el("select", "ai-app-model");
-  modelSel.title = "Claude Opus effort: high = faster, uses less of your plan's limit; extra high = thinks longer";
-  for(const [v, t] of OPUS_EFFORTS){
-    const o = el("option", "", t); o.value = v; modelSel.appendChild(o);
-  }
-  actLeft.appendChild(modelSel);
-  actLeft.appendChild(generateBtn);
-  actLeft.appendChild(resumeBtn);
+  applyResumeButtonState(b, aiAppStates.get(j.id));
+  return b;
+}
+function progressSlot(jobId){
+  const slot = el("div", "ai-app-progress-slot"), bar = buildAiAppProgressEl(jobId, aiAppStates.get(jobId));
+  if(bar) slot.appendChild(bar);
+  return slot;
+}
 
-  // Status buttons: only the next steps from the current status (bulk bar and Reset cover the rest)
-  (NEXT_STATUS[j.status] || NEXT_STATUS.new).forEach(([s, label]) => {
-    const b = el("button", "btn sm ghost", label);
-    b.onclick = async () => { await setStatus([j.id], s); };
-    actLeft.appendChild(b);
+/* ================================================================ SIDE PANEL: the open job */
+// Beside the list on wide screens (then the first job opens by itself), over the page on narrow ones and in the Pipeline.
+let panelJob = null, panelClosed = store.get("panelClosed", false);
+const docked = () => currentView === "jobs" && window.matchMedia("(min-width: 1180px)").matches;
+
+function markOpenTile(){
+  document.querySelectorAll(".tile.open").forEach(t => t.classList.remove("open"));
+  if(panelJob) document.querySelectorAll(`.tile[data-job-card-id="${panelJob.id}"]`).forEach(t => t.classList.add("open"));
+}
+// The list has two columns without the panel and one beside it: this job's tile stays where it is on the screen
+function togglePanel(show, jobId){
+  const top = () => document.querySelector(`#jlist [data-job-card-id="${jobId}"]`)?.getBoundingClientRect().top;
+  const before = top();
+  $("panel").hidden = !show;
+  if(before !== undefined) $("main").scrollTop += top() - before;
+}
+function hidePanel(){
+  togglePanel(false, panelJob && panelJob.id);
+  panelJob = null;
+  $("panel").innerHTML = "";
+  markOpenTile();
+}
+function closePanel(){  // the user closed it: stays closed until a job is clicked
+  if(docked()) store.set("panelClosed", panelClosed = true);
+  hidePanel();
+}
+// After the list loaded: keep the open job, else open the first one (only where the panel has its own column)
+function keepPanelFilled(){
+  if(panelJob && shown.some(j => j.id === panelJob.id)) return markOpenTile();
+  if(!docked()) return;
+  if(!shown.length || panelClosed) return hidePanel();
+  openJob(shown[0], true);
+}
+document.addEventListener("keydown", e => {
+  if(e.key !== "Escape") return;
+  const pop = document.querySelector("details.pop[open]");
+  if(pop) pop.open = false;
+  else if(!$("ma-dialog").open && !$("panel").hidden && !docked()) closePanel();
+});
+
+async function openJob(j, auto=false){
+  if(!auto && panelClosed) store.set("panelClosed", panelClosed = false);
+  const P = $("panel"), same = panelJob && panelJob.id === j.id;
+  panelJob = j;
+  togglePanel(true, j.id);
+  P.dataset.jobCardId = j.id;
+  markOpenTile();
+  if(same && !auto && P.dataset.loaded === String(j.id)) return;
+  P.dataset.loaded = "";
+  try {
+    const r = await api("/api/job?id=" + j.id);
+    if(!panelJob || panelJob.id !== j.id) return;  // another job was opened meanwhile
+    panelJob = Object.assign(j, {status: r.status, has_application: r.has_application, applied_at: r.applied_at});
+    renderPanel(r);
+    P.dataset.loaded = String(j.id);
+  } catch(e){
+    P.innerHTML = "";
+    P.append(iconBtn("pass", "Close", closePanel), el("p", "warnbox", "Could not load this job: " + e.message));
+  }
+}
+
+function renderPanel(r){
+  const P = $("panel");
+  P.innerHTML = "";
+  P.scrollTop = 0;
+  const head = el("div", "panel-head");
+  head.appendChild(ageBlock(r));
+  const names = el("div", "tile-main");
+  names.appendChild(el("h2", "", jobTitle(r)));
+  names.appendChild(jobFacts(r));
+  const close = iconBtn("pass", "Close", closePanel);
+  head.append(names, close);
+  P.appendChild(head);
+
+  const main = el("div", "btn-row");
+  main.append(generateButton(r), openPostingLink(r), resumeButton(r));
+  if(r.has_application){
+    const f = el("button", "btn", "Open folder");
+    f.title = "The folder with the CV, cover letter and form answers";
+    f.onclick = () => openFolder(r);
+    main.appendChild(f);
+  }
+  P.appendChild(main);
+  const moves = el("div", "btn-row");
+  (NEXT_STATUS[r.status] || NEXT_STATUS.new).forEach(([s, label]) => {
+    const b = el("button", "btn sm", label);
+    b.onclick = () => setStatus([r.id], s);
+    moves.appendChild(b);
   });
+  P.appendChild(moves);
+  P.appendChild(progressSlot(r.id));
+  const report = el("div", "fill-report-slot"), run = aiAppStates.get(r.id);
+  if(run && run.ready) renderReady(report, r.id, run.ready);
+  P.appendChild(report);
 
-  actBar.appendChild(actLeft);
+  const facts = el("div", "panel-sec");
+  const chips = el("div", "chips-row");
+  chips.append(...jobChips(r, true));
+  facts.appendChild(chips);
+  if(r.ai_reason) facts.appendChild(el("p", "", (r.ai_fit != null ? `Fit ${r.ai_fit}: ` : "") + r.ai_reason));
+  const src = (r.sources || "").split(",").map(s => s.trim()).filter(Boolean).map(sourceLabel);
+  const lines = [
+    [r.applied_at ? "Applied" : "", fmtTime(r.applied_at)],
+    ["Language", `Ad in ${labelOf("language", r.detected_language)}, German ` + (r.ai_german
+      ? labelOf("ai_german", r.ai_german) + (r.german_reason ? `. Word check: ${r.german_reason}` : "")  // as the tag: the AI first
+      : labelOf("german", r.german_required) + (r.german_reason ? ` (${r.german_reason})` : ""))],
+    [src.length ? "Found on" : "", src.join(", ")],
+    [(r.skills || []).length ? "Skills" : "", (r.skills || []).join(", ")],
+  ].filter(([k, v]) => k && v);
+  const dl = el("dl", "lines");
+  lines.forEach(([k, v]) => { dl.append(el("dt", "", k), el("dd", "", v)); });
+  facts.appendChild(dl);
+  P.appendChild(facts);
 
-  // Right: Details Toggle Button
-  const actRight = el("div", "job-actions-right");
-  const detailsBtn = el("button", "btn sm ghost", isOpen ? "Hide details" : "Details");
-  detailsBtn.onclick = () => {
-    if(openCards.has(j.id)) openCards.delete(j.id);
-    else openCards.add(j.id);
-    card.replaceWith(createJobCard(j));
+  if((r.emails || []).length){
+    const sec = el("div", "panel-sec");
+    sec.appendChild(el("h3", "", `Emails (${r.emails.length})`));
+    r.emails.forEach(e => sec.appendChild(emailItem(e)));
+    P.appendChild(sec);
+  }
+
+  P.appendChild(notesBox(r));
+
+  const ad = el("div", "panel-sec");
+  ad.appendChild(el("h3", "", "Job ad"));
+  const description = String(r.description || "").trim();
+  ad.appendChild(el("div", description ? "ad-text" : "muted", description || "No ad text stored. Open the posting to read it."));
+  P.appendChild(ad);
+
+  const why = el("details", "more panel-sec");
+  why.appendChild(el("summary", "", `Score ${Math.round(r.score)}: how it adds up`));
+  const tb = el("table", "table");
+  r.breakdown.forEach(([reason, pts]) => {
+    const tr = el("tr");
+    tr.appendChild(el("td", "", reason));
+    tr.appendChild(el("td", "num " + (pts > 0 ? "pos" : pts < 0 ? "neg" : ""), (pts > 0 ? "+" : "") + pts));
+    tb.appendChild(tr);
+  });
+  why.appendChild(tb);
+  if(Math.abs(r.rescored - r.score) > 0.05) why.appendChild(el("p", "warnbox",
+    `With the current settings this job scores ${r.rescored}. Settings, Scoring, "Rescore all jobs now" updates it.`));
+  const lab = el("button", "btn sm", "Open in scoring lab");
+  lab.onclick = () => {
+    $("lab-title").value = r.title;
+    $("lab-desc").value = r.description;
+    $("lab-remote").value = ["remote", "hybrid"].includes(r.remote) ? r.remote : "";
+    switchView("settings");
+    SETTINGS.show("ranking");
   };
-  actRight.appendChild(detailsBtn);
-  actBar.appendChild(actRight);
+  why.appendChild(lab);
+  P.appendChild(why);
+}
 
-  card.appendChild(actBar);
-
-  // Claude applier: "Application filled – ready to submit" report of the last run
-  const readySlot = el("div", "fill-report-slot");
-  const lastRun = aiAppStates.get(j.id);
-  if(lastRun && lastRun.ready) renderReady(readySlot, j.id, lastRun.ready);
-  card.appendChild(readySlot);
-
-  const aiProgressSlot = el("div", "ai-app-progress-slot");
-  const existingAiState = aiAppStates.get(j.id);
-  applyAiButtonState(generateBtn, existingAiState);
-  if(existingAiState){
-    const bar = buildAiAppProgressEl(j.id, existingAiState);
-    if(bar) aiProgressSlot.appendChild(bar);
-  }
-  card.appendChild(aiProgressSlot);
-
-  // 5. Expand Drawer (Details, Scoring Breakdown, Notes)
-  if(isOpen){
-    renderJobDetails(card, j);
-  }
-
-  return card;
+function notesBox(r){
+  const sec = el("div", "panel-sec");
+  sec.appendChild(el("h3", "", "Notes"));
+  const nt = el("textarea"), saved = el("div", "muted small", "");
+  nt.rows = 2;
+  nt.value = r.notes || "";
+  nt.placeholder = "Interview notes, contact person, follow-up date…";
+  nt.setAttribute("aria-label", "Notes");
+  nt.oninput = () => {
+    saved.textContent = "Saving…";
+    clearTimeout(nt.timer);
+    nt.timer = setTimeout(async () => {
+      try {
+        await api("/api/notes", {id: r.id, notes: nt.value});
+        saved.textContent = "Saved";
+      } catch(e){
+        saved.textContent = "Not saved: " + e.message + " (keep typing to retry)";
+        toast("Could not save notes: " + e.message, true);
+      }
+    }, 500);
+  };
+  sec.append(nt, saved);
+  return sec;
 }
 
 /* ================================================================ HIRETRON BROWSER (Claude applier part 2) */
@@ -1737,7 +1814,7 @@ function renderFillReport(slot, r){
 function renderReady(slot, jobId, r){
   renderFillReport(slot, {...r, message: "Application filled – ready to submit. " + (r.message || "")});
   const box = slot.querySelector(".fill-report");
-  const folder = el("button", "btn sm ghost", "Open folder");
+  const folder = el("button", "btn sm", "Open folder");
   folder.onclick = () => openFolder({id: jobId});
   if(box) box.appendChild(folder);
 }
@@ -1745,7 +1822,7 @@ function renderReady(slot, jobId, r){
 function renderReadySlot(jobId){
   const st = aiAppStates.get(jobId);
   if(!st || !st.ready) return;
-  document.querySelectorAll(`.job-card[data-job-card-id="${jobId}"] .fill-report-slot`)
+  document.querySelectorAll(`[data-job-card-id="${jobId}"] .fill-report-slot`)
     .forEach(slot => renderReady(slot, jobId, st.ready));
 }
 
@@ -1756,125 +1833,68 @@ async function openFolder(j){
   } catch(e){ toast(e.message === "no application for this job" ? "No CV yet: generate one first" : e.message, true); }
 }
 
-async function renderJobDetails(c, j){
-  const d = el("div", "job-details-drawer");
-  d.appendChild(el("div", "card-desc", "Loading details…"));
-  c.appendChild(d);
-
-  try {
-    const r = await api("/api/job?id=" + j.id);
-    d.innerHTML = "";
-
-    const grid = el("div", "job-details-grid");
-
-    // Left Column: Full Description
-    const left = el("div");
-    const description = String(r.description || "").trim();
-    if(description){
-      left.appendChild(el("h4", "", "Job description"));
-      left.appendChild(el("div", "desc-viewer", description));
-    } else {
-      left.appendChild(el("h4", "", "Job description"));
-      left.appendChild(el("p", "card-desc", "No description available for this job."));
-    }
-    grid.appendChild(left);
-
-    // Right Column: Score Breakdown & Analysis
-    const right = el("div");
-
-    // Score Table Box
-    const scBox = el("div", "details-box");
-    scBox.appendChild(el("h4", "", `Score breakdown · ${Math.round(j.score)}/100`));
-    const tb = el("table", "score-table");
-    r.breakdown.forEach(([reason, pts]) => {
-      const tr = el("tr");
-      tr.appendChild(el("td", "", reason));
-      tr.appendChild(el("td", "num " + (pts > 0 ? "pos" : pts < 0 ? "neg" : ""), (pts > 0 ? "+" : "") + pts));
-      tb.appendChild(tr);
-    });
-    scBox.appendChild(tb);
-    right.appendChild(scBox);
-
-    // Language Analysis Box
-    const langBox = el("div", "details-box");
-    langBox.appendChild(el("h4", "", "Language"));
-    const langLine = el("div", "");  // built from nodes: textContent would show "<b>" literally
-    langLine.append("Posting language: ", el("b", "", labelOf("language", r.detected_language)), " · German: ",
-                    el("b", "", labelOf("german", r.german_required)));
-    langBox.appendChild(langLine);
-    if(r.german_reason) langBox.appendChild(el("div", "help", r.german_reason));
-    if(Math.abs(r.rescored - j.score) > 0.05){
-      langBox.appendChild(el("div", "warnbox", `With the current settings this job scores ${r.rescored}. Use "Rescore all jobs now" under Settings › Scoring to update it.`));
-    }
-    right.appendChild(langBox);
-
-    // Personal Notes Box
-    const notesBox = el("div", "details-box");
-    notesBox.appendChild(el("h4", "", "Notes"));
-    const nt = el("textarea");
-    nt.rows = 3;
-    nt.value = r.notes || "";
-    nt.placeholder = "Interview notes, contact person, follow-up date…";
-    const savedIndicator = el("div", "help", "");
-    nt.oninput = () => {
-      savedIndicator.textContent = "Saving…";
-      clearTimeout(nt.timer);
-      nt.timer = setTimeout(async () => {
-        try {
-          await api("/api/notes", {id: j.id, notes: nt.value});
-          savedIndicator.textContent = "Saved";
-          j.has_notes = !!nt.value;
-        } catch(e){
-          savedIndicator.textContent = "Not saved: " + e.message + " (keep typing to retry)";
-          toast("Could not save notes: " + e.message, true);
-        }
-      }, 500);
-    };
-    notesBox.appendChild(nt);
-    notesBox.appendChild(savedIndicator);
-
-    // Test in Lab Button
-    const labBtn = el("button", "btn sm ghost", "Open in scoring lab");
-    labBtn.style.marginTop = "8px";
-    labBtn.onclick = () => {
-      $("lab-title").value = r.title;
-      $("lab-desc").value = r.description;
-      $("lab-remote").value = r.remote === "remote" || r.remote === "hybrid" ? r.remote : "";
-      switchView("settings");
-      switchSettingsTab("ranking");
-    };
-    notesBox.appendChild(labBtn);
-
-    right.appendChild(notesBox);
-    grid.appendChild(right);
-    d.appendChild(grid);
-  } catch(e){
-    d.textContent = "Could not load details: " + e.message;
-  }
-}
-
+/* ================================================================ STATUS CHANGES */
 async function setStatus(ids, s){
+  let before;
   try {
-    await api("/api/status", {ids, status: s});
-    toast(`${ids.length} job${ids.length > 1 ? "s" : ""} moved to ${labelOf("status", s)}`);
-    loadJobs(true);
+    before = (await api("/api/status", {ids, status: s})).before;
   } catch(e){
-    toast(e.message, true);
+    return toast(e.message, true);
   }
+  const what = {interested: "Saved", applied: "Marked as applied", new: "Back in To review", interview: "Moved to Interview",
+                offer: "Moved to Offer", rejected: currentView === "pipeline" ? "Moved to Rejected" : "Moved to Not a fit"}[s];
+  toast(ids.length > 1 ? `${what}: ${ids.length} jobs` : what, false, {label: "Undo", run: async () => {
+    try {
+      await api("/api/status", {restore: before});
+      if(currentView === "pipeline") loadPipeline(); else loadJobs(true);
+    } catch(e){ toast(e.message, true); }
+  }});
+  statusChanged(ids, s);
 }
 
+// Jobs moved to status s (by a button, or an application that was sent): they leave the list in place and the next job
+// opens, so you keep your spot.
+function statusChanged(ids, s){
+  if(panelJob && ids.includes(panelJob.id)) $("panel").dataset.loaded = "";
+  if(currentView === "pipeline"){
+    loadPipeline();
+    if(panelJob && ids.includes(panelJob.id)) openJob(panelJob, true);
+    return;
+  }
+  if(currentView !== "jobs") return;
+  shown.filter(j => ids.includes(j.id)).forEach(j => { j.status = s; if(["new", "interested"].includes(s)) j.applied_at = null; });
+  ids.forEach(id => selected.delete(id));
+  const stays = j => !ids.includes(j.id) || jobStatus === "all" || LISTS[jobStatus].status === s;
+  const at = panelJob ? shown.findIndex(j => j.id === panelJob.id) : -1;
+  const next = panelJob && at >= 0 && !stays(shown[at]) ? shown.slice(at).find(stays) || shown.slice(0, at).reverse().find(stays) : null;
+  const leaves = at >= 0 && !stays(shown[at]);
+  shown = shown.filter(stays);
+  if(leaves && docked() && next) openJob(next, true);
+  else if(leaves) hidePanel();
+  else if(panelJob && ids.includes(panelJob.id)) openJob(panelJob, true);
+  renderJobs();
+  api("/api/jobs?" + params({limit: 1})).then(d => {
+    jobsTotal = d.total;
+    renderTabs(d.counts);
+    renderCount();
+    if(shown.length < 10 && shown.length < jobsTotal) loadJobs(false);
+  }).catch(() => {});
+}
+
+function setSelecting(on){
+  selecting = on;
+  if(!on) selected.clear();
+  $("bulk").hidden = !on;
+  $("sel-toggle").textContent = on ? "Stop selecting" : "Select several jobs";
+}
 function bulkbar(){
-  $("bulk").classList.toggle("active", selected.size > 0);
   $("bulk-n").textContent = selected.size + " selected";
+  document.querySelectorAll("[data-bulk]").forEach(b => { b.disabled = !selected.size; });
   $("selall").checked = shown.length > 0 && shown.every(j => selected.has(j.id));
 }
-document.querySelectorAll("[data-bulk]").forEach(b => {
-  b.onclick = () => setStatus([...selected], b.dataset.bulk);
-});
-$("bulk-clear").onclick = () => {
-  selected.clear();
-  renderJobs();
-};
+document.querySelectorAll("[data-bulk]").forEach(b => { b.onclick = () => setStatus([...selected], b.dataset.bulk); });
+$("sel-toggle").onclick = () => { setSelecting(!selecting); renderJobs(); };
+$("bulk-clear").onclick = () => { setSelecting(false); renderJobs(); };
 $("selall").onchange = e => {
   shown.forEach(j => e.target.checked ? selected.add(j.id) : selected.delete(j.id));
   renderJobs();
@@ -1883,19 +1903,16 @@ $("selall").onchange = e => {
 /* ================================================================ PIPELINE (RUN) */
 let seq = 0, polling = null, wasRunning = false;
 // How far back a run looks. A choice applies to the next run only, then it is Auto again.
-const RUN_SIZES = [["auto", "Auto (since last fetch)"], ["6h", "6 hours"], ["1d", "24 hours"], ["3d", "3 days"],
-                   ["7d", "7 days"], ["15d", "15 days"]];
+const RUN_SIZES = [["auto", "Since the last fetch"], ["6h", "Last 6 hours"], ["1d", "Last 24 hours"], ["3d", "Last 3 days"],
+                   ["7d", "Last 7 days"], ["15d", "Last 15 days"]];
 let runSize = "auto";
-function renderRunSize(){
-  const h = $("run-size");
-  h.innerHTML = "";
-  RUN_SIZES.forEach(([v, label]) => {
-    const c = el("button", "chip" + (runSize === v ? " primary" : ""), label);
-    c.dataset.v = v;
-    c.onclick = () => { runSize = v; renderRunSize(); };
-    h.appendChild(c);
-  });
-}
+function renderRunSize(){ $("run-size").value = runSize; }
+RUN_SIZES.forEach(([v, label]) => {
+  const o = el("option", "", label);
+  o.value = v;
+  $("run-size").appendChild(o);
+});
+$("run-size").onchange = e => { runSize = e.target.value; };
 renderRunSize();
 
 // Run option switches (o-<key>), remembered between visits. Rescoring stored jobs lives in Settings > Ranking.
@@ -1976,7 +1993,7 @@ setInterval(async () => {
     const merged = (s.sync || {}).merged || null;  // when the last merge brought new or updated jobs
     if(merged && merged !== lastSyncMerged && new Date(merged).getTime() > pageLoadedAt){
       if(s.sync.new) toast(`${s.sync.new} new job${s.sync.new === 1 ? "" : "s"} from the cloud`);
-      if(jobsLike(currentView)) loadJobs(true);
+      if(currentView === "jobs") loadJobs(true);
       refreshRank();  // the AI ranking starts right after a merge
     }
     lastSyncMerged = merged;
@@ -2040,13 +2057,11 @@ function renderRun(s){
     );
     R.appendChild(box);
     if(!s.options.dry_run && r.new){
-      const b = el("button", "btn sm primary", "Show new jobs");
+      const b = el("button", "btn sm", "Show new jobs");
       b.onclick = () => {
         F.last_run = true;
-        jobStatus = "all";
-        store.set("jobStatus", "all");
-        filtersToUI();
-        store.set("filters", F);
+        store.set("filters2", F);
+        openList("all");
         switchView("jobs");
       };
       R.appendChild(b);
@@ -2058,8 +2073,8 @@ function renderRun(s){
 
   if(wasRunning && !s.running){
     loadHistory();
-    if(jobsLike(currentView)) loadJobs(true);
-    if(currentView === "stats") loadStats();
+    if(currentView === "jobs") loadJobs(true);
+    if(currentView === "activity" && ACTIVITY.current === "stats") loadStats();
   }
   wasRunning = s.running;
   lastFinished = s.finished;
@@ -2069,7 +2084,7 @@ function renderRun(s){
 // result.preview and they are listed in the Dry Run Preview card (hidden for normal runs).
 function renderDryPreview(s){
   const preview = s.result && s.options && s.options.dry_run ? (s.result.preview || []) : null;
-  $("dry-card").style.display = preview ? "" : "none";
+  $("dry-card").hidden = !preview;
   const L = $("dry-list");
   L.innerHTML = "";
   if(!preview) return;
@@ -2077,7 +2092,7 @@ function renderDryPreview(s){
     L.appendChild(el("div", "card-desc", "No new jobs passed the filters."));
     return;
   }
-  const t = el("table", "score-table");
+  const t = el("table", "table");
   preview.forEach(j => {
     const tr = el("tr");
     tr.appendChild(el("td", "num", String(Math.round(j.score))));
@@ -2124,15 +2139,18 @@ async function loadHistory(){
       return;
     }
     const hr = el("tr");
-    ["Started", "Window", "Sources", "Fetched", "New", "Errors"].forEach((h, i) => hr.appendChild(el("th", i === 3 || i === 4 ? "num" : "", h)));
+    ["Started", "New", "Fetched", "Problems"].forEach((h, i) => hr.appendChild(el("th", i === 1 || i === 2 ? "num" : "", h)));
     T.appendChild(hr);
     d.runs.forEach(r => {
       const tr = el("tr");
-      tr.appendChild(el("td", "", fmtTime(r.started) + (r.dry_run ? " · dry run" : "")));
-      tr.appendChild(el("td", "", r.size && r.size !== "auto" ? (RUN_SIZES.find(x => x[0] === r.size) || [0, r.size])[1] : "Auto"));
-      tr.appendChild(el("td", "", r.sources === "all" ? "All enabled" : (r.sources || "").split(",").map(sourceLabel).join(", ")));
-      tr.appendChild(el("td", "num", String(r.fetched)));
+      // the usual run (every source, since the last fetch) needs no words; anything else is said under the time
+      const special = [r.dry_run ? "dry run" : "", r.size && r.size !== "auto" ? (RUN_SIZES.find(x => x[0] === r.size) || [0, r.size])[1] : "",
+        r.sources && r.sources !== "all" ? r.sources.split(",").map(sourceLabel).join(", ") : ""].filter(Boolean).join(", ");
+      const when = el("td", "nowrap", fmtTime(r.started));
+      if(special) when.appendChild(el("div", "muted small", special));
+      tr.appendChild(when);
       tr.appendChild(el("td", "num" + (r.new ? " pos" : ""), String(r.new)));
+      tr.appendChild(el("td", "num", String(r.fetched)));
       tr.appendChild(el("td", "neg", r.errors || ""));
       T.appendChild(tr);
     });
@@ -2141,7 +2159,7 @@ async function loadHistory(){
 
 /* ================================================================ LANGUAGE LAB ================================================================ */
 async function labRun(){
-  if(currentView !== "settings" || currentSettingsTab !== "ranking" || !CFG) return;  // the lab lives in Ranking
+  if(currentView !== "settings" || SETTINGS.current !== "ranking" || !CFG) return;  // the lab lives in Scoring
   const t = $("lab-title").value, dsc = $("lab-desc").value;
   const O = $("lab-out");
   if(!t && !dsc){
@@ -2175,7 +2193,7 @@ async function labRun(){
     });
     O.appendChild(ch);
 
-    const tb = el("table", "score-table");
+    const tb = el("table", "table");
     r.breakdown.forEach(([w, p]) => {
       const tr = el("tr");
       tr.appendChild(el("td", "", w));
@@ -2221,7 +2239,7 @@ $("preview").onclick = async () => {
     const r = await api("/api/preview", {config: CFG});
     O.innerHTML = "";
     O.appendChild(el("div", "okbox", `${r.n} open jobs · score ${r.threshold}+: ${r.above_now} now, ${r.above_new} with your unsaved settings · English OK: ${r.english_ok_new} · language unclear: ${r.unknown_new}`));
-    const t = el("table", "score-table");
+    const t = el("table", "table");
     const hr = el("tr");
     ["Top 15 jobs", "", "Now", "New"].forEach((h, i) => hr.appendChild(el("th", i > 1 ? "num" : "", h)));
     t.appendChild(hr);
@@ -2307,7 +2325,7 @@ $("comp-check").onclick = async () => {
       O.textContent = "No companies in the list.";
       return;
     }
-    const t = el("table", "score-table");
+    const t = el("table", "table");
     d.results.forEach(r => {
       const tr = el("tr");
       tr.appendChild(el("td", r.ok ? "pos" : "neg", r.ok ? "OK" : "Failed"));
@@ -2351,41 +2369,38 @@ async function loadStats(){
       ["Open jobs", d.open],
       ["English OK", g(d.by_language, "English OK")],
       ["Remote or hybrid", g(d.by_remote, "remote") + g(d.by_remote, "hybrid")],
-      ["Shortlisted", g(d.by_status, "interested")],
+      ["Saved", g(d.by_status, "interested")],
       ["Applied", g(d.by_status, "applied")],
-      ["Interviewing", g(d.by_status, "interview")],
-      ["Last run", d.last_run_ts ? fmtTime(d.last_run_ts) : "Never"]
+      ["Interviews", g(d.by_status, "interview")],
+      ["Last run", d.last_run_ts ? fmtWhen(d.last_run_ts) : "Never"]
     ].forEach(([k, v]) => {
-      const c = el("div", "kpi");
-      c.appendChild(el("div", "v", String(v)));
-      c.appendChild(el("div", "k", k));
-      if(k === "Last run") c.querySelector(".v").style.fontSize = "15px";
+      const c = el("div", "tile stat");
+      c.appendChild(el("span", "", k));
+      c.appendChild(el("b", "", typeof v === "number" ? v.toLocaleString() : v));
       K.appendChild(c);
     });
 
     const W = $("stat-warn");
     W.innerHTML = "";
     if(d.no_description){
-      const w = el("div", "warnbox");
-      w.style.display = "flex";
-      w.style.justifyContent = "space-between";
-      w.style.alignItems = "center";
+      const w = el("div", "warnbox row");
       w.appendChild(el("span", "", `${d.no_description} Bundesagentur jobs have no description yet.`));
       const b = el("button", "btn sm", "Fetch descriptions");
       b.onclick = () => {
-        switchView("run");
+        switchView("activity");
+        ACTIVITY.show("runs");
         startRun({backfill_only: true});
       };
       w.appendChild(b);
       W.appendChild(w);
     }
 
-    bars("b-source", d.by_source, r => `${sourceLabel(r.k)} · avg ${r.avg}`);
+    bars("b-source", d.by_source, r => `${sourceLabel(r.k)} (avg ${Math.round(r.avg)})`);
     bars("b-lang", d.by_language);
     bars("b-remote", d.by_remote, r => labelOf("remote", r.k));
     bars("b-score", d.score_buckets, r => `${r.k}–${r.k + 9}`);
     bars("b-skills", d.top_skills);
-    bars("b-day", d.per_day.slice(0, 14));
+    bars("b-day", d.per_day.slice(0, 14), r => fmtDay(r.k + "T12:00:00"));
     topSkills = d.top_skills.map(x => x.k);
     renderSkillFilter();
   } catch(e){
@@ -2396,7 +2411,7 @@ async function loadStats(){
 /* ================================================================ KEYBOARD SHORTCUTS & BOOT ================================================================ */
 document.addEventListener("keydown", e => {
   if(e.target.matches("input, textarea, select")) return;
-  if(e.key === "/" && jobsLike(currentView)){
+  if(e.key === "/" && currentView === "jobs"){
     e.preventDefault();
     $("f-q").focus();
   }
@@ -2414,8 +2429,8 @@ window.addEventListener("beforeunload", e => {
 });
 
 (async () => {
-  filtersToUI();
   await loadConfig().catch(e => toast(e.message, true));
+  filtersToUI();
   switchView(currentView);
   api("/api/stats").then(d => {
     topSkills = d.top_skills.map(x => x.k);
@@ -2428,14 +2443,6 @@ window.addEventListener("beforeunload", e => {
     if(s.running) poll();
   }
 })();
-
-// Sidebar: collapsed/expanded is remembered; narrow windows start collapsed
-function setSidebar(collapsed){
-  $("yt-shell").classList.toggle("sidebar-collapsed", collapsed);
-  store.set("sidebar", collapsed);
-}
-$("sidebar-toggle").onclick = () => setSidebar(!$("yt-shell").classList.contains("sidebar-collapsed"));
-$("filter-fab").onclick = () => setSidebar(false);
 
 /* ================================================================ AI RANKING */
 // Status of the background ranking (/api/rank): button "Rank with AI (N)", progress while it runs, reload when done.
@@ -2450,7 +2457,7 @@ async function refreshRank(){
     btn.textContent = s.running ? "Stop ranking" : `Rank with AI (${s.pending})`;
     st.textContent = s.running ? (s.message || "Ranking…") : (s.error ? "AI ranking: " + s.error : "");
     st.classList.toggle("is-error", !s.running && !!s.error);
-    if(rankRunning && !s.running && jobsLike(currentView)) loadJobs(true);
+    if(rankRunning && !s.running && currentView === "jobs") loadJobs(true);
     rankRunning = s.running;
   } else {
     btn.hidden = true;
@@ -2465,43 +2472,29 @@ $("rank-btn").onclick = async () => {
   setTimeout(refreshRank, 300);
 };
 refreshRank();
-setSidebar(store.get("sidebar", window.innerWidth < 1024));
-updateFilterBadge();
 
-// --------------------------------------------------------------------------- Manual apply (own view)
-// A job link from anywhere: the server reads the page in the HIRETRON browser, adds the job (Shortlisted) and starts
+/* ================================================================ ADD JOB LINK (manual apply) */
+// A job link from anywhere: the server reads the page in the HIRETRON browser, adds the job (Saved) and starts
 // Generate application. It answers {need: [...]} when the page lacks the ad text or the title / company: only those
-// fields are shown, and the next Apply sends them along. Below the box: every job added or applied to by link.
-async function loadManualJobs(){
-  const box = $("ma-list");
-  try {
-    const d = await api("/api/manual-jobs");
-    box.innerHTML = "";
-    $("ma-count").textContent = d.jobs.length ? `${d.jobs.length} job${d.jobs.length === 1 ? "" : "s"} added by link` : "";
-    if(!d.jobs.length) box.appendChild(el("p", "card-desc", "Jobs you apply to by link show up here."));
-    d.jobs.forEach(j => box.appendChild(createJobCard(j)));
-    d.jobs.forEach(j => { syncAiAppCardUI(j.id); renderReadySlot(j.id); });
-  } catch(e){
-    toast(e.message, true);
-  }
-}
+// fields are shown, and the next click sends them along. Jobs added this way: More filters, Source, Manual.
 let maNeed = [];
 function maReset(){
   maNeed = [];
   $("ma-extra").hidden = true;
   ["title", "company", "description"].forEach(k => { $("ma-" + k).value = ""; });
-  $("ma-go").textContent = "Apply";
+  $("ma-go").textContent = "Generate application";
 }
 async function manualApply(){
   const url = $("ma-url").value.trim();
   if(!url) return toast("Paste the job's link first", true);
-  const body = {url, model: "opus", effort: $("ma-model").value};
+  const body = {url};
   ["title", "company", "description"].forEach(k => {  // empty unless the server asked (or suggested) them
     const v = $("ma-" + k).value.trim();
     if(v) body[k] = v;
   });
   const btn = $("ma-go");
   btn.disabled = true;
+  btn.textContent = "Reading the page…";
   try {
     const r = await api("/api/job/manual", body);
     if(r.need){
@@ -2511,23 +2504,194 @@ async function manualApply(){
       if(!$("ma-company").value) $("ma-company").value = r.company || "";
       ["title", "company", "description"].forEach(k => { $("ma-" + k + "-row").hidden = !r.need.includes(k); });
       $("ma-extra").hidden = false;
-      btn.textContent = "Continue";
       $("ma-" + (r.need.includes("description") ? "description" : r.need[0])).focus();
       return;
     }
     maReset();
     $("ma-url").value = "";
+    $("ma-dialog").close();
     aiAppStates.set(r.job_id, {phase: "running", startedAt: Date.now(), finishedAt: null,
                                message: "Reading the job ad…", pollTimer: null, tickTimer: null});
-    await loadManualJobs();  // the new job's card comes first and shows the progress
+    openList("interested");
+    if(currentView === "jobs") await loadJobs(true); else switchView("jobs");
+    openJob(shown.find(j => j.id === r.job_id) || {id: r.job_id, status: "interested"});
     startAiAppPolling({id: r.job_id, status: "interested"});
     toast("Generating application…");
   } catch(e){
     toast(e.message, true);
   } finally {
     btn.disabled = false;
+    btn.textContent = "Generate application";
   }
 }
+$("ma-open").onclick = () => { $("ma-dialog").showModal(); $("ma-url").focus(); };
+$("ma-close").onclick = () => $("ma-dialog").close();
 $("ma-go").onclick = manualApply;
 $("ma-url").addEventListener("keydown", e => { if(e.key === "Enter") manualApply(); });
 $("ma-url").addEventListener("input", () => { if(maNeed.length) maReset(); });  // another link starts over
+
+/* ================================================================ PIPELINE (replies from Outlook) */
+// /api/pipeline: the applications per stage with their emails (jobhunter/mailwatch.py reads them, read only)
+const PL_COLUMNS = [["applied", "Applied"], ["interview", "Interview"], ["offer", "Offer"], ["rejected", "Rejected"]];
+const MAIL_KIND = {confirmation: ["Confirmed", "good"], update: ["Update", "info"], interview: ["Interview", "teal"],
+                   assessment: ["Test", "warn"], offer: ["Offer", "offer"], rejection: ["Rejected", "muted"]};
+let plPoll = null;
+const fmtDay = t => {
+  const d = new Date(t);
+  return !t || isNaN(d) ? (t || "") : d.toLocaleDateString([], {day: "numeric", month: "short"});
+};
+const fmtWhen = t => {
+  const d = new Date(t);
+  return isNaN(d) ? (t || "") : d.toLocaleString([], {weekday: "short", day: "numeric", month: "short",
+                                                     hour: "numeric", minute: "2-digit"});
+};
+// text with its web links clickable (meeting links), built without innerHTML
+function linkify(text, cls){
+  const box = el("div", cls);
+  String(text).split(/(https?:\/\/[^\s,;]+)/).forEach((part, i) => {
+    if(!part) return;
+    if(i % 2){
+      const a = el("a", "", part.length > 48 ? part.slice(0, 45) + "…" : part);
+      a.href = safeUrl(part); a.target = "_blank"; a.rel = "noopener";
+      box.appendChild(a);
+    } else box.appendChild(document.createTextNode(part));
+  });
+  return box;
+}
+
+function renderMailStatus(m){
+  const p = $("pl-mail"), btn = $("pl-check");
+  let line = m.running ? (m.message || "Reading your Outlook mail…")
+    : !m.enabled ? "Mail checks are off (mail.enabled in config.yaml)."
+    : (m.checked ? "Mail checked " + fmtTime(m.checked) : "Mail not checked yet")
+      + (m.error ? " · last check failed: " + m.error : "");
+  p.textContent = line;
+  p.classList.toggle("err", !!m.error && !m.running);
+  btn.disabled = !!m.running || !m.enabled;
+  btn.textContent = m.running ? "Checking…" : "Check mail now";
+  if(m.running && !plPoll) plPoll = setInterval(pollMail, 3000);
+}
+async function pollMail(){
+  try {
+    const m = await api("/api/mail");
+    if(m.running) return renderMailStatus(m);
+    clearInterval(plPoll); plPoll = null;
+    if(m.error) toast("Mail check failed: " + m.error, true);
+    else toast(`Mail checked: ${m.emails} new email${m.emails === 1 ? "" : "s"}, ${m.moved} card${m.moved === 1 ? "" : "s"} moved`);
+    if(currentView === "pipeline") loadPipeline(); else renderMailStatus(m);
+  } catch(e){
+    clearInterval(plPoll); plPoll = null;
+  }
+}
+$("pl-check").onclick = async () => {
+  try {
+    await api("/api/mail/check", {});
+    renderMailStatus({running: true, enabled: true, message: "Reading your Outlook mail…"});
+  } catch(e){
+    toast(e.message, true);
+  }
+};
+
+async function loadPipeline(){
+  try {
+    const d = await api("/api/pipeline");
+    renderMailStatus(d.mail);
+    renderUnmatched(d.unmatched || []);
+    const board = $("pl-board");
+    board.innerHTML = "";
+    PL_COLUMNS.forEach(([k, label]) => {
+      const jobs = d.columns[k] || [];
+      if(k === "interview"){  // the next interview first
+        const at = j => j.next_event ? new Date(j.next_event.event_at).getTime() : Infinity;
+        jobs.sort((a, b) => at(a) - at(b));
+      }
+      const col = el("div", "pl-col");
+      const head = el("h2", "pl-col-head", label);
+      head.appendChild(el("span", "n", String(jobs.length)));
+      col.appendChild(head);
+      if(!jobs.length) col.appendChild(el("p", "muted", "None yet"));
+      jobs.forEach(j => col.appendChild(pipelineTile(j)));
+      board.appendChild(col);
+    });
+    markOpenTile();
+  } catch(e){
+    toast(e.message, true);
+  }
+}
+
+// One email: what it is, when, the subject, one line of content, a link to it (Pipeline list and side panel)
+function emailItem(e, from=false){
+  const item = el("div", "email");
+  const head = el("div", "email-head");
+  const [l, c] = MAIL_KIND[e.kind] || [e.kind, "muted"];
+  head.appendChild(el("span", "chip " + c, l));
+  head.appendChild(el("span", "", fmtTime(e.received)));
+  if(from) head.appendChild(el("span", "", [e.company, e.sender].filter(Boolean).join(", ")));
+  item.appendChild(head);
+  item.appendChild(el("b", "", e.subject || "(no subject)"));
+  if(e.summary) item.appendChild(el("div", "", e.summary));
+  if(e.event_at) item.appendChild(el("div", "", fmtWhen(e.event_at)));
+  const where = [e.location, e.contact].filter(Boolean).join(", ");
+  if(where) item.appendChild(linkify(where, "muted"));
+  if(e.web_link){
+    const a = el("a", "", "Open in Outlook");
+    a.href = safeUrl(e.web_link); a.target = "_blank"; a.rel = "noopener noreferrer";
+    item.appendChild(a);
+  }
+  return item;
+}
+
+// replies no application was found for (no employer named, or several applications at that employer)
+function renderUnmatched(list){
+  $("pl-unmatched").hidden = !list.length;
+  $("pl-unmatched-sum").textContent = `${list.length} repl${list.length === 1 ? "y" : "ies"} not matched to an application`;
+  const box = $("pl-unmatched-list");
+  box.innerHTML = "";
+  list.forEach(e => box.appendChild(emailItem(e, true)));
+}
+
+function pipelineTile(j){
+  const emails = j.emails || [];
+  const card = el("article", "tile pl" + (j.status === "rejected" ? " dim" : ""));
+  card.dataset.jobCardId = j.id;
+  card.onclick = e => { if(!e.target.closest("button, a") && !String(getSelection())) openJob(j); };
+  const title = el("button", "tile-title", j.title || "Role not named in the email");
+  title.onclick = () => openJob(j);
+  card.appendChild(title);
+  const facts = el("div", "facts");
+  facts.appendChild(el("b", "company", j.company || "Unknown company"));
+  if(j.applied_at){
+    const days = daysAgo(new Date(j.applied_at));
+    const when = el("span", "", "Applied " + (days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`));
+    when.title = fmtTime(j.applied_at);
+    facts.appendChild(when);
+  }
+  card.appendChild(facts);
+
+  const ev = j.status !== "rejected" && j.next_event;  // the next interview or test still to come
+  if(ev){
+    const box = el("div", "event");
+    box.appendChild(el("b", "", fmtWhen(ev.event_at)));
+    box.appendChild(el("div", "", ev.kind === "assessment" ? "Test" : "Interview"));
+    const where = [ev.location, ev.contact].filter(Boolean).join(", ");
+    if(where) box.appendChild(linkify(where, "small"));
+    card.appendChild(box);
+  }
+  if(j.status !== "rejected"){
+    const deadline = emails.map(e => e.deadline).find(Boolean);  // newest email first: "2026-12-19 what is due"
+    if(deadline){
+      const past = /^\d{4}-\d\d-\d\d/.test(deadline) && deadline.slice(0, 10) < localYMD(new Date());
+      card.appendChild(el("div", past ? "muted small" : "due", (past ? "Was due " : "Due ") + deadline));
+    }
+    const step = emails.map(e => e.next_step).find(Boolean);
+    if(step) card.appendChild(el("p", "reason", "Next: " + step));
+  }
+  const last = el("div", "email-head");
+  if(emails.length){
+    const [lbl, cls] = MAIL_KIND[emails[0].kind] || [emails[0].kind, "muted"];
+    last.appendChild(el("span", "chip " + cls, lbl));
+    last.appendChild(el("span", "", fmtDay(emails[0].received) + (emails.length > 1 ? `, ${emails.length} emails` : "")));
+  } else last.appendChild(el("span", "chip muted", "No reply yet"));
+  card.appendChild(last);
+  return card;
+}

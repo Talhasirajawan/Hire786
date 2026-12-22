@@ -24,7 +24,7 @@ class ProcessTreeTest(unittest.TestCase):
 
 
 class ApplyCommandTest(unittest.TestCase):
-    """The dashboard's choice (Opus at high or extra high effort) reaches every Claude call of an application."""
+    """--model / --effort on the command line reach every Claude call of an application."""
 
     def test_effort_option_overrides_the_config(self):
         with patch("sys.argv", ["main.py", "apply", "7", "--effort", "xhigh"]):
@@ -38,6 +38,10 @@ class ApplyCommandTest(unittest.TestCase):
         with patch("jobhunter.applier.run.generate", return_value=d) as generate:
             main.cmd_apply(a, {"db_path": os.path.join(d, "test.db"), "applier": {"effort": "high"}})
         self.assertEqual(generate.call_args.kwargs["cfg"]["applier"]["effort"], "xhigh")
+
+    def test_model_option_takes_a_full_model_name(self):
+        with patch("sys.argv", ["main.py", "apply", "7", "--model", "claude-opus-5-6"]):
+            self.assertEqual(main.parse_args().model, "claude-opus-5-6")
 
     def test_resume_fills_the_open_page_without_a_new_cv(self):
         with patch("sys.argv", ["main.py", "apply", "7", "--auto", "--resume"]):
@@ -136,14 +140,43 @@ class RefreshCommandTest(unittest.TestCase):
         server.close()
         self.assertFalse(main.dashboard_running(port))
 
-    def test_refresh_syncs_then_ranks(self):
+    def test_refresh_syncs_ranks_then_reads_the_mail(self):
         calls = []
         with patch("main.dashboard_running", return_value=False), \
                 patch("main.cmd_sync", lambda a, cfg: calls.append("sync")), \
                 patch("main.cmd_rank", lambda a, cfg: calls.append(("rank", a.model, a.limit, a.all))), \
+                patch("main.cmd_mail", lambda a, cfg: calls.append("mail")), \
                 patch("builtins.print"):
             main.cmd_refresh(self.ARGS, {})
-        self.assertEqual(calls, ["sync", ("rank", None, None, False)])
+        self.assertEqual(calls, ["sync", ("rank", None, None, False), "mail"])
+
+    def test_refresh_reads_the_mail_even_when_ranking_fails(self):
+        calls = []
+
+        def boom(a, cfg):
+            raise RuntimeError("usage limit")
+        with patch("main.dashboard_running", return_value=False), patch("main.cmd_sync", lambda a, cfg: None), \
+                patch("main.cmd_rank", boom), patch("main.cmd_mail", lambda a, cfg: calls.append("mail")), \
+                patch("traceback.print_exc"), patch("builtins.print"):
+            main.cmd_refresh(self.ARGS, {})
+        self.assertEqual(calls, ["mail"])
+
+    def test_refresh_leaves_the_mail_alone_when_mail_checks_are_off(self):
+        calls = []
+        with patch("main.dashboard_running", return_value=False), patch("main.cmd_sync", lambda a, cfg: None), \
+                patch("main.cmd_rank", lambda a, cfg: None), patch("main.cmd_mail", lambda a, cfg: calls.append(1)), \
+                patch("builtins.print"):
+            main.cmd_refresh(self.ARGS, {"mail": {"enabled": False}})
+        self.assertEqual(calls, [])
+
+    def test_mail_command_prints_what_moved(self):
+        cfg = {"db_path": os.path.join(tempfile.mkdtemp(), "t.db")}
+        with patch("jobhunter.mailwatch.check",
+                   return_value={"emails": 4, "moved": 2, "created": 1, "error": ""}) as check, \
+                patch("builtins.print") as out:
+            main.cmd_mail(SimpleNamespace(), cfg)
+        self.assertTrue(check.called)
+        self.assertIn("4 new emails", " ".join(str(c.args[0]) for c in out.call_args_list))
 
     def test_refresh_skips_while_the_dashboard_is_open(self):
         calls = []
@@ -162,7 +195,8 @@ class RefreshCommandTest(unittest.TestCase):
             raise RuntimeError("claude not found")
         with patch("main.REFRESH_LOG", log), patch("sys.stdout", None), patch("sys.stderr", None), \
                 patch("main.dashboard_running", return_value=False), \
-                patch("main.cmd_sync", lambda a, cfg: print("sync: 3 new jobs")), patch("main.cmd_rank", boom):
+                patch("main.cmd_sync", lambda a, cfg: print("sync: 3 new jobs")), patch("main.cmd_rank", boom), \
+                patch("main.cmd_mail", lambda a, cfg: None):
             main.cmd_refresh(self.ARGS, {})
         text = open(log, encoding="utf-8").read()
         self.assertIn("sync: 3 new jobs", text)

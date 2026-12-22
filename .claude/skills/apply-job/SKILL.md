@@ -11,11 +11,11 @@ anything. Python: `.venv\Scripts\python` on Windows, `.venv/bin/python` elsewher
 ## 1. Generate
 
 ```
-python main.py apply <job id> [--model sonnet|opus] [--lang en|de]
+python main.py apply <job id> [--model <model>] [--lang en|de]
 ```
 
-Sonnet is the default and uses less of the plan's limit; use Opus only when the user asks. Without `--lang` the job
-ad's language decides. The command runs its own isolated `claude -p` call and takes one to three minutes.
+Claude Opus 5.6 at high effort is the default (`applier.model` / `applier.effort` in config.yaml); pass `--model` only
+when the user asks. Without `--lang` the job ad's language decides. The command runs its own isolated `claude -p` call and takes one to three minutes.
 
 - `application failed: <reason>` → tell the user the reason and stop. Common reasons: usage limit reached, not
   logged in to Claude Code, Tectonic not installed (see README › Claude applier), empty profile (import a CV in the

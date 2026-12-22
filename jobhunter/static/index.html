@@ -17,474 +17,244 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<div class="shell" id="shell">
 
-<!-- Header -->
-<div class="yt-shell" id="yt-shell">
-
-<!-- ===== TOP BAR ===== -->
-<header class="yt-topbar">
-  <div class="yt-topbar-left">
-    <button class="yt-menu-btn" id="sidebar-toggle" title="Toggle sidebar">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-    </button>
-    <div class="yt-logo">
-      <svg class="yt-logo-dot" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-      HIRETRON
-    </div>
-    <span style="font-size:11px;color:var(--text-muted);font-weight:400;margin-left:2px;white-space:nowrap;">by Talha Siraj</span>
+<!-- ============================== TOP BAR: the four pages, run status ============================== -->
+<header class="topbar">
+  <div class="logo" title="HIRETRON by Talha Siraj">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+    <span>HIRETRON</span>
   </div>
-  <div class="yt-topbar-center"></div>
-  <div class="yt-topbar-right">
-    <button class="yt-icon-btn" id="theme-btn" title="Toggle theme">
-      <span id="theme-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span>
-    </button>
-    <span class="pill" id="runpill"><span class="dot"></span>Idle</span>
-    <button class="btn primary sm" id="quickrun" title="Fetch new jobs now (Auto window)">Run now</button>
+  <nav class="nav" id="main-nav" aria-label="Pages">
+    <button data-view="jobs">Jobs</button>
+    <button data-view="pipeline">Pipeline</button>
+    <button data-view="activity">Activity</button>
+    <button data-view="settings">Settings</button>
+  </nav>
+  <div class="topbar-right">
+    <button class="pill" id="runpill" title="Open Activity"><span class="dot"></span>Idle</button>
+    <button class="btn" id="quickrun" title="Fetch new jobs now">Run now</button>
+    <button class="btn icon" id="theme-btn" title="Change theme" aria-label="Change theme"><span id="theme-icon"></span></button>
   </div>
 </header>
 
-<div class="yt-body">
+<div class="body">
+<main class="main" id="main">
 
-<!-- ===== LEFT SIDEBAR ===== -->
-<nav class="yt-sidebar" id="yt-sidebar">
-
-  <!-- Navigation items -->
-  <div class="yt-nav" id="main-nav" aria-label="Navigation">
-    <button class="yt-nav-item active" data-view="jobs">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
-      <span class="yt-nav-label">Jobs</span>
-    </button>
-    <button class="yt-nav-item" data-view="students">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10 12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
-      <span class="yt-nav-label">Working student</span>
-    </button>
-    <button class="yt-nav-item" data-view="manual">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-      <span class="yt-nav-label">Manual apply</span>
-    </button>
-    <button class="yt-nav-item" data-view="review">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M8 11h6"/></svg>
-      <span class="yt-nav-label">Filter Review</span>
-    </button>
-    <button class="yt-nav-item" data-view="run">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-      <span class="yt-nav-label">Runs</span>
-    </button>
-    <button class="yt-nav-item" data-view="stats">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-      <span class="yt-nav-label">Analytics</span>
-    </button>
-    <button class="yt-nav-item" data-view="settings">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      <span class="yt-nav-label">Settings</span>
-    </button>
+<!-- ============================== JOBS ============================== -->
+<section class="view" id="v-jobs">
+  <div class="head">
+    <div class="tabs" id="stabs" role="tablist" aria-label="Job lists"></div>
+    <button class="btn" id="ma-open" title="Apply to a job you found somewhere else">Add job link</button>
   </div>
 
-  <!-- Filters panel (visible only in Jobs view) -->
-  <div class="yt-sidebar-sep" id="filter-sep"></div>
-  <button class="yt-nav-item filter-fab" id="filter-fab" title="Show filters">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-    <span class="fab-badge" id="filter-badge"></span>
-  </button>
-  <div class="yt-filter-panel" id="sidebar-filters">
-    <div class="yt-filter-title">
-      Filters
-      <button class="btn sm ghost" id="f-reset" style="font-size:11px;padding:3px 8px;">Reset</button>
-    </div>
-
-    <div class="field">
-      <input type="search" id="f-q" placeholder="Search title, company, skills (-word excludes)">
-    </div>
-
-    <div class="field">
-      <div class="lbl">Work mode</div>
-      <div id="f-remote" class="chips-row"></div>
-    </div>
-
-    <div class="field">
-      <div class="lbl">Seniority</div>
-      <div id="f-seniority" class="chips-row"></div>
-    </div>
-
-    <div class="field">
-      <div class="lbl">
-        <span>Minimum score</span>
-        <span class="chip primary" id="f-min-v">0</span>
-      </div>
-      <input type="range" id="f-min_score" min="0" max="100" value="0">
-    </div>
-
-    <div class="field">
-      <div class="lbl">Posted within</div>
-      <select id="f-days">
-        <option value="0">Any time</option>
-        <option value="0.5">Last 12 hours</option>
-        <option value="1">Last 24 hours</option>
-        <option value="3">Last 3 days</option>
-        <option value="7">Last 7 days</option>
-        <option value="14">Last 14 days</option>
-        <option value="30">Last 30 days</option>
-      </select>
-    </div>
-
-    <div class="field">
-      <div class="lbl">Source</div>
-      <select id="f-source"><option value="any">All sources</option></select>
-    </div>
-
-    <div class="field">
-      <div class="lbl">Skills</div>
-      <div id="f-skills" class="chips-row"></div>
-    </div>
-
-    <div class="yt-filter-sep"></div>
-    <div class="lbl only-lbl">Show only</div>
-    <label class="sw-line">New in last run<span class="switch"><input type="checkbox" id="f-last_run"><span class="track"></span></span></label>
-    <label class="sw-line">Found on 2+ sources<span class="switch"><input type="checkbox" id="f-multi_source"><span class="track"></span></span></label>
-    <label class="sw-line">Top companies only<span class="switch"><input type="checkbox" id="f-top"><span class="track"></span></span></label>
-    <label class="sw-line">Visa / relocation<span class="switch"><input type="checkbox" id="f-visa"><span class="track"></span></span></label>
-    <label class="sw-line">With notes<span class="switch"><input type="checkbox" id="f-notes"><span class="track"></span></span></label>
-    <label class="sw-line" title="Hide jobs AI ranking says are not software QA">Hide non-QA (AI)<span class="switch"><input type="checkbox" id="f-ai_hide"><span class="track"></span></span></label>
-    <div class="yt-filter-sep"></div>
-    <!-- not an "only" filter: closed listings are shown together with open ones -->
-    <label class="sw-line">Include closed listings<span class="switch"><input type="checkbox" id="f-closed"><span class="track"></span></span></label>
-  </div>
-</nav>
-
-<!-- ===== MAIN CONTENT ===== -->
-<main class="yt-main">
-
-<!-- ============================== VIEW: JOBS ============================== -->
-<section class="view active" id="v-jobs" style="padding:0;">
-      <!-- Language chip bar -->
-      <div class="yt-chip-bar" id="lang-quick-bar">
-        <span class="yt-chip-bar-label">Language</span>
-        <button class="yt-chip active" data-lang="any"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg> All</button>
-        <button class="yt-chip" data-lang="ok"><span class="lang-code">EN</span> English OK</button>
-        <button class="yt-chip" data-lang="german"><span class="lang-code">DE</span> German required</button>
-        <button class="yt-chip" data-lang="unknown"><span class="lang-code">?</span> Unclear</button>
-      </div>
-
-      <!-- Status Tabs -->
-      <div class="status-tabs" id="stabs"></div>
-
-      <!-- Bulk Actions Bar -->
-      <div class="bulk-bar" id="bulk">
-        <b id="bulk-n" style="font-size:13px;">0 selected</b>
-        <button class="btn sm" data-bulk="interested">Shortlist</button>
-        <button class="btn sm" data-bulk="applied">Mark applied</button>
-        <button class="btn sm" data-bulk="rejected">Not a fit</button>
-        <button class="btn sm" data-bulk="new">Reset status</button>
-        <button class="btn sm ghost" id="bulk-clear" style="margin-left:auto;">Clear selection</button>
-      </div>
-
-      <!-- Results header: count, sort, export, select all -->
-      <div class="results-head">
-        <span id="jcount"></span>
-        <div class="results-tools">
-          <label class="results-sort">Sort
-            <select id="f-sort">
-              <option value="ai">AI rank</option>
-              <option value="newest">Newest</option>
-              <option value="score">Highest score</option>
-              <option value="company">Company A–Z</option>
-            </select>
-          </label>
-          <span id="rank-status" class="rank-status"></span>
-          <button class="btn sm ghost" id="rank-btn" hidden title="Claude reads the unranked jobs: software QA or not, German needed, fit">Rank with AI</button>
-          <button class="btn sm ghost" id="f-export" title="Download the jobs matching the current filters as CSV">Export CSV</button>
-          <label class="chk" style="margin:0;font-size:12.5px;"><input type="checkbox" id="selall"> Select all</label>
+  <div class="filter-row">
+    <input type="search" id="f-q" placeholder="Search title, company or skill" title="A minus leaves a word out: -manager" aria-label="Search">
+    <select id="f-remote" aria-label="Work mode"></select>
+    <select id="f-seniority" aria-label="Level"></select>
+    <select id="f-days" aria-label="Posted">
+      <option value="0">Any date</option>
+      <option value="0.5">Last 12 hours</option>
+      <option value="1">Last 24 hours</option>
+      <option value="3">Last 3 days</option>
+      <option value="7">Last 7 days</option>
+      <option value="14">Last 14 days</option>
+      <option value="30">Last 30 days</option>
+    </select>
+    <select id="f-english" aria-label="Language">
+      <option value="any">Any language</option>
+      <option value="ok">English OK</option>
+      <option value="german">German required</option>
+      <option value="unknown">Language unclear</option>
+    </select>
+    <details class="pop" id="f-more">
+      <summary class="btn">More filters</summary>
+      <div class="pop-body filters-more">
+        <div class="field"><label class="lbl" for="f-source">Source</label>
+          <select id="f-source"><option value="any">All sources</option></select></div>
+        <div class="field"><label class="lbl" for="f-min_score">Minimum score <b id="f-min-v">0</b></label>
+          <input type="range" id="f-min_score" min="0" max="100" step="5" value="0"></div>
+        <div class="field"><div class="lbl">Skills</div><div id="f-skills" class="chips-row"></div></div>
+        <div class="switch-list">
+          <label class="sw-line">Working student jobs<span class="switch"><input type="checkbox" id="f-students"><span class="track"></span></span></label>
+          <label class="sw-line">Top companies only<span class="switch"><input type="checkbox" id="f-top"><span class="track"></span></span></label>
+          <label class="sw-line">New in last run<span class="switch"><input type="checkbox" id="f-last_run"><span class="track"></span></span></label>
+          <label class="sw-line">Found on 2+ sources<span class="switch"><input type="checkbox" id="f-multi_source"><span class="track"></span></span></label>
+          <label class="sw-line">Visa / relocation<span class="switch"><input type="checkbox" id="f-visa"><span class="track"></span></span></label>
+          <label class="sw-line">With notes<span class="switch"><input type="checkbox" id="f-notes"><span class="track"></span></span></label>
+          <label class="sw-line" title="Hide jobs the AI says are not software QA">Hide jobs that are not QA<span class="switch"><input type="checkbox" id="f-ai_hide"><span class="track"></span></span></label>
+          <label class="sw-line">Include closed listings<span class="switch"><input type="checkbox" id="f-closed"><span class="track"></span></span></label>
         </div>
       </div>
+    </details>
+  </div>
+  <div class="active-filters" id="f-active" hidden></div>
 
-      <!-- What the colors mean (createJobCard in app.js) -->
-      <div class="color-legend">
-        <span><i class="lg-stripe" style="--stripe:var(--violet)"></i>Top company</span>
-        <span><i class="lg-stripe" style="--stripe:var(--success)"></i>New: posted in the last 24 hours</span>
-        <span><span class="chip good">Few applicants</span><span class="chip warn">100+ applicants</span>LinkedIn jobs only</span>
-        <span>Faded: closed or archived</span>
-      </div>
-
-      <!-- Job List Container -->
-      <div id="jlist" style="max-width:1200px;"></div>
-
-      <!-- Pagination Load More -->
-      <div style="text-align:center;margin:16px 0;max-width:1200px;">
-        <button class="btn ghost" id="more" style="display:none;width:100%;padding:8px 24px;font-size:13px;">Load more</button>
-      </div>
-    </section>
-
-<!-- ============================== VIEW: MANUAL APPLY ============================== -->
-<!-- A job link from anywhere -> CV, cover letter, form filled. The extra fields appear only when the page lacks the
-     ad text or the title / company. Below: every job added or applied to by link, with its progress. -->
-<section class="view" id="v-manual">
-  <div class="card manual-apply">
-    <div class="card-header"><h2>Manual apply</h2></div>
-    <p class="card-desc">Found a job somewhere else? Paste its link: HIRETRON reads the page, writes your CV and cover
-      letter and fills the application form up to Submit. It asks for the job ad text only when the page does not
-      show it.</p>
-    <div class="ma-row">
-      <input type="text" inputmode="url" id="ma-url" autocomplete="off" placeholder="https://… (the job's page)">
-      <select id="ma-model" class="ai-app-model" title="Claude Opus effort: high = faster, uses less of your plan's limit; extra high = thinks longer">
-        <option value="high">Opus · high</option><option value="xhigh">Opus · extra high</option>
+  <div class="list-head">
+    <span id="jcount" class="muted"></span>
+    <span id="rank-status" class="muted"></span>
+    <div class="list-tools">
+      <select id="f-sort" aria-label="Sort">
+        <option value="newest">Newest first</option>
+        <option value="fit">Best fit first</option>
+        <option value="company">Company A–Z</option>
       </select>
-      <button class="btn sm primary" id="ma-go">Apply</button>
-    </div>
-    <div class="ma-extra" id="ma-extra" hidden>
-      <p class="ma-reason" id="ma-reason"></p>
-      <div class="ma-fields">
-        <label id="ma-title-row">Job title<input type="text" id="ma-title"></label>
-        <label id="ma-company-row">Company<input type="text" id="ma-company"></label>
-      </div>
-      <label id="ma-description-row">Job ad text<textarea id="ma-description" rows="8"
-             placeholder="Copy the whole job ad from the page and paste it here"></textarea></label>
+      <details class="pop right" id="j-menu">
+        <summary class="btn icon" title="More actions" aria-label="More actions">⋯</summary>
+        <div class="pop-body menu">
+          <button id="sel-toggle">Select several jobs</button>
+          <button id="f-export">Export this list as CSV</button>
+          <button id="rank-btn" hidden title="Claude reads the unranked jobs: software QA or not, German needed, fit">Rank with AI</button>
+        </div>
+      </details>
     </div>
   </div>
-  <div class="results-head"><span id="ma-count"></span></div>
-  <div id="ma-list"></div>
+
+  <div class="bulk-bar" id="bulk" hidden>
+    <label class="chk"><input type="checkbox" id="selall"> All shown</label>
+    <b id="bulk-n">0 selected</b>
+    <button class="btn sm" data-bulk="interested">Save</button>
+    <button class="btn sm" data-bulk="applied">Mark applied</button>
+    <button class="btn sm" data-bulk="rejected">Not a fit</button>
+    <button class="btn sm" data-bulk="new">Back to review</button>
+    <button class="btn sm quiet" id="bulk-clear">Done</button>
+  </div>
+
+  <div id="jlist" class="tiles"></div>
+  <button class="btn wide" id="more" hidden>Load more</button>
 </section>
 
-<!-- ============================== VIEW: FILTER REVIEW ============================== -->
-<section class="view" id="v-review">
-  <div class="card">
-    <div class="card-header">
-      <h2>Filter Review</h2>
-      <span class="chip" id="review-count">0 jobs</span>
+<!-- ============================== PIPELINE ============================== -->
+<section class="view" id="v-pipeline">
+  <div class="head">
+    <div>
+      <p class="muted" id="pl-mail"></p>
+      <p class="muted small">Replies in your Outlook mailbox move the cards. HIRETRON only reads the mail. Click a card for its emails and to move it yourself.</p>
     </div>
-    <p class="card-desc">Jobs a filter removed during a run, with the reason and the details the source provided. Kept for 30 days.</p>
-    <div class="review-search">
-      <input type="search" id="review-q" placeholder="Search title, company or reason…" autocomplete="off">
-      <button class="btn ghost" id="review-clear" type="button" disabled>Clear</button>
-      <button class="btn ghost" id="review-export" type="button" title="Download the filtered jobs as CSV">Export CSV</button>
-    </div>
-    <div id="review-list" style="display:flex;flex-direction:column;gap:10px;"></div>
-    <div style="text-align:center;margin-top:16px;">
-      <button class="btn ghost" id="review-more" style="display:none;width:100%;padding:8px 24px;font-size:13px;">Load more</button>
-    </div>
+    <button class="btn" id="pl-check">Check mail now</button>
   </div>
+  <details class="pl-unmatched" id="pl-unmatched" hidden>
+    <summary id="pl-unmatched-sum"></summary>
+    <div id="pl-unmatched-list"></div>
+  </details>
+  <div class="pl-board" id="pl-board"></div>
 </section>
 
-<!-- ============================== VIEW: PIPELINE (RUN) ============================== -->
-<section class="view" id="v-run">
-  <div class="grid-split">
-    <div>
-      <div class="card">
-        <div class="card-header">
-          <h2>New run</h2>
-          <span class="pill" id="run-current">Idle</span>
-        </div>
-        <p class="card-desc">Choose the sources to fetch. Sources switched on in Settings are selected by default.</p>
-        
-        <div class="srcgrid" id="run-sources"></div>
-
-        <h3 style="margin:20px 0 10px;font-size:13px;text-transform:uppercase;color:var(--text-muted);letter-spacing:0.04em;">Time window</h3>
-        <div id="run-size" class="run-size"></div>
-        <p class="card-desc" style="margin-top:6px;">Auto fetches what is new since each source's last fetch. Any other window applies to this run only (15 days at most).</p>
-
-        <h3 style="margin:20px 0 10px;font-size:13px;text-transform:uppercase;color:var(--text-muted);letter-spacing:0.04em;">Options</h3>
-        <div class="grid-2">
-          <label class="sw-line">Ignore rest periods<span class="switch"><input type="checkbox" id="o-force"><span class="track"></span></span></label>
-          <label class="sw-line">Dry run (save nothing)<span class="switch"><input type="checkbox" id="o-dry_run"><span class="track"></span></span></label>
-          <label class="sw-line">Fill missing Bundesagentur descriptions<span class="switch"><input type="checkbox" id="o-backfill" checked><span class="track"></span></span></label>
-        </div>
-
-        <div style="display:flex;gap:10px;margin-top:18px;align-items:center;flex-wrap:wrap;">
-          <button class="btn primary" id="run-start">Start run</button>
-          <button class="btn danger" id="run-stop" disabled>Stop</button>
-          <button class="btn danger" id="run-clear-db" style="margin-left:auto;" title="Delete all jobs, Filter Review entries, run history and fetch metadata">Clear database…</button>
-        </div>
-      </div>
-
-      <!-- Live Console -->
-      <div class="card">
-        <div class="card-header">
-          <h2>Live log</h2>
-          <label class="sw-line" style="padding:0;font-size:12px;">Auto-scroll<span class="switch"><input type="checkbox" id="autoscroll" checked><span class="track"></span></span></label>
-        </div>
-        <div class="console" id="console"></div>
-      </div>
+<!-- ============================== ACTIVITY: runs, filter review, statistics ============================== -->
+<section class="view" id="v-activity">
+  <div class="head">
+    <div class="tabs" id="activity-nav" aria-label="Activity sections">
+      <button class="tab" data-tab="runs">Runs</button>
+      <button class="tab" data-tab="review">Filter Review</button>
+      <button class="tab" data-tab="stats">Statistics</button>
     </div>
+  </div>
 
-    <div>
-      <!-- Last Run Summary -->
-      <div class="card">
-        <div class="card-header"><h2>Last run</h2></div>
-        <div id="run-result" class="card-desc">No run yet in this session.</div>
-        <table id="run-stats" class="score-table"></table>
+  <div class="sub" id="av-runs">
+    <div class="columns">
+      <div>
+        <div class="card">
+          <div class="card-header"><h2>Fetch new jobs</h2><span class="pill" id="run-current">Idle</span></div>
+          <div class="btn-row">
+            <select id="run-size" aria-label="How far back"></select>
+            <button class="btn primary" id="run-start">Start run</button>
+            <button class="btn" id="run-stop" disabled>Stop</button>
+          </div>
+          <details class="more">
+            <summary>Sources and options</summary>
+            <div class="srcgrid" id="run-sources"></div>
+            <div class="switch-list">
+              <label class="sw-line">Ignore rest periods<span class="switch"><input type="checkbox" id="o-force"><span class="track"></span></span></label>
+              <label class="sw-line">Dry run (save nothing)<span class="switch"><input type="checkbox" id="o-dry_run"><span class="track"></span></span></label>
+              <label class="sw-line">Fill missing Bundesagentur descriptions<span class="switch"><input type="checkbox" id="o-backfill" checked><span class="track"></span></span></label>
+            </div>
+            <button class="btn danger" id="run-clear-db" title="Delete all jobs, Filter Review entries, run history and fetch metadata">Clear database…</button>
+          </details>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>Last run</h2></div>
+          <div id="run-result" class="card-desc">No run yet in this session.</div>
+          <div class="scroll-x"><table id="run-stats" class="table"></table></div>
+          <details class="more" id="run-log">
+            <summary>Log</summary>
+            <label class="sw-line">Follow the newest line<span class="switch"><input type="checkbox" id="autoscroll" checked><span class="track"></span></span></label>
+            <div class="console" id="console"></div>
+          </details>
+        </div>
+        <div class="card" id="dry-card" hidden>
+          <div class="card-header"><h2>Dry-run results</h2></div>
+          <p class="card-desc">Top-scoring jobs the dry run found. Nothing was saved.</p>
+          <div id="dry-list"></div>
+        </div>
       </div>
-
-      <!-- Dry Run Preview -->
-      <div class="card" id="dry-card" style="display:none;">
-        <div class="card-header"><h2>Dry-run results</h2></div>
-        <p class="card-desc">Top-scoring jobs the dry run found. Nothing was saved.</p>
-        <div id="dry-list"></div>
-      </div>
-
-      <!-- History -->
       <div class="card">
         <div class="card-header"><h2>Run history</h2></div>
-        <table id="run-hist" class="score-table"></table>
+        <div class="scroll-x"><table id="run-hist" class="table"></table></div>
       </div>
     </div>
   </div>
+
+  <div class="sub" id="av-review">
+    <div class="filter-row">
+      <input type="search" id="review-q" placeholder="Search title, company or reason" autocomplete="off" aria-label="Search">
+      <button class="btn" id="review-export" title="Download the filtered jobs as CSV">Export CSV</button>
+    </div>
+    <div class="list-head"><span class="muted" id="review-count">Loading…</span></div>
+    <div id="review-list" class="tiles"></div>
+    <button class="btn wide" id="review-more" hidden>Load more</button>
+  </div>
+
+  <div class="sub" id="av-stats">
+    <div class="stats" id="kpis"></div>
+    <div id="stat-warn"></div>
+    <div class="columns even">
+      <div class="card"><div class="card-header"><h2>New jobs per day</h2></div><div class="bars" id="b-day"></div></div>
+      <div class="card"><div class="card-header"><h2>Jobs by source</h2></div><div class="bars" id="b-source"></div></div>
+      <div class="card"><div class="card-header"><h2>Language</h2></div><div class="bars" id="b-lang"></div></div>
+      <div class="card"><div class="card-header"><h2>Work mode</h2></div><div class="bars" id="b-remote"></div></div>
+      <div class="card"><div class="card-header"><h2>Top skills</h2></div><div class="bars" id="b-skills"></div></div>
+      <div class="card"><div class="card-header"><h2>Scores</h2></div><div class="bars" id="b-score"></div></div>
+    </div>
+  </div>
 </section>
 
-<!-- ============================== VIEW: ANALYTICS (STATS) ============================== -->
-<section class="view" id="v-stats">
-  <div class="kpis" id="kpis"></div>
-  <div id="stat-warn"></div>
-
-  <div class="grid-2">
-    <div class="card">
-      <div class="card-header"><h2>Jobs by source</h2></div>
-      <div class="bars" id="b-source"></div>
-    </div>
-    <div class="card">
-      <div class="card-header"><h2>Language</h2></div>
-      <div class="bars" id="b-lang"></div>
-    </div>
-    <div class="card">
-      <div class="card-header"><h2>Work mode</h2></div>
-      <div class="bars" id="b-remote"></div>
-    </div>
-    <div class="card">
-      <div class="card-header"><h2>Score distribution</h2></div>
-      <div class="bars" id="b-score"></div>
-    </div>
-    <div class="card">
-      <div class="card-header"><h2>Top skills</h2></div>
-      <div class="bars" id="b-skills"></div>
-    </div>
-    <div class="card">
-      <div class="card-header"><h2>New jobs per day (last 14 days)</h2></div>
-      <div class="bars" id="b-day"></div>
+<!-- ============================== SETTINGS ============================== -->
+<section class="view" id="v-settings">
+  <div class="head">
+    <div class="tabs" id="settings-nav" aria-label="Settings sections">
+      <button class="tab" data-tab="search">Search</button>
+      <button class="tab" data-tab="sources">Sources</button>
+      <button class="tab" data-tab="ranking">Scoring</button>
+      <button class="tab" data-tab="application-profile">My profile</button>
     </div>
   </div>
 
-</section>
-
-<!-- ============================== VIEW: UNIFIED SETTINGS ============================== -->
-<section class="view" id="v-settings">
-  <div class="settings-layout">
-    <nav class="settings-menu" id="settings-nav" aria-label="Settings sections">
-      <button class="settings-tab-btn active" data-tab="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>Search</span></button>
-      <button class="settings-tab-btn" data-tab="ranking"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>Scoring</span></button>
-      <button class="settings-tab-btn" data-tab="exclusions"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span>Exclusions</span></button>
-      <button class="settings-tab-btn" data-tab="sources"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span>Sources</span></button>
-      <button class="settings-tab-btn" data-tab="companies"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="9" y1="22" x2="9" y2="18"/><line x1="15" y1="22" x2="15" y2="18"/><line x1="9" y1="7" x2="15" y2="7"/><line x1="9" y1="12" x2="15" y2="12"/></svg><span>Companies</span></button>
-      <button class="settings-tab-btn" data-tab="alerts"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg><span>Automation</span></button>
-      <button class="settings-tab-btn" data-tab="application-profile"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><path d="m8 9 2 2-2 2M12 13h4"/></svg><span>Application profile</span></button>
-    </nav>
-    <div class="settings-body">
-
-  <!-- SEARCH: what to look for -->
-  <div class="settings-section active" id="st-search">
-    <div class="grid-split">
+  <!-- what to look for, what to leave out -->
+  <div class="sub" id="st-search">
+    <div class="columns">
       <div>
         <div class="card">
           <div class="card-header"><h2>Search keywords</h2></div>
           <p class="card-desc">Searched on the job portals. A title containing one of the active terms earns the title-match points. Which titles are kept at all is decided by the built-in QA / testing title filter.</p>
           <div id="roles"></div>
-          <div style="display:flex;gap:8px;margin-top:12px;">
-            <input type="text" id="newrole" placeholder="New keyword group, e.g. sdet" style="max-width:280px;">
+          <div class="btn-row">
+            <input type="text" id="newrole" placeholder="New keyword group, e.g. sdet">
             <button class="btn" id="addrole">Add group</button>
           </div>
         </div>
-
-        <div class="card">
-          <div class="card-header"><h2>Extra title words</h2></div>
-          <div class="field" data-tags="relevance.extra_title_words" data-label="Bonus words" data-help="Not searched on portals; a title containing one earns the title-match points."></div>
-        </div>
+        <details class="card">
+          <summary><h2>Extra title words</h2></summary>
+          <div class="field" data-tags="relevance.extra_title_words" data-help="Not searched on portals; a title containing one earns the title-match points."></div>
+        </details>
       </div>
       <div>
         <div class="card">
           <div class="card-header"><h2>Skills</h2></div>
-          <p class="card-desc">Matched in the title and description. Each match adds score points and shows on the job card.</p>
+          <p class="card-desc">Matched in the title and description. Each match adds score points.</p>
           <div class="field" data-tags="skills"></div>
         </div>
-
         <div class="card">
-          <div class="card-header"><h2>Allowed locations</h2></div>
-          <p class="card-desc">For sources that list jobs from every country (EnglishJobs, company feeds). A job is kept if its location matches any of these.</p>
-          <div class="field" data-tags="geo.allow_words" data-label="Region words"></div>
-          <details style="margin-top:10px;"><summary>German cities and federal states</summary>
-            <div class="field" data-tags="geo.german_places" style="margin-top:8px;"></div>
-          </details>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- RANKING: how jobs are scored -->
-  <div class="settings-section" id="st-ranking">
-    <div class="grid-split">
-      <div>
-        <div class="card">
-          <div class="card-header"><h2>German requirement detection</h2></div>
-          <p class="card-desc">Order of checks: "no German needed" > English OK regex > "German is a plus" > fluent German > German required regex > working language is English > German text likelihood.</p>
-          <div class="field" data-toggle="language.german_text_means_likely" data-label="Posting written in German = German likely required"></div>
-          <div class="grid-2">
-            <div class="field" data-num="language.ratio" data-label="Language word ratio" data-min="1" data-max="4" data-step="0.1"></div>
-            <div class="field" data-num="language.min_words" data-label="Minimum common words" data-min="1" data-max="40" data-step="1"></div>
-          </div>
-          
-          <h3 style="margin:16px 0 8px;font-size:12px;text-transform:uppercase;color:var(--text-muted);">Custom patterns (regex, case-insensitive)</h3>
-          <div class="field" data-tags="language.extra_ok_patterns" data-rx="1" data-label="English OK" data-help="e.g. international team · english[- ]speaking"></div>
-          <div class="field" data-tags="language.extra_required_patterns" data-rx="1" data-label="German required" data-help="e.g. Deutsch in Wort und Schrift · verhandlungssicher"></div>
-          <div class="field" data-tags="language.extra_likely_patterns" data-rx="1" data-label="German likely" data-help="e.g. Deutsch und Englisch"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header"><h2>Score weights</h2></div>
-          <p class="card-desc">Points added or subtracted for each signal. The total is kept between 0 and 100.</p>
-          <div id="weights"></div>
-        </div>
-      </div>
-      <div class="sticky" style="top:10px;">
-        <!-- Language Lab -->
-        <div class="card">
-          <div class="card-header">
-            <h2>Scoring lab</h2>
-          </div>
-          <p class="card-desc">Paste a job title and description to see how it scores with the current, unsaved settings.</p>
-          <div class="field">
-            <input type="text" id="lab-title" placeholder="Job title (e.g. Senior QA Engineer)">
-          </div>
-          <div class="field">
-            <textarea id="lab-desc" rows="8" placeholder="Paste full job description text here..."></textarea>
-          </div>
-          <div style="display:flex;gap:8px;margin-bottom:12px;">
-            <select id="lab-remote" style="max-width:180px;">
-              <option value="">No work-mode hint</option>
-              <option value="hybrid">Hybrid (from source)</option>
-              <option value="remote">Remote (from source)</option>
-            </select>
-            <select id="lab-pick" style="flex:1;">
-              <option value="">Load a stored job…</option>
-            </select>
-          </div>
-          <div id="lab-out" class="card-desc">Paste a job title and description to see how it scores.</div>
-        </div>
-
-        <!-- Preview Impact -->
-        <div class="card">
-          <div class="card-header"><h2>Stored Jobs</h2></div>
-          <p class="card-desc">Preview how all open jobs would rank with your unsaved settings, or rescore them now with the saved settings.</p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn" id="preview">Preview impact</button>
-            <button class="btn" id="rescore-now">Rescore all jobs now</button>
-          </div>
-          <div id="preview-out" style="margin-top:12px;"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- EXCLUSIONS: what is dropped or pushed down -->
-  <div class="settings-section" id="st-exclusions">
-    <div class="grid-2">
-        <div class="card">
-          <div class="card-header"><h2>Drop rules</h2></div>
+          <div class="card-header"><h2>Leave out</h2></div>
           <p class="card-desc">Applied while fetching: matching jobs are not stored.</p>
           <div class="field" data-toggle="filters.exclude_agencies" data-label="Discard staffing agency postings" data-help="Bundesagentur Arbeitnehmerüberlassung / Zeitarbeit postings."></div>
           <div class="field" data-toggle="filters.allow_onsite" data-label="Keep on-site jobs" data-help="Off = keep only remote and hybrid postings."></div>
@@ -492,42 +262,42 @@
           <div class="field" data-toggle="filters.require_english" data-label="Hide jobs that require German" data-help="Off = keep them, ranked lower."></div>
           <div class="field" data-tags="filters.exclude_title_regex" data-rx="1" data-label="Exclude titles (regex)" data-help="e.g. intern|praktikant|werkstudent"></div>
         </div>
-        <div class="card">
-          <div class="card-header"><h2>Blocked companies and penalty words</h2></div>
+        <details class="card">
+          <summary><h2>Blocked companies and penalty words</h2></summary>
           <div class="field" data-tags="filters.exclude_company_regex" data-rx="1" data-label="Exclude companies (regex)" data-help="Recruitment agencies and unwanted employers. Also hides stored jobs on save."></div>
           <div class="field" data-tags="filters.negative_words" data-label="Penalty words" data-help="Lower the score when found in title or company, without dropping the job."></div>
-        </div>
-    </div>
-  </div>
-
-  <!-- SOURCES: where jobs come from -->
-  <div class="settings-section" id="st-sources">
-    <div class="card src-card">
-      <div class="card-header"><h2>Sources</h2></div>
-      <p class="card-desc">Switch a source on or off. Click its name to open its settings and API keys.</p>
-      <div id="srccards"></div>
-    </div>
-  </div>
-
-  <!-- COMPANIES: career pages polled directly -->
-  <div class="settings-section" id="st-companies">
-    <div class="grid-split">
-      <div class="card">
-        <div class="card-header"><h2>Company list</h2></div>
-        <p class="card-desc">Saved as one YAML file per ATS platform under companies/. Find a company's slug in its career board URL. Company feeds are off by default: switch a platform on under Sources to poll its companies.</p>
-        <textarea id="comp-text" rows="22" spellcheck="false" style="font-family:var(--font-mono);font-size:12px;"></textarea>
-        <div style="display:flex;gap:8px;margin-top:12px;">
-          <button class="btn primary" id="comp-save">Save company list</button>
-          <button class="btn" id="comp-check">Check all feeds</button>
-        </div>
+        </details>
+        <details class="card">
+          <summary><h2>Allowed locations</h2></summary>
+          <p class="card-desc">For sources that list jobs from every country (EnglishJobs, company feeds). A job is kept if its location matches any of these.</p>
+          <div class="field" data-tags="geo.allow_words" data-label="Region words"></div>
+          <div class="field" data-tags="geo.german_places" data-label="German cities and federal states"></div>
+        </details>
       </div>
+    </div>
+  </div>
 
+  <!-- where jobs come from and how often -->
+  <div class="sub" id="st-sources">
+    <div class="columns">
+      <div class="card">
+        <div class="card-header"><h2>Job portals and company feeds</h2></div>
+        <p class="card-desc">Switch a source on or off. Click its name to open its settings and API keys.</p>
+        <div id="srccards"></div>
+      </div>
       <div>
         <div class="card">
-          <div class="card-header"><h2>Add a company</h2></div>
+          <div class="card-header"><h2>Auto-run</h2></div>
+          <div id="dashcfg"></div>
+          <p class="card-desc" id="nextrun"></p>
+        </div>
+        <details class="card" id="companies-card">
+          <summary><h2>Company career pages</h2></summary>
+          <p class="card-desc">Saved as one YAML file per ATS platform under companies/. Find a company's slug in its career board URL. Switch a platform on in the source list to poll its companies.</p>
+          <h3>Add a company</h3>
           <div class="grid-2">
-            <div class="field"><div class="lbl">Company name</div><input type="text" id="ac-name" placeholder="Acme Technologies GmbH"></div>
-            <div class="field"><div class="lbl">Platform</div>
+            <div class="field"><label class="lbl" for="ac-name">Company name</label><input type="text" id="ac-name" placeholder="Acme Technologies GmbH"></div>
+            <div class="field"><label class="lbl" for="ac-ats">Platform</label>
               <select id="ac-ats">
                 <option value="greenhouse">Greenhouse</option>
                 <option value="lever">Lever</option>
@@ -537,90 +307,135 @@
                 <option value="recruitee">Recruitee</option>
               </select>
             </div>
-          </div>
-          <div class="grid-2">
-            <div class="field"><div class="lbl">Board slug</div><input type="text" id="ac-slug" placeholder="acme"></div>
+            <div class="field"><label class="lbl" for="ac-slug">Board slug</label><input type="text" id="ac-slug" placeholder="acme"></div>
             <div class="field">
-              <div class="lbl">Options</div>
               <label class="chk"><input type="checkbox" id="ac-eu"> Lever EU region</label>
               <label class="chk"><input type="checkbox" id="ac-en"> Personio: English feed</label>
             </div>
           </div>
           <button class="btn" id="ac-add">Add to list</button>
-        </div>
-
-        <div class="card">
-          <div class="card-header"><h2>Feed check</h2></div>
-          <div id="comp-out" class="card-desc">Run "Check all feeds" to test every company feed.</div>
-        </div>
+          <h3>Company list</h3>
+          <textarea id="comp-text" class="mono" rows="16" spellcheck="false" aria-label="Company list"></textarea>
+          <div class="btn-row">
+            <button class="btn primary" id="comp-save">Save company list</button>
+            <button class="btn" id="comp-check">Check all feeds</button>
+          </div>
+          <div id="comp-out" class="card-desc"></div>
+        </details>
       </div>
     </div>
   </div>
 
-  <!-- AUTOMATION: auto-run -->
-  <div class="settings-section" id="st-alerts">
-    <div class="grid-2">
+  <!-- points, German detection, the lab -->
+  <div class="sub" id="st-ranking">
+    <div class="columns">
       <div>
         <div class="card">
-          <div class="card-header"><h2>Auto-run</h2></div>
-          <div id="dashcfg"></div>
-          <p class="card-desc" id="nextrun" style="margin-top:8px;font-weight:600;color:var(--primary);"></p>
+          <div class="card-header"><h2>Score weights</h2></div>
+          <p class="card-desc">Points added or subtracted for each signal. The total is kept between 0 and 100.</p>
+          <div id="weights"></div>
+        </div>
+        <details class="card">
+          <summary><h2>German requirement detection</h2></summary>
+          <p class="card-desc">Order of checks: "no German needed" &gt; English OK regex &gt; "German is a plus" &gt; fluent German &gt; German required regex &gt; working language is English &gt; German text likelihood.</p>
+          <div class="field" data-toggle="language.german_text_means_likely" data-label="Posting written in German = German likely required"></div>
+          <div class="field" data-num="language.ratio" data-label="Language word ratio" data-min="1" data-max="4" data-step="0.1"></div>
+          <div class="field" data-num="language.min_words" data-label="Minimum common words" data-min="1" data-max="40" data-step="1"></div>
+          <h3>Custom patterns (regex, case-insensitive)</h3>
+          <div class="field" data-tags="language.extra_ok_patterns" data-rx="1" data-label="English OK" data-help="e.g. international team · english[- ]speaking"></div>
+          <div class="field" data-tags="language.extra_required_patterns" data-rx="1" data-label="German required" data-help="e.g. Deutsch in Wort und Schrift · verhandlungssicher"></div>
+          <div class="field" data-tags="language.extra_likely_patterns" data-rx="1" data-label="German likely" data-help="e.g. Deutsch und Englisch"></div>
+        </details>
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-header"><h2>Scoring lab</h2></div>
+          <p class="card-desc">Paste a job ad, or pick a stored job, to see how it scores with the settings on this page.</p>
+          <div class="field"><select id="lab-pick" aria-label="Stored job"><option value="">Pick a stored job…</option></select></div>
+          <div class="field"><input type="text" id="lab-title" placeholder="Job title (e.g. Senior QA Engineer)"></div>
+          <div class="field"><textarea id="lab-desc" rows="8" placeholder="Paste the full job description here"></textarea></div>
+          <div class="field"><select id="lab-remote" aria-label="Work mode">
+            <option value="">Work mode: detect</option>
+            <option value="remote">Remote</option>
+            <option value="hybrid">Hybrid</option>
+          </select></div>
+          <div id="lab-out" class="card-desc">Paste a job title and description to see how it scores.</div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>Stored jobs</h2></div>
+          <p class="card-desc">Preview what your changes would do to the stored jobs, or score them all again.</p>
+          <div class="btn-row">
+            <button class="btn" id="preview">Preview impact</button>
+            <button class="btn" id="rescore-now">Rescore all jobs now</button>
+          </div>
+          <div id="preview-out"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <div class="settings-section" id="st-application-profile">
+  <!-- the facts the applier writes from -->
+  <div class="sub" id="st-application-profile">
     <div class="card">
-      <div class="card-header">
-        <h2>Application profile</h2>
-        <span class="chip" id="application-profile-state">Not loaded</span>
-      </div>
-      <p class="card-desc">Edit the JSON files the Claude applier writes your CV, cover letter and form answers from. These files contain personal details; changes are saved directly to the selected file.</p>
-      <label for="application-profile-latex" style="display:block;margin:16px 0 8px;font-weight:600;">Import from LaTeX CV</label>
-      <input id="application-profile-latex" type="file" accept=".tex,text/x-tex,text/plain" style="width:100%;margin-bottom:8px;">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <div class="card-header"><h2>Application profile</h2><span class="chip" id="application-profile-state">Not loaded</span></div>
+      <p class="card-desc">HIRETRON writes your CV, cover letter and form answers from these facts. They stay on this computer.</p>
+      <h3><label for="application-profile-latex">Import from LaTeX CV</label></h3>
+      <input id="application-profile-latex" type="file" accept=".tex,text/x-tex,text/plain">
+      <div class="btn-row">
         <button class="btn" id="application-profile-extract" disabled>Extract and compare</button>
         <button class="btn" id="application-profile-restore">Restore defaults</button>
       </div>
-      <p class="card-desc">Edit extracted values directly in the green column. Red/pink shows the saved value. Save each file separately using its button below; nothing is saved until you click it.</p>
+      <p class="card-desc">Edit extracted values in the green column; red shows the saved value. Nothing is saved until you click a file's save button.</p>
       <div id="application-profile-diff" class="profile-diff" aria-live="polite"></div>
-      <details class="profile-raw-editor">
+      <details class="more">
         <summary>Edit JSON directly</summary>
-        <label for="application-profile-file" style="display:block;margin:16px 0 8px;font-weight:600;">Profile file</label>
-        <select id="application-profile-file">
-          <option value="personal_information">personal_information.json</option>
-          <option value="profile_data">profile_data.json</option>
-          <option value="experience_data">experience_data.json</option>
-        </select>
-        <textarea id="application-profile-json" class="profile-json" rows="24" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Application profile JSON"></textarea>
-        <div style="display:flex;justify-content:flex-end;margin-top:12px;">
-          <button class="btn primary" id="application-profile-save" disabled>Save file</button>
-        </div>
+        <div class="field"><label class="lbl" for="application-profile-file">Profile file</label>
+          <select id="application-profile-file">
+            <option value="personal_information">personal_information.json</option>
+            <option value="profile_data">profile_data.json</option>
+            <option value="experience_data">experience_data.json</option>
+          </select></div>
+        <textarea id="application-profile-json" class="mono profile-json" rows="24" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Application profile JSON"></textarea>
+        <div class="btn-row"><button class="btn primary" id="application-profile-save" disabled>Save file</button></div>
       </details>
-    </div>
-  </div>
-
     </div>
   </div>
 </section>
 
 </main>
-</div><!-- /yt-body -->
-</div><!-- /yt-shell -->
 
-<!-- Floating Unsaved Changes Dock -->
-<div class="savebar" id="savebar">
-  <div style="display:flex;align-items:center;gap:8px;">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-    <b style="font-size:13.5px;">Unsaved changes</b>
+<!-- ============================== SIDE PANEL: the open job (Jobs and Pipeline) ============================== -->
+<aside class="panel" id="panel" aria-label="Job details" hidden></aside>
+</div><!-- /body -->
+</div><!-- /shell -->
+
+<!-- ============================== ADD JOB LINK (manual apply) ============================== -->
+<!-- A job link from anywhere -> CV, cover letter, form filled. The extra fields appear only when the page lacks the
+     ad text or the title / company. -->
+<dialog id="ma-dialog" class="dialog" aria-labelledby="ma-h">
+  <div class="card-header"><h2 id="ma-h">Add job link</h2><button class="btn icon quiet" id="ma-close" aria-label="Close">✕</button></div>
+  <p class="card-desc">Paste the link of a job you found somewhere else. HIRETRON writes your CV and cover letter and fills the form up to Submit.</p>
+  <input type="text" inputmode="url" id="ma-url" autocomplete="off" placeholder="https://… (the job's page)" aria-label="Job link">
+  <div id="ma-extra" hidden>
+    <p class="warnbox" id="ma-reason"></p>
+    <div class="grid-2">
+      <div class="field" id="ma-title-row"><label class="lbl" for="ma-title">Job title</label><input type="text" id="ma-title"></div>
+      <div class="field" id="ma-company-row"><label class="lbl" for="ma-company">Company</label><input type="text" id="ma-company"></div>
+    </div>
+    <div class="field" id="ma-description-row"><label class="lbl" for="ma-description">Job ad text</label>
+      <textarea id="ma-description" rows="8" placeholder="Copy the whole job ad from the page and paste it here"></textarea></div>
   </div>
-  <label class="sw-line" style="padding:0;font-size:12.5px;">Rescore jobs on save<span class="switch"><input type="checkbox" id="sb-rescore" checked><span class="track"></span></span></label>
-  <button class="btn sm" id="sb-discard">Discard</button>
-  <button class="btn sm primary" id="sb-save">Save changes</button>
+  <div class="btn-row end"><button class="btn primary" id="ma-go">Generate application</button></div>
+</dialog>
+
+<!-- Unsaved settings -->
+<div class="savebar" id="savebar">
+  <b>Unsaved changes</b>
+  <label class="sw-line">Rescore jobs on save<span class="switch"><input type="checkbox" id="sb-rescore" checked><span class="track"></span></span></label>
+  <button class="btn" id="sb-discard">Discard</button>
+  <button class="btn primary" id="sb-save">Save changes</button>
 </div>
 
-<!-- Persistent Toast Notifications Container -->
 <div id="toast-container" role="region" aria-label="Notifications"></div>
 
 <script src="/static/app.js"></script>

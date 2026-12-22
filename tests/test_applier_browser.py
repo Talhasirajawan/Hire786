@@ -557,7 +557,7 @@ class FlowLogic(unittest.TestCase):
                                    files={"cv": "C:/a/Alex_Muster_CV.pdf", "letter": "C:/a/Alex_Muster_Cover_Letter.pdf"},
                                    cfg={}, port=9333, claude_run=fake_run)
         stdin, kw = calls[0]
-        self.assertEqual((kw["model"], kw["effort"], kw["timeout"]), ("opus", "high", 2400))  # the applier's settings
+        self.assertEqual((kw["model"], kw["effort"], kw["timeout"]), ("claude-opus-5-6", "high", 2400))  # the applier's settings
         self.assertIn("How did you hear about us?", stdin)
         self.assertIn("Alex_Muster_CV.pdf", stdin)
         self.assertNotIn("expected_salary", stdin)
@@ -904,7 +904,7 @@ class BrowserLive(unittest.TestCase):
                                       claude_run=self.fake_claude)
         self.assertEqual([q["label"] for q in self.asked], ["Why do you want to work with us?"])
         self.assertEqual({k: self.claude_kw[k] for k in ("model", "effort", "timeout")},
-                         {"model": "opus", "effort": "high", "timeout": 1200})
+                         {"model": "claude-opus-5-6", "effort": "high", "timeout": 1200})
         with self.b.page() as page:
             get = lambda sel: page.evaluate(f"document.querySelector('{sel}').value")
             self.assertEqual((get("#fn"), get("[name=ln]"), get("[name=c]")), ("Alex", "Muster", "Berlin"))
