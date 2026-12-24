@@ -109,8 +109,8 @@ def cmd_sync(a, cfg):
 
 def cmd_snapshot(a, cfg):
     """Write a gzip copy of the database: the cloud run stores it on the repo's data branch."""
-    DB(cfg["db_path"]).snapshot(a.out)
-    print(f"snapshot written to {a.out}")
+    size = DB(cfg["db_path"]).snapshot(a.out)
+    print(f"snapshot written to {a.out} ({size / 1048576:.1f} MB; GitHub's limit is 100 MB)")
 
 
 PROJECT = Path(__file__).resolve().parent

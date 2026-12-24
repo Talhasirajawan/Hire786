@@ -1,6 +1,7 @@
 """Dashboard server: page + static files, job filters, status/notes, config editing, language lab,
 run button (with fake sources), .env editing, CSRF guard, companies validation."""
 import copy
+import datetime as dt
 import json
 import os
 import shutil
@@ -788,6 +789,35 @@ class DashboardTest(unittest.TestCase):
         merged = sync["merged"]
         self.srv.cloud.check()                                     # nothing new: the page does not reload
         self.assertEqual(self.get("/api/run")["sync"]["merged"], merged)
+
+    def test_page_is_told_when_the_cloud_stopped_saving(self):
+        """Dec 2026: the cloud file was over GitHub's limit, 19 runs were lost and the page only looked quiet."""
+        def cloud_run(hours_ago):
+            cloud = DB(os.path.join(self.dir, "cloud.db"))
+            at = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+            cloud.add_run(at, at, "all", False, 5, 0, "")
+            snap = os.path.join(self.dir, "jobs.db.gz")
+            cloud.snapshot(snap)
+            cloud.con.close()
+            self._set_sync(snap)
+            self.srv.cloud.check()
+            return at, self.get("/api/run")["sync"]
+        self.assertFalse(self.get("/api/run")["sync"]["late"])     # not checked yet: nothing known
+        at, sync = cloud_run(7)
+        self.assertEqual((sync["late"], sync["saved"]), (True, at))
+        self.srv.cloud.state["checked"] = "2026-01-01T00:00:00+00:00"  # the PC slept since: the next check decides
+        self.assertFalse(self.get("/api/run")["sync"]["late"])
+        self.assertFalse(cloud_run(1)[1]["late"])
+        self._set_sync(os.path.join(self.dir, "missing.db.gz"))    # GitHub not reached: nothing known either
+        self.srv.cloud.check()
+        self.assertFalse(self.get("/api/run")["sync"]["late"])
+
+    def test_link_to_the_cloud_runs_on_github(self):
+        from jobhunter.web import cloud_page
+        self.assertEqual(cloud_page("https://raw.githubusercontent.com/some-one/my.repo/data/jobs.db.gz"),
+                         "https://github.com/some-one/my.repo/actions")
+        self.assertEqual(cloud_page("D:/copy/jobs.db.gz"), "")
+        self.assertEqual(cloud_page(None), "")
 
     def test_open_dashboard_ranks_waiting_jobs_only_when_auto_is_on(self):
         self.srv.cloud.check()                                     # auto_after_run off (setUp): nothing starts

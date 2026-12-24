@@ -26,7 +26,7 @@ import yaml
 from . import mailwatch, ranking, scoring
 from .cv_import import merge_application_profiles
 from .core import Http, Job, applicant_level, content_key, norm_url, now_iso, redact, strip_tracking
-from .db import DB, MAIN_LIST
+from .db import CLOUD_SAVED, DB, MAIN_LIST
 from .pipeline import SIZES
 from .sources import SOURCES, ats
 from .applier import build as applier_build
@@ -606,6 +606,23 @@ class AutoRun(threading.Thread):
             time.sleep(30)
 
 
+CLOUD_LATE_HOURS = 6  # the cloud run saves every 2 hours: this long without a new save = its runs fail
+
+
+def cloud_page(url):
+    """GitHub's page of the cloud runs, from sync.url (raw.githubusercontent.com/<owner>/<repo>/...); "" for others."""
+    m = re.match(r"https://raw\.githubusercontent\.com/([\w.-]+)/([\w.-]+)/", url or "")
+    return f"https://github.com/{m[1]}/{m[2]}/actions" if m else ""
+
+
+def _hours_since(ts):
+    """Hours since an ISO time; None when there is none."""
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(ts)).total_seconds() / 3600
+    except (TypeError, ValueError):
+        return None
+
+
 class CloudSync(threading.Thread):
     """While the dashboard is open: every sync.check_minutes (15) merge the cloud run's new jobs (sync.url; an
     unchanged snapshot is not downloaded, see pipeline.sync_from), then `after_sync` (the AI ranks what waits).
@@ -614,18 +631,29 @@ class CloudSync(threading.Thread):
     def __init__(self, store, runner, http_factory=None, after_sync=None):
         super().__init__(daemon=True)
         self.store, self.runner, self.http_factory, self.after_sync = store, runner, http_factory, after_sync
-        self.state = {"checked": None, "merged": None, "new": 0}  # merged: last sync that brought new / updated jobs
+        # merged: last sync that brought new / updated jobs; saved: when the newest cloud run finished;
+        # reached: the last check got an answer from GitHub
+        self.state = {"checked": None, "merged": None, "new": 0, "saved": None, "reached": False, "page": ""}
+
+    def status(self):
+        """state + late: GitHub answered just now, and the newest run it saved is hours old, so the cloud runs fail.
+        A check from before the PC slept says nothing about now."""
+        checked, saved = _hours_since(self.state["checked"]), _hours_since(self.state["saved"])
+        late = self.state["reached"] and checked is not None and checked < 1 and (saved or 0) > CLOUD_LATE_HOURS
+        return {**self.state, "late": bool(late)}
 
     def check(self):
         cfg = self.store.load()
-        if (cfg.get("sync") or {}).get("url") and not self.runner.state["running"]:  # a run merges first itself
+        url = (cfg.get("sync") or {}).get("url")
+        if url and not self.runner.state["running"]:  # a run merges first itself
             with self.runner.sync_lock:
                 db = DB(cfg["db_path"])
                 try:
                     n = Runner._sync_cloud(cfg, db, (self.http_factory or Http)(cfg))
+                    saved = db.meta_get(CLOUD_SAVED)
                 finally:
                     db.con.close()
-            self.state["checked"] = _now()
+            self.state.update(checked=_now(), saved=saved, reached=n is not None, page=cloud_page(url))
             if n and (n["new"] or n["updated"]):
                 self.state.update(merged=_now(), new=n["new"])
         if self.after_sync:
@@ -1081,7 +1109,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                             profiles[name] = profile
                     return self._json({"profiles": profiles})
                 if u.path == "/api/run":
-                    return self._json({**runner.status(qs.get("after", 0)), "sync": cloud.state})
+                    return self._json({**runner.status(qs.get("after", 0)), "sync": cloud.status()})
                 if u.path == "/api/rank":
                     return self._json({**ranker.status(), "enabled": bool(ranking.settings(c)["enabled"])})
                 if u.path == "/api/pipeline":
@@ -1396,7 +1424,11 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
 
 def serve(cfg, port=8001, open_browser=True, cfg_path="config.yaml"):
     from .pipeline import rescore_all
-    n = rescore_all(DB(cfg["db_path"]), cfg)
+    db = DB(cfg["db_path"])
+    db.purge_filter_rejects()  # older than 7 days, also when the cloud brings nothing new
+    n = rescore_all(db, cfg)
+    db.compact()
+    db.con.close()
     print(f"startup rescored {n} stored jobs")
     srv = make_server(cfg, port, cfg_path=cfg_path, auto_run=True)
     url = f"http://127.0.0.1:{srv.server_address[1]}"

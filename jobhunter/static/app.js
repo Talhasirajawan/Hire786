@@ -1093,12 +1093,12 @@ async function loadRelevanceReview(reset){
     relevanceReviewRows = reset ? d.jobs : relevanceReviewRows.concat(d.jobs);
     relevanceReviewTotal = d.total;
     relevanceReviewOffset = relevanceReviewRows.length;
-    $("review-count").textContent = `${d.total.toLocaleString()} job${d.total === 1 ? "" : "s"} a filter left out in the last 30 days, with the reason`;
+    $("review-count").textContent = `${d.total.toLocaleString()} job${d.total === 1 ? "" : "s"} a filter left out in the last 7 days, with the reason`;
     const list = $("review-list");
     list.innerHTML = "";
     if(!relevanceReviewRows.length){
       list.appendChild(el("div", "empty-state",
-        relevanceReviewQuery ? "No filtered jobs match your search." : "No jobs were filtered out in the last 30 days."));
+        relevanceReviewQuery ? "No filtered jobs match your search." : "No jobs were filtered out in the last 7 days."));
     }
     relevanceReviewRows.forEach(j => {
       const [kind, kcls] = reasonKind(j.reason);
@@ -1997,6 +1997,7 @@ setInterval(async () => {
       refreshRank();  // the AI ranking starts right after a merge
     }
     lastSyncMerged = merged;
+    renderCloudLate(s.sync);
     if(s.running){
       renderRun(s);
       poll();
@@ -2006,6 +2007,21 @@ setInterval(async () => {
     }
   } catch(e){}
 }, 20000);
+
+// The cloud saves new jobs every 2 hours. When its runs fail, the list only looks quiet: say so on the Jobs page.
+function renderCloudLate(sync){
+  const box = $("cloud-late");
+  box.hidden = !(sync && sync.late);
+  box.innerHTML = "";
+  if(box.hidden) return;
+  box.appendChild(el("span", "", `The cloud has saved no new jobs since ${fmtTime(sync.saved)}. Its runs on GitHub seem to fail. “Run now” fetches jobs on this PC.`));
+  if(!sync.page) return;
+  const a = el("a", "btn", "Open GitHub");
+  a.href = safeUrl(sync.page);
+  a.target = "_blank";
+  a.rel = "noopener";
+  box.appendChild(a);
+}
 
 // What a running run is doing right now, in words ("Fetching Adzuna")
 const runStep = current => current === "backfill" ? "Filling descriptions" : "Fetching " + sourceLabel(current);
@@ -2440,6 +2456,7 @@ window.addEventListener("beforeunload", e => {
   if(s){
     seq = 0;
     renderRun(s);
+    renderCloudLate(s.sync);
     if(s.running) poll();
   }
 })();

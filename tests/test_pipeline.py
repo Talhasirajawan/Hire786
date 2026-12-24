@@ -391,6 +391,37 @@ class PipelineTest(unittest.TestCase):
         s = self._window_run([self._aged(1, 20)], db, max_age=30)
         self.assertEqual((s["new"], s["filtered"]), (0, 1))
 
+    def test_a_job_filtered_before_keeps_its_reason_in_filter_review(self):
+        db = DB(":memory:")
+        baker = lambda: Job(source="fake", title="Bäcker", company="Brot", url="https://x/baker", location="Berlin",
+                            posted=(datetime.now(timezone.utc) - timedelta(days=20)).date().isoformat())
+        pipeline.Run(self.cfg, db, http=None)._judge(baker(), False)
+        reasons = lambda: [r[0] for r in db.con.execute("SELECT reason FROM relevance_rejects")]
+        why = reasons()
+        self.assertNotIn("Outside the selected run date window", why)
+        self.assertEqual(self._window_run([baker()], db, max_age=30)["filtered"], 1)   # seen again, now an old ad
+        self.assertEqual(reasons(), why)
+
+    def test_a_stored_job_outside_the_window_is_not_listed_as_filtered(self):
+        db = DB(":memory:")
+        self._window_run([self._aged(1, 20)], db, max_age=30)                          # never seen: kept
+        self._window_run([self._aged(1, 20)], db, max_age=30)
+        self.assertEqual((db.count(), db.filter_rejects()[0]), (1, 0))
+
+    def test_one_jooble_ad_found_by_many_searches_is_stored_once(self):
+        """Jooble writes the search word, position and score into each link: every search used to add a new copy."""
+        link = "https://de.jooble.org/away/{}?p=1&pos={}&ckey=word{}&scr={}.5"
+        ad = lambda title, number, i: Job(source="jooble", title=title, company="Acme", url=link.format(number, i, i, i),
+                                          location="Berlin", description="Test our product.")
+        db = DB(":memory:")
+        for _ in range(2):  # two runs, five search words each
+            run = pipeline.Run(self.cfg, db, http=None)
+            res = [run._judge(ad("Bäcker", 1, i), False) for i in range(5)]
+            res += [run._judge(ad("QA Automation Engineer", 2, i), False) for i in range(5)]
+        self.assertEqual(res, ["filtered"] * 5 + ["seen"] * 5)
+        count = lambda table: db.con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        self.assertEqual([count(t) for t in ("relevance_rejects", "rejected", "jobs", "aliases")], [1, 1, 1, 0])
+
     def test_max_age_zero_keeps_the_plain_window(self):
         db = DB(":memory:")
         s = self._window_run([self._aged(1, 20)], db, max_age=0)

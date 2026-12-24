@@ -97,6 +97,21 @@ class Utils(unittest.TestCase):
     def test_url_normalisation(self):
         self.assertEqual(norm_url("http://Jobs.X.com/a/b/?utm_source=z&id=5#top"), "https://jobs.x.com/a/b?id=5")
 
+    def test_one_key_per_jooble_and_adzuna_ad(self):
+        """Their links carry the search they came from (word, position, score, session). The ad is its number: without
+        that one Jooble ad was stored 641 times and the cloud file grew past GitHub's 100 MB."""
+        same = lambda *urls: self.assertEqual(len({norm_url(u) for u in urls}), 1, urls)
+        same("https://de.jooble.org/away/-593781717166746517?p=1&pos=7&rgn=0&ckey=Test+Automation&jobAge=587&scr=413.3",
+             "https://de.jooble.org/away/-593781717166746517?p=1&pos=3&rgn=0&ckey=QA+Automation&jobAge=589&scr=131.6",
+             "https://de.jooble.org/desc/-593781717166746517?ckey=SDET&pos=1")
+        same("https://www.adzuna.de/land/ad/5995842209?se=flrqqrz18RGj6o5JssM-ew&v=96C93A35",
+             "https://www.adzuna.de/land/ad/5995842209?se=1kCerrz18RGSCe0hnxOY1A&v=96C93A35",
+             "https://www.adzuna.de/details/5995842209?utm_medium=api&utm_source=x")
+        self.assertNotEqual(norm_url("https://de.jooble.org/away/-5937?pos=1"), norm_url("https://de.jooble.org/away/5937?pos=1"))
+        self.assertNotEqual(norm_url("https://www.adzuna.de/details/5937"), norm_url("https://de.jooble.org/desc/5937"))
+        self.assertEqual(norm_url("https://de.jooble.org/SearchResult?ukw=qa"),       # not an ad: like any other link
+                         "https://de.jooble.org/SearchResult?ukw=qa")
+
     def test_html_and_dates(self):
         self.assertEqual(strip_html("&lt;p&gt;Hello &amp;amp; bye&lt;/p&gt;&lt;ul&gt;&lt;li&gt;A&lt;/li&gt;&lt;/ul&gt;"),
                          "Hello & bye\n- A")
@@ -417,15 +432,75 @@ class Database(unittest.TestCase):
         db.commit()
         self.assertFalse(os.path.exists(path))
 
-    def test_filter_rejects_expire_after_30_days(self):
+    def test_filter_rejects_expire_after_7_days(self):
         db = DB(":memory:")
-        old_ts = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat(timespec="seconds")
-        j = self.job("https://a.com/irrelevant", title="Bäcker")
-        db.save_filter_reject(j, norm_url(j.url), old_ts, "irrelevant")
+        ago = lambda days: (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        old, recent = self.job("https://a.com/old", title="Bäcker"), self.job("https://a.com/recent", title="Koch")
+        recent.description = "Full ad text. " * 400
+        db.save_filter_reject(old, norm_url(old.url), ago(7.1), "irrelevant")
+        db.save_filter_reject(recent, norm_url(recent.url), ago(6.9), "irrelevant")
         total, rows = db.filter_rejects()
-        self.assertEqual((total, rows), (0, []))                     # hidden right away (reading never writes)
-        self.assertEqual(db.purge_filter_rejects(), 1)                # deleted at the next run start
-        self.assertEqual(db.con.execute("SELECT COUNT(*) FROM relevance_rejects").fetchone()[0], 0)
+        self.assertEqual((total, [r["title"] for r in rows]), (1, ["Koch"]))   # hidden right away (reading never writes)
+        self.assertEqual(rows[0]["description"], recent.description)           # full details for those 7 days
+        self.assertEqual(db.purge_filter_rejects(), 1)                         # deleted at the next run start
+        self.assertEqual([r[0] for r in db.con.execute("SELECT title FROM relevance_rejects")], ["Koch"])
+
+    def test_a_job_filtered_again_keeps_the_day_it_was_filtered_first(self):
+        db = DB(":memory:")
+        ago = lambda days: (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        first = ago(3)
+        j = self.job("https://a.com/irrelevant", title="Bäcker")
+        db.save_filter_reject(j, norm_url(j.url), first, "irrelevant")
+        db.save_filter_reject(j, norm_url(j.url), ago(0), "excluded")          # every run sees the ad again
+        _, rows = db.filter_rejects()
+        self.assertEqual([(r["rejected_at"], r["reason"]) for r in rows], [(first, "excluded")])
+
+    def test_old_databases_get_one_key_per_ad_once(self):
+        import os, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "t.db")
+        away = "https://de.jooble.org/away/77?p=1&pos={}&ckey=QA&scr={}"
+        db = DB(path)
+        db.con.execute("PRAGMA user_version=0")                                # as stored before: a key per search
+        stored = self.job("https://de.jooble.org/desc/5?pos=1")
+        db.con.execute("INSERT INTO jobs(url_key, title, url, status) VALUES(?, 'QA Engineer', ?, 'applied')",
+                       (stored.url, stored.url))
+        job_id = db.con.execute("SELECT id FROM jobs").fetchone()["id"]
+        db.con.executemany("INSERT INTO aliases VALUES(?, ?)",
+                           [(f"https://de.jooble.org/desc/6?pos={i}", job_id) for i in range(5)] + [("mail:abc", job_id)])
+        db.con.executemany("INSERT INTO rejected VALUES(?)", [(away.format(i, i * 1.5),) for i in range(9)])
+        for i in range(9):
+            db.con.execute("INSERT INTO relevance_rejects(url_key, title, url, description, reason, rejected_at) "
+                           "VALUES(?, 'Koch', ?, ?, 'irrelevant', ?)",
+                           (away.format(i, i * 1.5), away.format(i, i * 1.5), f"text {i}", f"2026-12-2{i % 4}T10:0{i}:00"))
+        db.con.execute("INSERT INTO relevance_rejects(url_key, title, rejected_at) VALUES('no-url:1f', 'Bäcker', '2026-12-20')")
+        db.commit()
+        db.con.close()
+
+        db = DB(path)
+        one = lambda sql: [r[0] for r in db.con.execute(sql)]
+        self.assertEqual(one("SELECT url_key FROM jobs"), [norm_url(stored.url)])
+        self.assertEqual(one("SELECT url FROM jobs"), [stored.url])            # the link itself stays complete
+        self.assertEqual(sorted(one("SELECT url_key FROM aliases")), [norm_url("https://de.jooble.org/desc/6"), "mail:abc"])
+        self.assertEqual(one("SELECT url_key FROM rejected"), [norm_url(away.format(0, 0))])
+        rows = db.con.execute("SELECT url_key, description FROM relevance_rejects ORDER BY url_key").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(norm_url(away.format(0, 0)), "text 7"), ("no-url:1f", None)])  # the newest
+        self.assertTrue(db.known(norm_url(away.format(99, 1))))
+        self.assertEqual(db.con.execute("PRAGMA user_version").fetchone()[0], 1)
+        db.con.close()
+
+    def test_compact_gives_the_space_of_deleted_rows_back(self):
+        import os, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "t.db")
+        db = DB(path)
+        db.con.executemany("INSERT INTO relevance_rejects(url_key, description, rejected_at) VALUES(?, ?, '2026-11-01')",
+                           [(f"https://x/{i}", "text " * 800) for i in range(500)])
+        db.commit()
+        self.assertFalse(db.compact(min_free_mb=1))                            # nothing deleted yet
+        db.purge_filter_rejects()
+        self.assertTrue(db.compact(min_free_mb=1))
+        db.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.assertLess(os.path.getsize(path), 300_000)
+        db.con.close()
 
     def test_reading_filter_review_never_takes_the_write_lock(self):
         """The dashboard reads the Filter Review while a run may be writing: reading must not open a write
@@ -449,7 +524,7 @@ class Database(unittest.TestCase):
         j = self.job("https://a.com/qa", title="QA Engineer", company="Acme Berlin")
         from datetime import datetime, timedelta, timezone
         yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
-        db.save_filter_reject(j, norm_url(j.url), yesterday,  # Filter Review shows the last 30 days
+        db.save_filter_reject(j, norm_url(j.url), yesterday,  # Filter Review shows the last 7 days
                               "Location is outside the configured Germany/Europe coverage")
         total, rows = db.filter_rejects(q="acme")
         self.assertEqual(total, 1)

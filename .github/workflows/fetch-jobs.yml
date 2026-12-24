@@ -4,6 +4,8 @@
 # (README: "Reliable cloud runs"). Sources keep their own rest periods (sources.<name>.min_interval_hours in
 # config.yaml): a run skips the ones fetched too recently, so a second run soon after the first is short.
 # The database lives on the `data` branch as one file (jobs.db.gz) that each run replaces, so the repo stays small.
+# GitHub refuses files over 100 MB, and then the whole run is lost: DB.snapshot keeps the file below 80 MB
+# (filtered-out jobs stay 7 days, fewer when the file gets too big).
 # Locally, `main.py sync` (Play.bat) and every dashboard run merge it into data/jobs.db; statuses and notes stay local.
 # API keys: repository secrets ADZUNA_APP_ID, ADZUNA_APP_KEY, JOOBLE_API_KEY (sources without them are skipped).
 # More Adzuna keys (ADZUNA_APP_ID_2 / _KEY_2 ... _9) take over in the same run when the key in use hits its limit;

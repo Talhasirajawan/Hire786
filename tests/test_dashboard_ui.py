@@ -252,7 +252,19 @@ class PageTest(unittest.TestCase):
         page.wait_for_timeout(200)
         self.assertEqual(page.locator("#av-review .list-head").inner_text(), "Loading…")
         held[0].continue_()
-        page.get_by_text("No jobs were filtered out in the last 30 days.").wait_for()
+        page.get_by_text("No jobs were filtered out in the last 7 days.").wait_for()
+
+    def test_jobs_page_says_when_the_cloud_stopped_saving(self):
+        page = self.open()
+        page.wait_for_selector(".tile.job")
+        self.assertFalse(page.locator("#cloud-late").is_visible())
+        self.answer(page, "**/api/run", {**self.web.get("/api/run"), "sync": {
+            "late": True, "saved": iso(NOW - dt.timedelta(hours=30)), "page": "https://github.com/a/b/actions"}})
+        page.reload()
+        page.locator("#cloud-late").wait_for()
+        self.assertIn("The cloud has saved no new jobs since", page.locator("#cloud-late").inner_text())
+        self.assertEqual(page.locator("#cloud-late a").get_attribute("href"), "https://github.com/a/b/actions")
+        self.assertEqual(self.errors, [])
 
 
 if __name__ == "__main__":

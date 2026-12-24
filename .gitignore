@@ -20,6 +20,7 @@ profile/
 # Claude applier: signature, approved-lines bank, master CV, generated applications (personal data)
 data/applier/
 data/applications/
+data/backups/
 .claude/settings.local.json
 
 # Claude applier output: one folder per company with CVs, cover letters, job ads, form answers (personal data)

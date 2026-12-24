@@ -59,7 +59,7 @@ was created using a Python installation that has since moved or been removed. Re
   - *Runs*: start a run in the background. Pick sources and time window, ignore rest periods, dry run (its top
     results are listed), fill missing Bundesagentur descriptions. Live log, per-source counts, Stop (takes effect
     after the current request returns), and run history.
-  - *Filter Review*: jobs a filter removed during a run, with the reason and the source's details. Kept for 30 days.
+  - *Filter Review*: jobs a filter removed during a run, with the reason and the source's details. Kept for 7 days, each ad once.
     Each reason has its color: too old grey, location blue, not a QA title teal, hardware / lab amber, your exclusion
     rules red, agency violet, German required pink.
   - *Statistics*: totals, language / work mode / source / score / skill breakdowns, jobs per day.
@@ -145,11 +145,16 @@ after `recheck_days` (90). The results live in the database (`company_feeds`) an
 ## Cloud fetch every 2 hours (GitHub Actions, free on public repos)
 `.github/workflows/fetch-jobs.yml` fetches jobs on GitHub's servers every 2 hours and stores the database as
 `jobs.db.gz` on the repo's `data` branch (one file, replaced each run). `Play.bat` runs `main.py sync` before the
-dashboard, the open dashboard checks for a new cloud run every `sync.check_minutes` (15; the 27 MB file is downloaded
+dashboard, the open dashboard checks for a new cloud run every `sync.check_minutes` (15; the file, 20-40 MB, is downloaded
 only when it changed), and every dashboard run (the Run button; `dashboard.auto_run_hours: 0` = no timed runs)
 merges it first: new jobs are added to your local `data/jobs.db`, merged jobs are rescored with your local company
 sizes, your statuses and notes stay local, and sources the cloud fetched recently are skipped. When new jobs arrive
 the page says so, reloads the list and the AI ranks them.
+
+GitHub refuses files over 100 MB, and then a whole run is lost (Dec 2026: two days without new jobs). So the file is
+kept small: a job a filter left out stays 7 days with its full details, each ad is stored once (Jooble and Adzuna
+write the search into every link, so the ad's number is what counts), and a file that would still pass 80 MB leaves
+out the oldest filtered-out jobs. When the cloud saved nothing for 6 hours, the Jobs page says so and links to the runs.
 
 1. Settings › Secrets and variables › Actions: add `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`, `JOOBLE_API_KEY`.
    More Adzuna keys go in `ADZUNA_APP_ID_2` / `ADZUNA_APP_KEY_2` ... `_9` (same names in `.env` for local runs; the

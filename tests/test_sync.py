@@ -2,9 +2,11 @@
 import gzip
 import io
 import os
+import random
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import yaml
@@ -23,6 +25,17 @@ def add(db, url, title="QA Engineer", company="Acme", ts="2026-11-30T10:00:00+00
     job = scoring.enrich(Job(source=source, title=title, company=company, url=url, location="Berlin",
                              description=description), CFG)
     db.upsert(job, norm_url(url), content_key(company, title), ts)
+    db.commit()
+
+
+def ago(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+
+
+def filtered(db, url, days, text="ad text"):
+    """One filtered-out job (Filter Review), `days` old."""
+    db.con.execute("INSERT INTO relevance_rejects(url_key, source, title, url, description, reason, rejected_at) "
+                   "VALUES(?, 'jooble', 'Koch', ?, ?, 'irrelevant', ?)", (norm_url(url), url, text, ago(days)))
     db.commit()
 
 
@@ -150,6 +163,68 @@ class Merge(unittest.TestCase):
         n = self.local.merge_from(self.cloud_path)
         self.assertEqual(n["updated"], 0)
         self.assertIn("Local newer text", self.jobs()["https://x/1"]["description"])
+
+    # ---- the cloud file must stay far below GitHub's 100 MB (Dec 2026: 19 runs lost) ----
+    def test_filtered_jobs_older_than_7_days_leave_both_databases(self):
+        filtered(self.local, "https://x/old-here", 8)
+        filtered(self.cloud, "https://x/old-there", 8)
+        filtered(self.cloud, "https://x/recent", 6, text="full text " * 300)
+        self.local.merge_from(self.cloud_path)
+        rows = self.local.con.execute("SELECT url, description FROM relevance_rejects").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("https://x/recent", "full text " * 300)])
+
+    def test_snapshot_holds_7_days_and_no_traces_of_deleted_text(self):
+        filtered(self.cloud, "https://x/old", 8, text="OLDTEXT" * 900)
+        filtered(self.cloud, "https://x/recent", 6, text="NEWTEXT" * 900)
+        snap = os.path.join(self.dir, "s.db.gz")
+        self.cloud.snapshot(snap)
+        data = gzip.decompress(open(snap, "rb").read())
+        self.assertNotIn(b"OLDTEXT", data)                                # not in unused pages of the file either
+        self.assertIn(b"NEWTEXT" * 100, data)
+
+    def test_snapshot_over_the_size_limit_drops_the_oldest_filtered_jobs(self):
+        rnd = random.Random(1)
+        for i in range(40):                                               # random text: does not pack
+            filtered(self.cloud, f"https://x/{i}", 6 - i / 10, text="%x" % rnd.getrandbits(40_000))
+        add(self.cloud, "https://x/job")
+        snap = os.path.join(self.dir, "s.db.gz")
+        self.assertGreater(self.cloud.snapshot(snap), 150_000)
+        with self.assertLogs("jobhunter", "WARNING"):
+            size = self.cloud.snapshot(snap, max_bytes=100_000)
+        self.assertEqual(size, os.path.getsize(snap))
+        self.assertLessEqual(size, 100_000)
+        self.assertEqual(sync_from(snap, self.local, http=None)["new"], 1)   # real jobs are never dropped
+        left = [r[0] for r in self.local.con.execute("SELECT url_key FROM relevance_rejects ORDER BY rejected_at")]
+        self.assertIn("https://x/39", left)
+        self.assertNotIn("https://x/0", left)
+        self.assertEqual(self.cloud.con.execute("SELECT COUNT(*) FROM relevance_rejects").fetchone()[0], 40)  # a copy
+
+    def test_file_saved_by_the_old_version_brings_each_ad_once(self):
+        link = "https://de.jooble.org/away/{}?pos={}&ckey=QA"
+        add(self.local, link.format(5, 1), source="jooble")
+        self.cloud.con.execute("PRAGMA user_version=0")                   # saved before keys were one per ad
+        for i in range(4):
+            self.cloud.con.execute("INSERT INTO rejected VALUES(?)", (link.format(7, i),))
+            self.cloud.con.execute("INSERT INTO relevance_rejects(url_key, title, url, rejected_at) VALUES(?, 'Koch', ?, ?)",
+                                   (link.format(7, i), link.format(7, i), ago(4 - i)))
+        self.cloud.con.execute("INSERT INTO jobs(url_key, title, company, url, last_seen, status) "
+                               "VALUES(?, 'Other title', 'Other company', ?, ?, 'new')",
+                               (link.format(5, 9), link.format(5, 9), ago(0)))
+        cloud_job = self.cloud.con.execute("SELECT id FROM jobs").fetchone()["id"]
+        self.cloud.con.execute("INSERT INTO aliases VALUES(?, ?)", (link.format(6, 3), cloud_job))
+        self.cloud.commit()
+        self.assertEqual(self.local.merge_from(self.cloud_path)["new"], 0)
+        one = lambda sql: [r[0] for r in self.local.con.execute(sql)]
+        self.assertEqual(one("SELECT url_key FROM rejected"), [norm_url(link.format(7, 0))])
+        self.assertEqual(one("SELECT url FROM relevance_rejects"), [link.format(7, 3)])    # the newest copy
+        self.assertEqual(one("SELECT url_key FROM aliases"), [norm_url(link.format(6, 0))])
+
+    def test_merge_remembers_when_the_cloud_saved_last(self):
+        self.cloud.add_run("2026-12-23T09:17:37+00:00", "2026-12-23T09:28:43+00:00", "all", False, 9, 1, "")
+        self.cloud.commit()
+        self.local.add_run("2026-12-24T09:00:00+00:00", "2026-12-24T09:10:00+00:00", "all", False, 9, 1, "")  # run here
+        self.local.merge_from(self.cloud_path)
+        self.assertEqual(self.local.meta_get("cloud_saved"), "2026-12-23T09:28:43+00:00")
 
 
 class SnapshotAndSync(unittest.TestCase):

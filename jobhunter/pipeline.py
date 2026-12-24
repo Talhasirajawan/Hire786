@@ -152,6 +152,8 @@ class Run:
             return filter_out(reason)
 
         if self._too_old(job, ukey, since):
+            if self.db.known(ukey) or self.db.known(norm_url(job.url)):
+                return "filtered"  # judged by an earlier run: it is a stored job, or Filter Review has the real reason
             return filter_out("Outside the selected run date window")
         if geo and not geo_ok(job.location, self.cfg):
             return filter_out("Location is outside the configured Germany/Europe coverage")
@@ -203,7 +205,7 @@ class Run:
     # ---- full run --------------------------------------------------------
     def run(self, only=None):
         scfg = self.cfg.get("sources", {})
-        self.db.purge_filter_rejects()  # Filter Review keeps 30 days; committed with the first source
+        self.db.purge_filter_rejects()  # Filter Review keeps 7 days; committed with the first source
         try:
             for name, src in SOURCES.items():
                 c = scfg.get(name, {})
@@ -331,6 +333,7 @@ def sync_from(source, db, http, by_content=True):
         counts = db.merge_from(tmp, by_content)
     finally:
         os.remove(tmp)
+    db.compact()
     if etag:  # only after a merge that worked
         db.meta_set(SYNC_ETAG, etag)
         db.commit()

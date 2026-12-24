@@ -129,11 +129,25 @@ _COMPANY_SUFFIX = re.compile(
     r"\b(gmbh|mbh|ag|se|kg|ug|inc|ltd|llc|co|corp|haftungsbeschränkt|haftungsbeschraenkt)\b", re.I)
 
 
+# Jooble and Adzuna write the search an ad was found with into its link (word, position, score, session), and give one
+# ad two kinds of link. The ad is its number: only that goes into the key.
+_AD_LINK = re.compile(r"https?://(?:[\w-]+\.)*(?:(jooble)\.org/(?:desc|away|jdp)|(adzuna)\.[a-z.]+/(?:land/ad|details))"
+                      r"/(-?\d+)(?=[/?#]|$)", re.I)
+
+
+def ad_key(key):
+    """The key of a Jooble / Adzuna ad ("https://jooble.org/desc/<number>"); any other key or link comes back as it is."""
+    m = _AD_LINK.match(key or "")
+    if not m:
+        return key
+    return f"https://jooble.org/desc/{m[3]}" if m[1] else f"https://adzuna.de/details/{m[3]}"
+
+
 def norm_url(url):
-    """Dedupe key: https, lower-case host, no trailing slash / fragment / tracking params."""
+    """Dedupe key: https, lower-case host, no trailing slash / fragment / tracking params; one key per ad (ad_key)."""
     if not url:
         return ""
-    p = urlsplit(url.strip())
+    p = urlsplit(ad_key(url.strip()))
     q = [(k, v) for k, v in parse_qsl(p.query)
          if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS]
     return urlunsplit(("https", p.netloc.lower(), p.path.rstrip("/"), urlencode(q), ""))

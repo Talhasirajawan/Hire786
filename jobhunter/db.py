@@ -1,6 +1,7 @@
 import csv
 import gzip
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -8,7 +9,9 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import applicant_level, norm_company, norm_title, redact, same_job, strip_tracking
+from .core import ad_key, applicant_level, norm_company, norm_title, redact, same_job, strip_tracking
+
+log = logging.getLogger("jobhunter")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
@@ -55,7 +58,11 @@ MAIL_COLUMNS = ("message_id", "job_id", "received", "sender", "subject", "kind",
                 "next_step", "event_at", "location", "contact", "deadline", "web_link", "checked_at")
 # statuses that mean the application was sent (jobs.applied_at is stamped when a job first reaches one)
 SENT = ("applied", "interview", "offer")
-FILTER_REVIEW_DAYS = 30
+FILTER_REVIEW_DAYS = 7  # filtered-out jobs are kept this long, with their full details
+# The cloud run saves the database as one file on GitHub, which refuses files over 100 MB. Above this size the snapshot
+# leaves out the oldest filtered-out jobs.
+SNAPSHOT_MAX_BYTES = 80 * 1024 * 1024
+KEYS_VERSION = 1  # PRAGMA user_version once _one_key_per_ad() ran on a database
 # Working-student jobs have their own dashboard view; the main list leaves them out.
 MAIN_LIST = "COALESCE(seniority,'')<>'working_student'"
 
@@ -82,6 +89,7 @@ MIGRATIONS = [("jobs", "notes", "TEXT DEFAULT ''"), ("jobs", "language", "TEXT")
 # who wins when two stored jobs turn out to be one (merge_duplicates): the furthest along
 STATUS_RANK = {"new": 0, "interested": 1, "rejected": 2, "applied": 3, "interview": 4, "offer": 5}
 AI_COLUMNS = ("ai_qa", "ai_german", "ai_fit", "ai_reason", "ai_at")
+CLOUD_SAVED = "cloud_saved"  # meta key: when the cloud run that made the newest merged snapshot finished
 
 
 class DB:
@@ -111,6 +119,9 @@ class DB:
             if col not in cols:
                 self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         self.con.execute("CREATE INDEX IF NOT EXISTS idx_jobs_title ON jobs(title_key)")
+        self.con.create_function("ad_key", 1, ad_key, deterministic=True)
+        if self.con.execute("PRAGMA user_version").fetchone()[0] < KEYS_VERSION:
+            self._one_key_per_ad()
         missing = self.con.execute("SELECT id, title FROM jobs WHERE title_key IS NULL").fetchall()
         if missing:  # jobs stored before title_key existed
             self.con.executemany("UPDATE jobs SET title_key=? WHERE id=?",
@@ -122,6 +133,25 @@ class DB:
         if self.con.execute(f"SELECT 1 FROM jobs WHERE {unstamped} LIMIT 1").fetchone():
             self.con.execute(f"UPDATE jobs SET applied_at=first_seen WHERE {unstamped}")
             self.con.commit()
+
+    def _one_key_per_ad(self):
+        """Once per database: before core.ad_key, every search stored the same Jooble / Adzuna ad under another key.
+        Copies in Filter Review shrink to the newest one."""
+        self.con.commit()
+        self.con.execute("BEGIN IMMEDIATE")  # the dashboard opens several connections at once: one does it, others wait
+        if self.con.execute("PRAGMA user_version").fetchone()[0] < KEYS_VERSION:
+            self.con.execute("UPDATE OR IGNORE jobs SET url_key=ad_key(url_key) WHERE ad_key(url_key)<>url_key")
+            for table, cols in (("aliases", "job_id"), ("rejected", None)):
+                more = f", {cols}" if cols else ""
+                self.con.execute(f"INSERT OR IGNORE INTO {table}(url_key{more}) SELECT ad_key(url_key){more} "
+                                 f"FROM {table} WHERE ad_key(url_key)<>url_key")
+                self.con.execute(f"DELETE FROM {table} WHERE ad_key(url_key)<>url_key")
+            self.con.execute("DELETE FROM relevance_rejects WHERE rowid NOT IN (SELECT newest FROM "  # MAX(): SQLite takes
+                             "(SELECT rowid newest, MAX(rejected_at) FROM relevance_rejects "         # rowid from that row
+                             "GROUP BY ad_key(url_key)))")
+            self.con.execute("UPDATE relevance_rejects SET url_key=ad_key(url_key) WHERE ad_key(url_key)<>url_key")
+            self.con.execute(f"PRAGMA user_version={KEYS_VERSION}")
+        self.con.commit()
 
     # ---- lookups -------------------------------------------------------
     def known(self, url_key):
@@ -144,13 +174,12 @@ class DB:
                ON CONFLICT(url_key) DO UPDATE SET source=excluded.source, title=excluded.title,
                company=excluded.company, location=excluded.location, url=excluded.url,
                apply_url=excluded.apply_url, description=excluded.description, posted=excluded.posted,
-               score=excluded.score, skills=excluded.skills, reason=excluded.reason,
-               rejected_at=excluded.rejected_at""",
+               score=excluded.score, skills=excluded.skills, reason=excluded.reason""",
             (url_key, job.source, job.title, job.company, job.location, job.url, job.apply_url,
              job.description, job.posted, job.score, json.dumps(job.skills), reason, ts))
 
     def filter_rejects(self, limit=100, offset=0, q=""):
-        """Filter Review rows of the last 30 days, newest first. Read-only: the dashboard calls this while a run
+        """Filter Review rows of the last 7 days, newest first. Read-only: the dashboard calls this while a run
         may be writing, so expired rows are skipped here and deleted by purge_filter_rejects() at run start."""
         where = " WHERE rejected_at >= ?"
         args = [_filter_review_cutoff()]
@@ -167,9 +196,23 @@ class DB:
         return total, rows
 
     def purge_filter_rejects(self):
-        """Delete Filter Review rows older than 30 days (once per run, not once per rejected job)."""
+        """Delete Filter Review rows older than 7 days (at run start and after a sync, not once per rejected job)."""
         return self.con.execute("DELETE FROM relevance_rejects WHERE rejected_at < ?",
                                 (_filter_review_cutoff(),)).rowcount
+
+    def compact(self, min_free_mb=50):
+        """Shrink the file after a big delete (SQLite keeps the freed space inside it). True when it did; skipped while
+        little is free or another connection is writing."""
+        free, page = (self.con.execute(f"PRAGMA {p}").fetchone()[0] for p in ("freelist_count", "page_size"))
+        if free * page < min_free_mb * 1024 * 1024:
+            return False
+        self.commit()
+        try:
+            self.con.execute("VACUUM")
+        except sqlite3.OperationalError as e:
+            log.info("database not compacted this time: %s", e)
+            return False
+        return True
 
     # ---- writes --------------------------------------------------------
     def upsert(self, job, url_key, ckey, ts, by_content=True, alt_key=""):
@@ -390,8 +433,10 @@ class DB:
         self.con.commit()
 
     # ---- cloud sync ----------------------------------------------------
-    def snapshot(self, path):
-        """Write a gzip copy of this database (consistent even in WAL mode): the cloud run's data-branch file."""
+    def snapshot(self, path, max_bytes=SNAPSHOT_MAX_BYTES):
+        """Write a gzip copy of this database (consistent even in WAL mode): the cloud run's data-branch file. Returns
+        its size in bytes. Filtered-out jobs older than 7 days stay out; when the file is still over max_bytes, the
+        oldest ones go until it fits (GitHub refuses files over 100 MB, and then the whole run is lost)."""
         self.commit()
         fd, tmp = tempfile.mkstemp(suffix=".db")
         os.close(fd)
@@ -407,11 +452,25 @@ class DB:
                         ).fetchall():
                     out.execute(f"UPDATE {table} SET url=?, apply_url=? WHERE rowid=?",
                                 (strip_tracking(url), strip_tracking(apply_url), rowid))
+            out.execute("DELETE FROM relevance_rejects WHERE rejected_at < ?", (_filter_review_cutoff(),))
             out.commit()
             out.execute("PRAGMA journal_mode=DELETE")  # one self-contained file, no -wal next to it
+            while True:
+                out.execute("VACUUM")  # deleted rows would stay in unused pages and still be packed
+                with open(tmp, "rb") as src, gzip.open(path, "wb", compresslevel=9) as dst:
+                    shutil.copyfileobj(src, dst)
+                size = os.path.getsize(path)
+                left = out.execute("SELECT COUNT(*) FROM relevance_rejects").fetchone()[0]
+                if size <= max_bytes or not left:
+                    break
+                drop = (left + 1) // 2
+                log.warning("snapshot is %.1f MB, limit %.0f MB: leaving out the %d oldest filtered-out jobs",
+                            size / 1048576, max_bytes / 1048576, drop)
+                out.execute("DELETE FROM relevance_rejects WHERE rowid IN "
+                            "(SELECT rowid FROM relevance_rejects ORDER BY rejected_at LIMIT ?)", (drop,))
+                out.commit()
             out.close()
-            with open(tmp, "rb") as src, gzip.open(path, "wb", compresslevel=9) as dst:
-                shutil.copyfileobj(src, dst)
+            return size
         finally:
             os.remove(tmp)
 
@@ -432,6 +491,7 @@ class DB:
         id_map = {}  # their job id -> our job id
         local_cols = set(cols(self.con, "jobs"))
         for r in map(dict, other.execute("SELECT * FROM jobs ORDER BY id")):
+            r["url_key"] = ad_key(r["url_key"])  # a file saved before keys were one per ad
             find = "SELECT id, last_seen, sources, description FROM jobs WHERE "
             mine = self.con.execute(find + "url_key=?", (r["url_key"],)).fetchone()
             if not mine:
@@ -474,13 +534,16 @@ class DB:
         for a in other.execute("SELECT url_key, job_id FROM aliases"):
             if a["job_id"] in id_map:
                 self.con.execute("INSERT OR IGNORE INTO aliases(url_key, job_id) VALUES(?,?)",
-                                 (a["url_key"], id_map[a["job_id"]]))
+                                 (ad_key(a["url_key"]), id_map[a["job_id"]]))
         self.con.executemany("INSERT OR IGNORE INTO rejected(url_key) VALUES(?)",
-                             [(r[0],) for r in other.execute("SELECT url_key FROM rejected")])
+                             ((ad_key(r[0]),) for r in other.execute("SELECT url_key FROM rejected")))
         rr = [c for c in cols(other, "relevance_rejects") if c in set(cols(self.con, "relevance_rejects"))]
-        self.con.executemany(
+        self.con.executemany(  # oldest first: of several copies of one ad the newest stays
             f"INSERT OR REPLACE INTO relevance_rejects({', '.join(rr)}) VALUES({', '.join('?' * len(rr))})",
-            [tuple(r[c] for c in rr) for r in other.execute(f"SELECT {', '.join(rr)} FROM relevance_rejects")])
+            (tuple(ad_key(r[c]) if c == "url_key" else r[c] for c in rr) for r in other.execute(
+                f"SELECT {', '.join(rr)} FROM relevance_rejects WHERE rejected_at >= ? ORDER BY rejected_at",
+                (_filter_review_cutoff(),))))
+        self.purge_filter_rejects()
         run_cols = [c for c in cols(other, "runs") if c != "id" and c in set(cols(self.con, "runs"))]
         for r in other.execute(f"SELECT {', '.join(run_cols)} FROM runs ORDER BY id"):
             if not self.con.execute("SELECT 1 FROM runs WHERE started=?", (r["started"],)).fetchone():
@@ -494,6 +557,9 @@ class DB:
             if not mine or (r["checked_at"] or "") > (mine["checked_at"] or ""):
                 self.con.execute(f"INSERT OR REPLACE INTO company_feeds({', '.join(r.keys())}) "
                                  f"VALUES({', '.join('?' * len(r.keys()))})", tuple(r))
+        saved = other.execute("SELECT MAX(COALESCE(finished, started)) FROM runs").fetchone()[0]
+        if saved and saved > (self.meta_get(CLOUD_SAVED) or ""):
+            self.meta_set(CLOUD_SAVED, saved)
         theirs = {r["key"]: r["value"] for r in other.execute("SELECT key, value FROM meta")}
         for key, value in theirs.items():
             if key == "last_run_ts" or key.startswith("last_fetch:"):
