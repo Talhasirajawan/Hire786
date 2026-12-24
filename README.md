@@ -43,9 +43,10 @@ was created using a Python installation that has since moved or been removed. Re
     place, work mode, level, how many applied (LinkedIn jobs only: green *Few applicants*, amber from 100 on), the
     AI's reason, and one number: the AI's fit, or the rules' score until the AI has read the job. Tags appear for
     exceptions only (German required, language unclear, closed, maybe not QA).
-  - *Buttons*: **Generate application** (orange; outlined once you have applied), **Open posting**, and two icons, Save
-    and Not a fit. The job leaves the list, the next one opens, and the message offers **Undo**.
-  - *Side panel*: click a job for the full ad, notes, emails, language reason, score breakdown, Mark applied, Resume.
+  - *Buttons*: **Generate application** (orange; outlined once you have applied), **Open posting**, and beside it Save,
+    Mark applied and Not a fit. The job leaves the list, the next one opens, and the message offers **Undo**.
+  - *Side panel*: click a job for the full ad, notes, emails, language reason, score breakdown, the day you applied
+    (Change), Resume.
   - *Language*: the filter, the tags, To review and the statistics use the AI's answer, and the rules only until the
     AI has read the job. **English OK** includes jobs where German is only a plus (tag *German a plus*).
   - *Filters*: search (`playwright berlin -senior`), work mode, level, date, language; **More filters** has source,
@@ -219,10 +220,17 @@ sent, 50 per call) for the top-company check, and the jobs are rescored when new
 The **Pipeline** page shows your applications in four columns: Applied, Interview, Offer, Rejected. Claude (Haiku,
 your own Claude Code login) reads the replies in your Outlook.com mailbox (the address on your CV) and moves the cards:
 a confirmation marks a job applied (also one you never marked), an interview or test invitation moves it to
-Interview, an offer to Offer, a rejection to Rejected. Each card shows when you applied, whether the employer
-replied, the next interview or test (day and time, Teams / Zoom link or address, who you meet), deadlines, the next
-step and the latest email; click a card for every reply (with a link that opens it in Outlook), your notes and the status buttons. A reply about
+Interview, an offer to Offer, a rejection to Rejected. Each card shows when you applied, the latest email and what is
+open:
+- *The next interview or test*: day and time, who you meet, and **Join call** (or **Open test**). It goes when the call
+  is over, cancelled or moved. In the side panel you can change or remove the date, or add one arranged by phone.
+- *Things to do*: what an email asks of you, when it is due and the link for it. A task goes when you click **Done**,
+  when you have answered the email, when a later email settles it, or a week after the day it was due.
+
+Click a card for every email (with a link that opens it in Outlook), your notes and the status buttons. A reply about
 an application you made outside HIRETRON gets its own card (*from email*). Jobs you marked "Not a fit" never show here.
+HIRETRON knows the day you applied from the thank-you page, from your click on Mark applied or from the confirmation
+email; otherwise the card says "date unknown", and you can set it in the side panel.
 
 **Link Outlook once**: open https://claude.ai/customize/connectors, click **Connect** on Microsoft 365, choose
 **Personal account** and sign in with your Outlook.com address. Then restart Claude Code. HIRETRON needs no Outlook
@@ -231,7 +239,9 @@ app, no Edge window and no Microsoft app registration.
 The mail is checked every 2 hours while the dashboard is open (`mail.check_minutes`), with **Check mail now**, by
 the Windows task **HIRETRON refresh** while the dashboard is closed, and with `python main.py mail`. The first check
 reads mail from `mail.since` (1 Dec 2026) on; each later one starts a day before the last (`mail.overlap_hours`),
-and an email already stored is skipped.
+and an email already stored is skipped. After a failed check (no network, usage limit) the dashboard tries again after
+10 minutes, then after 20, 40 ... It reads the Inbox, Junk Email and the emails you sent (to know what you have
+answered; `mail.read_sent: false` leaves those out).
 
 Read only and locked down: the call gets the Outlook search and read tools only. Every Microsoft 365 tool that
 sends, replies, forwards, moves, labels, deletes or changes the calendar is denied by name, as are all plugin tools
@@ -292,7 +302,15 @@ while window 1 is open, that window first takes window 1's cookies, so it opens 
 (`applier.share_logins: false` turns this off). Sites that keep the login somewhere other than cookies still ask
 once per window; a login made only in window 2 or 3 stays there. With every window busy, more clicks wait in
 line ("Waiting for a free HIRETRON window") and start as soon as one frees up; Leave the line takes one out. A run
-that waits for your Submit keeps its window until the thank-you page shows or you click Stop waiting for Submit.
+that waits for your Submit keeps its window until the thank-you page shows, you click **I sent it** or Stop waiting for
+Submit.
+
+When the site says the application arrived, the job is marked as applied by itself. When the form is gone but no page
+says so, the card asks **Did you send this application?** The same question comes when you closed the window or HIRETRON
+stopped waiting (30 minutes), and it stays until you answer it. A run that stopped earlier says why, with **Try again**. All
+of this is still there after you reload the page or restart the dashboard; a restarted dashboard takes over the
+applications that are still running. Only runs that waited in line have to be started again.
+
 The card says which window a run is in. Each window runs its own Claude, so your plan's limits go about that many
 times faster while they all work.
 

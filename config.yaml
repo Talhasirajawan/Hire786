@@ -294,4 +294,5 @@ mail:
   check_minutes: 120      # how often the open dashboard checks
   since: "2026-12-01"     # the first check reads mail from this day on
   overlap_hours: 24       # each check re-reads this much of the last one (emails already stored are skipped)
+  read_sent: true         # also read (never change) the emails you sent: an answered request is no longer a task
   timeout_seconds: 900

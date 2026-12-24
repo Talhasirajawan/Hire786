@@ -49,7 +49,21 @@ class PageTest(unittest.TestCase):
             ("Yesterday job", {**OK, "posted": iso(LOCAL_NOON_YESTERDAY), "ai_fit": 70}),
             ("Already applied", {**OK, "posted": iso(NOW), "status": "applied", "applied_at": iso(NOW)}),
             ("Nameless", {"title": "", "status": "applied", "sources": "email", "applied_at": iso(NOW)}),
+            ("Sent some day", {**OK, "posted": iso(NOW - dt.timedelta(days=9)), "status": "applied", "applied_at": ""}),
+            ("Interview soon", {**OK, "posted": iso(NOW - dt.timedelta(days=9)), "status": "interview", "applied_at": iso(NOW)}),
         ])
+        cls.call = (dt.datetime.now().astimezone() + dt.timedelta(days=5)).replace(hour=15, minute=0, second=0, microsecond=0)
+        db = test_web.DB(test_web.os.path.join(cls.web.dir, "t.db"))
+        for n, mail in enumerate((
+                {"kind": "interview", "subject": "Your interview", "event_at": cls.call.isoformat(), "contact": "Anna (HR)",
+                 "location": "Teams (https://teams.example/short)", "link": "https://teams.example/join/1?a=b"},
+                {"kind": "update", "subject": "One more form", "next_step": "Fill in the consent form",
+                 "deadline": (dt.date.today() + dt.timedelta(days=2)).isoformat(), "link": "https://form.example/1"},
+                {"kind": "my_reply", "subject": "Re: Your interview"})):
+            db.save_mail_event({"message_id": f"mail{n}", "job_id": cls.ids["Interview soon"], "sender": "hr@firm.example",
+                                "received": iso(NOW - dt.timedelta(hours=9 - n) if n < 2 else NOW - dt.timedelta(days=1)), **mail})
+        db.commit()
+        db.con.close()
         play = sync_playwright().start()
         cls.addClassCleanup(play.stop)
         cls.browser = play.chromium.launch(channel="msedge", headless=True)
@@ -79,11 +93,32 @@ class PageTest(unittest.TestCase):
         heat = {t: self.tile(page, t).locator(".age").get_attribute("class") for t in ("Fresh job", "Five days old")}
         self.assertEqual(heat, {"Fresh job": "age now", "Five days old": "age mild"})
         buttons = self.tile(page, "Fresh job").locator(".tile-actions > .btn")
-        self.assertEqual(buttons.all_inner_texts(), ["Generate application", "Open posting"])
+        self.assertEqual(buttons.all_inner_texts()[:2], ["Generate application", "Open posting"])
         self.assertIn("primary", buttons.nth(0).get_attribute("class"))
         self.assertEqual(buttons.nth(1).get_attribute("target"), "_blank")
         self.assertEqual(page.locator("#panel h2").inner_text(), "Fresh job")  # the first job is open beside the list
         self.assertIn("German not needed (AI)", page.locator("#panel .lines").inner_text())  # agrees with the tag
+        self.assertEqual(self.errors, [])
+
+    def test_every_move_is_a_button_beside_open_posting(self):
+        """Save, Mark applied and Not a fit right on the tile, in one row with the two main buttons."""
+        for width, closed in ((1280, "true"), (1280, "false"), (1672, "true"), (1672, "false")):  # one or two columns
+            with self.subTest(width=width, closed=closed):
+                page = self.open(width=width, stored={"hiretron.panelClosed": closed})
+                page.wait_for_selector(".tile.job")
+                self.tiles(page)
+                buttons = self.tile(page, "Fresh job").locator(".tile-actions > .btn")
+                self.assertEqual(buttons.all_inner_texts(),
+                                 ["Generate application", "Open posting", "Save", "Mark applied", "Not a fit"])
+                places = [buttons.nth(i).bounding_box() for i in range(5)]
+                self.assertEqual(len({(p["y"], p["height"]) for p in places}), 1)
+                self.assertLess(places[2]["x"] - places[1]["x"] - places[1]["width"], 12)  # next to it
+        self.tile(page, "Yesterday job").get_by_role("button", name="Mark applied").click()
+        page.get_by_role("button", name="Undo").click()
+        page.click('[data-list="all"]')
+        self.tile(page, "Already applied").wait_for()
+        self.assertEqual(self.tile(page, "Already applied").locator(".tile-actions > .btn").all_inner_texts()[2:],
+                         ["Interview", "Rejected", "Not applied"])
         self.assertEqual(self.errors, [])
 
     def tiles(self, page):
@@ -108,6 +143,9 @@ class PageTest(unittest.TestCase):
                 self.assertEqual(self.columns(page), columns)
                 self.assertEqual({d["w"] for d in at["day"]}, {at["list"]["w"]})  # headings go across both columns
                 self.assertLessEqual(max(t["x"] + t["w"] for t in at["tile"]), at["list"]["x"] + at["list"]["w"] + 1)
+                self.assertTrue(page.evaluate("""() => [...document.querySelectorAll('#jlist .tile-actions .btn')].every(
+                    b => b.getBoundingClientRect().right <= b.closest('.tile').getBoundingClientRect().right - 8
+                         && b.scrollWidth <= b.clientWidth + 1)"""))  # no button cut off or outside its tile
                 if columns == 2:
                     (left, right), (b1, b2) = at["tile"][:2], at["buttons"][:2]
                     self.assertEqual((left["y"], left["h"]), (right["y"], right["h"]))
@@ -187,11 +225,11 @@ class PageTest(unittest.TestCase):
     def test_generate_application_from_start_to_submitted(self):
         page, jid = self.open(), self.ids["Fresh job"]
         sent = self.answer(page, "**/api/job/generate", {"started": True, "window": 1})
+        run = {"found": True, "running": True, "window": 1, "started": iso(NOW)}
         ready = {"message": "Filled", "filled": [], "left": [], "files": []}
         self.answer(page, "**/api/job/generate/status?*",
-                    {"found": True, "running": True, "stage": "Writing the CV", "window": 1},
-                    {"found": True, "running": True, "ready": ready, "window": 1},
-                    {"found": True, "running": False, "exit_code": 0, "applied": True, "ready": ready})
+                    {**run, "state": "working", "stage": "Writing the CV"}, {**run, "state": "ready", "ready": ready},
+                    {**run, "running": False, "exit_code": 0, "state": "sent", "ready": ready})
         tile, panel = self.tile(page, "Fresh job"), page.locator("#panel")
         tile.get_by_role("button", name="Generate application").click()
         tile.get_by_role("button", name="Stop generating").wait_for()
@@ -200,6 +238,118 @@ class PageTest(unittest.TestCase):
         tile.get_by_text("Window 1: Writing the CV").wait_for()
         tile.get_by_role("button", name="Stop waiting for Submit").wait_for()
         tile.wait_for(state="detached")  # submitted: no longer in To review
+        self.assertEqual(self.errors, [])
+
+    def generate(self, page, title, *lines, then=""):
+        """Click Generate application with a fake main.py that prints these lines; the job's tile."""
+        self.web.use_run(*lines, then=then)
+        tile = self.tile(page, title)
+        tile.get_by_role("button", name="Generate application").click()
+        return tile
+
+    def test_a_filled_application_is_still_there_after_a_reload(self):
+        page, jid = self.open(), self.ids["Yesterday job"]
+        tile = self.generate(page, "Yesterday job", self.web.READY, then="time.sleep(30)")
+        tile.get_by_text("Window 1: Application filled").wait_for()
+        page.reload()
+        tile.get_by_text("Window 1: Application filled").wait_for()
+        tile.get_by_role("button", name="Stop waiting for Submit").wait_for()
+        tile.get_by_role("button", name="I sent it").click()
+        tile.wait_for(state="detached")
+        self.assertEqual(self.web.get(f"/api/job?id={jid}")["status"], "applied")
+        page.locator("#toast-container").get_by_role("button", name="Undo").click()
+        tile.wait_for()
+        self.assertEqual(self.web.get(f"/api/job?id={jid}")["status"], "new")
+        self.assertEqual(self.errors, [])
+
+    def test_a_run_that_ended_without_a_thank_you_asks_until_you_answer(self):
+        page = self.open()
+        tile = self.generate(page, "Yesterday job", self.web.READY, 'ENDED: {"how": "closed", "at": "' + iso(NOW) + '"}')
+        tile.get_by_text("Did you send this application?").wait_for()
+        page.reload()
+        tile.get_by_text("Did you send this application?").wait_for()
+        note = tile.locator(".ai-app-progress")
+        self.assertEqual(note.locator(".btn").all_inner_texts(), ["Yes, I sent it", "No, resume it"])
+        note.get_by_role("button", name="Dismiss").click()
+        note.wait_for(state="detached")
+        page.reload()
+        tile.wait_for()
+        self.assertEqual(note.count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_a_failed_run_says_why_and_can_be_tried_again(self):
+        page = self.open()
+        tile = self.generate(page, "Yesterday job", "STAGE: Reading the job ad",
+                             'ENDED: {"how": "error", "message": "Claude: usage limit reached"}', then="sys.exit(1)")
+        tile.get_by_text("Claude: usage limit reached").wait_for()
+        page.reload()
+        tile.get_by_text("Claude: usage limit reached").wait_for()
+        self.web.use_run('ENDED: {"how": "stopped"}', then="print(sys.argv)")
+        tile.get_by_role("button", name="Try again").click()
+        tile.get_by_text("Stopped").wait_for()
+        log = self.web.log_of(self.ids["Yesterday job"])
+        self.assertIn("--auto", log)
+        self.assertNotIn("--resume", log)  # it failed before there was a CV to resume with
+        self.assertEqual(self.errors, [])
+
+    def test_the_day_you_applied_can_be_set(self):
+        page = self.open()
+        page.click('[data-view="pipeline"]')
+        card = page.locator(".tile.pl", has_text="Sent some day")
+        card.get_by_text("Applied, date unknown").wait_for()
+        card.locator(".tile-title").click()
+        panel = page.locator("#panel")
+        panel.get_by_role("button", name="Set date").click()
+        panel.get_by_label("Day you applied").fill((dt.date.today() - dt.timedelta(days=5)).isoformat())
+        panel.get_by_role("button", name="Save date").click()
+        card.get_by_text("Applied 5 days ago").wait_for()
+        panel.get_by_role("button", name="Change").wait_for()
+        page.locator("#toast-container").get_by_role("button", name="Undo").click()
+        card.get_by_text("Applied, date unknown").wait_for()
+        self.assertEqual(self.errors, [])
+
+    def test_an_interview_card_joins_the_call_and_ticks_off_tasks(self):
+        page = self.open()
+        page.click('[data-view="pipeline"]')
+        card = page.locator(".tile.pl", has_text="Interview soon")
+        join = card.get_by_role("link", name="Join call")
+        join.wait_for()
+        self.assertEqual((join.get_attribute("href"), join.get_attribute("target")),
+                         ("https://teams.example/join/1?a=b", "_blank"))
+        self.assertIn("in 5 days", card.locator(".event").inner_text())
+        self.assertEqual(card.locator(".event a").nth(0).get_attribute("href"), "https://teams.example/short")  # no ")"
+        task = card.locator(".task")
+        self.assertIn("Fill in the consent form", task.inner_text())
+        self.assertIn("Due in 2 days", task.inner_text())
+        self.assertEqual(task.get_by_role("link", name="Open link").get_attribute("href"), "https://form.example/1")
+        task.get_by_role("button", name="Done").click()
+        task.wait_for(state="detached")
+        page.locator("#toast-container").get_by_role("button", name="Undo").click()
+        task.wait_for()
+        card.locator(".tile-title").click()
+        panel = page.locator("#panel")
+        panel.get_by_role("link", name="Join call").wait_for()
+        self.assertIn("You replied", panel.inner_text())
+        self.assertEqual(self.errors, [])
+
+    def test_the_interview_date_can_be_changed_removed_and_added(self):
+        page = self.open()
+        page.click('[data-view="pipeline"]')
+        page.locator(".tile.pl", has_text="Interview soon").locator(".tile-title").click()
+        panel = page.locator("#panel")
+        panel.get_by_role("button", name="Change date").click()
+        self.assertEqual(panel.get_by_label("Day and time").input_value(), self.call.strftime("%Y-%m-%dT%H:%M"))
+        panel.get_by_label("Day and time").fill((self.call + dt.timedelta(days=1)).strftime("%Y-%m-%dT10:30"))
+        panel.get_by_role("button", name="Save", exact=True).click()
+        panel.locator(".event", has_text="in 6 days").wait_for()
+        self.assertEqual(panel.get_by_role("link", name="Join call").count(), 1)  # the link stays
+        page.locator("#toast-container").get_by_role("button", name="Undo").click()
+        panel.locator(".event", has_text="in 5 days").wait_for()
+        panel.get_by_role("button", name="Remove date").click()
+        panel.get_by_role("button", name="Add interview date").wait_for()
+        self.assertEqual(panel.locator(".event").count(), 0)
+        page.locator("#toast-container").get_by_role("button", name="Undo").last.click()
+        panel.locator(".event", has_text="in 5 days").wait_for()
         self.assertEqual(self.errors, [])
 
     def test_add_job_link_asks_only_for_what_the_page_lacks(self):

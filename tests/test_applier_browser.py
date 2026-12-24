@@ -1,10 +1,13 @@
 """Claude applier part 2: HIRETRON browser window, form logic, filling. Browser tests run only when Microsoft Edge
-and Playwright are installed (headless, temporary profile, port 9339); everything else is offline."""
+and Playwright are installed (headless, temporary profile, a free port each, so parts of this file can run side by
+side); everything else is offline."""
 import email
 import email.policy
 import json
 import os
+import random
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -24,7 +27,23 @@ try:
 except ImportError:
     HAVE_PLAYWRIGHT = False
 HAVE_BROWSER = HAVE_PLAYWRIGHT and any(os.path.isfile(p) for p in EDGE_PATHS)
-TEST_PORT = 9339
+
+
+def free_ports(n=1):
+    """The first of n ports in a row that nothing uses, below the ones Windows hands out by itself (a connection to
+    such a port with nothing behind it can end up connected to itself)."""
+    while True:
+        first = random.randrange(20000, 40000)
+        held = [socket.socket() for _ in range(n)]
+        try:
+            for i, s in enumerate(held):
+                s.bind(("127.0.0.1", first + i))
+            return first
+        except OSError:
+            continue
+        finally:
+            for s in held:
+                s.close()
 
 
 class Site:
@@ -99,6 +118,12 @@ class BrowserBasics(unittest.TestCase):
 def field(label, kind="text", value="", name="", fid=None, options=None, required=False, ctx="", in_form=False):
     return {"id": fid or label, "kind": kind, "label": label, "name": name, "required": required, "value": value,
             "options": options or [], "ctx": ctx, "in_form": in_form}
+
+
+def box(question, option, fid, value=""):
+    """A checkbox as forms.scan reads it: one answer of a question."""
+    return {**field(f"{question}: {option}", kind="checkbox", fid=fid, value=value), "question": question,
+            "option": option}
 
 
 VALUES = {"first_name": "Alex", "last_name": "Muster", "full_name": "Alex Muster", "email": "alex@example.com",
@@ -319,6 +344,88 @@ class FormLogic(unittest.TestCase):
         self.assertEqual([(a["value"], a["source"]) for a in p["actions"]], [("55000", "profile")])
         self.assertEqual([x["reason"] for x in p["left"]], ["sensitive"])
 
+    def test_yes_and_no_boxes_get_one_tick(self):
+        """Regression (2026-12-20): Yes and No were both ticked for the work permit question."""
+        q = "Do you currently have a valid work permit?*"
+        yes, no = box(q, "Yes", "0:4"), box(q, "No", "0:5")
+        for needs, ticked in ((False, "0:4"), (True, "0:5")):
+            p = forms.plan([yes, no], {}, [], personal={"sponsorship_needed": needs})
+            self.assertEqual([(a["id"], a["kind"], a["value"], a["source"]) for a in p["actions"]],
+                             [(ticked, "checkbox", "yes", "profile")])
+            self.assertEqual(p["left"], [])
+        p = forms.plan([yes, no], {}, [])  # no answer in the profile: one line for the user, not two
+        self.assertEqual((p["actions"], [(x["label"], x["reason"]) for x in p["left"]]), ([], [(q, "sensitive")]))
+        p = forms.plan([{**yes, "value": "on"}, no], {}, [], personal={"sponsorship_needed": True})
+        self.assertEqual((p["actions"], p["left"]), ([], []))  # answered already
+
+    def test_yes_and_no_boxes_are_one_question_for_claude_and_for_saved_answers(self):
+        q = "Can you work on site twice a week?"
+        boxes = [box(q, "Ja", "0:1"), box(q, "Nein", "0:2"), box(q, "Keine Angabe", "0:3")]
+        p = forms.plan(boxes, {}, [])
+        self.assertEqual(p["ask_claude"], [{"id": "0:1", "label": q, "kind": "radio",
+                                            "options": ["Ja", "Nein", "Keine Angabe"]}])
+        p = forms.plan(boxes, {}, [], claude_answers={"0:1": "Nein"})
+        self.assertEqual([(a["id"], a["value"], a["source"]) for a in p["actions"]], [("0:2", "yes", "claude")])
+        p = forms.plan(boxes, {}, answers.remember([], q, "Yes", "boxes"))
+        self.assertEqual([(a["id"], a["value"], a["source"]) for a in p["actions"]], [("0:1", "yes", "saved")])
+
+    def test_two_questions_with_the_same_heading_keep_their_own_boxes(self):
+        boxes = [box("Please choose", "Yes", "1"), box("Please choose", "No", "2"),
+                 box("Please choose", "Yes", "3"), box("Please choose", "No", "4")]
+        p = forms.plan(boxes, {}, [], claude_answers={"1": "Yes", "3": "No"})
+        self.assertEqual([a["id"] for a in p["actions"]], ["1", "4"])
+
+    def test_gender_boxes_get_one_tick_and_lists_of_choices_stay_separate(self):
+        boxes = [box("Gender", o, o) for o in ("Female", "Male", "Diverse")]
+        p = forms.plan(boxes, {}, [], personal={"gender": "Male"})
+        self.assertEqual([(a["id"], a["value"]) for a in p["actions"]], [("Male", "yes")])
+        q = "Which type of position are you applying for?"
+        boxes = [box(q, "Internship", "1"), box(q, "Working Student", "2")]  # several can be true: asked one by one
+        p = forms.plan(boxes, {}, [])
+        self.assertEqual([x["label"] for x in p["ask_claude"]], [f"{q}: Internship", f"{q}: Working Student"])
+
+    def test_yes_and_no_boxes_for_a_consent_are_the_users(self):
+        q = "Do you accept our privacy policy?"
+        p = forms.plan([box(q, "Yes", "1"), box(q, "No", "2")], {}, answers.remember([], q, "Yes", "boxes"))
+        self.assertEqual((p["actions"], [(x["label"], x["reason"]) for x in p["left"]]), ([], [(q, "consent")]))
+
+    def test_the_answer_the_user_ticks_is_kept_with_its_question(self):
+        q = "Can you work on site twice a week?"
+        yes, no = box(q, "Yes", "1"), box(q, "No", "2")
+        tracker = forms.AnswerTracker()
+        tracker.see([yes, no])
+        tracker.see([yes, {**no, "value": "on"}])
+        self.assertEqual(tracker.answers(), [(q, "No", "boxes")])
+
+    def test_work_permit_questions(self):
+        """Answered from the profile for Germany and the EU only; another country, freelance work and open questions
+        are the user's."""
+        yes_no = dict(kind="radio", options=["Yes", "No"])
+        personal = {"sponsorship_needed": False}
+        cases = [("Are you currently legally allowed to work in Germany?*", "Yes"),
+                 ("Are you legally eligible to work in the country in which this job is located?", "Yes"),
+                 ("Are you eligible to work in Germany?", "Yes"),
+                 ("Are you legally permitted to work here?", "Yes"),
+                 ("Are you legally allowed to work in our Berlin digital team?", "Yes"),
+                 ("Do you have an unrestricted work permit for Germany? *", "Yes"),
+                 ("Do you have valid working visa in Germany?*", "Yes"),
+                 ("Are you authorised to work in Germany without requiring sponsorship?", "Yes"),
+                 ("Do you require a visa/work permit to work in the EU?*", "No"),
+                 ("Will you need sponsorship to be legally authorized to work in Germany?", "No"),
+                 ("Will you now or in the future require company visa sponsorship?", "No"),
+                 ("Are you legally authorized to work in the United States without requiring sponsorship?", None),
+                 ("Do you have the right to work in the UK?", None),
+                 ("Do you currently have a valid work permit for EU or UK? *", None),
+                 ("Are you legally permitted to work as a freelancer?", None)]
+        for label, want in cases:
+            f = field(label, **yes_no)
+            self.assertEqual(forms.classify(f), "sensitive", label)
+            self.assertEqual(forms.sensitive_value(f, personal), want, label)
+        self.assertIsNone(forms.sensitive_value(field("What is your right to work in Germany or Hungary?"), personal))
+        german = field("Dürfen Sie in Deutschland arbeiten?", kind="radio", options=["Ja", "Nein"])
+        self.assertEqual((forms.classify(german), forms.sensitive_value(german, personal)), ("sensitive", "Ja"))
+        self.assertEqual(forms.classify(field("Do you like to work with us?", **yes_no)), "question")
+
     def test_profile_values(self):
         d = Path(tempfile.mkdtemp())
         (d / "cv.pdf").write_bytes(b"%PDF")
@@ -485,27 +592,13 @@ class FlowLogic(unittest.TestCase):
                   "Finish", "Abschließen", "Review and submit", "Continue to submit", "Confirm and send"):
             self.assertFalse(flow.is_next(t), t)
 
-    def test_next_form_page_to_fill(self):
-        """While HIRETRON waits for Submit, a form page the user moved on to gets filled: same site, not filled
-        before, with an empty field."""
-        page1 = [field("First name"), field("Email", kind="email")]
-        page2 = [field("Why us?", kind="textarea"), field("CV", kind="file")]
-        seen = {flow.page_signature(page1)}
-        url, host = "https://acme.talentglade.com/apply/1", "acme.talentglade.com"
-        self.assertEqual(flow.next_page_to_fill(page2, url, host, seen), flow.page_signature(page2))
-        self.assertIsNone(flow.next_page_to_fill(page1, url, host, seen))                    # filled before
-        self.assertIsNone(flow.next_page_to_fill(page2, "https://other.example/x", host, seen))  # another site
-        self.assertIsNone(flow.next_page_to_fill([field("Why us?", kind="textarea", value="Done.")], url, host,
-                                                 seen))                                       # nothing empty
-        self.assertIsNone(flow.next_page_to_fill([], url, host, seen))
-
     def test_resume_needs_an_application(self):
         with self.assertRaises(ValueError) as err:
             flow.resume_flow({"id": 99}, cfg={}, profile_dir=profile_dir(), data_dir=Path(tempfile.mkdtemp()),
                              browser=FakeBrowser(), out=lambda line: None)
         self.assertIn("Generate application first", str(err.exception))
 
-    def test_resume_takes_window_1_logins_before_reading_the_page(self):
+    def test_resume_takes_window_1_logins_and_opens_the_job_when_the_window_is_closed(self):
         from contextlib import contextmanager
         data = Path(tempfile.mkdtemp())
         cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(data / "Applications"), "agent": False}}
@@ -520,15 +613,19 @@ class FlowLogic(unittest.TestCase):
                 calls.append("logins")
 
             @contextmanager
-            def page(self):
-                calls.append("page")
+            def tabs(self):
+                calls.append("tabs")
                 raise browser.BrowserError(browser.NOT_RUNNING)
                 yield
+
+            def open_url(self, url):
+                calls.append(url)
+                raise browser.BrowserError("no Edge in this test")
 
         with self.assertRaises(browser.BrowserError):
             flow.resume_flow(job, cfg=cfg, profile_dir=profile_dir(), data_dir=data, browser=Window2(),
                              out=lambda line: None)
-        self.assertEqual(calls, ["logins", "page"])
+        self.assertEqual(calls, ["logins", "tabs", "https://acme.example/jobs/12"])
 
     def test_needs_agent(self):
         done = {"filled": [{"label": "Vorname"}], "left": [{"label": "Privacy", "reason": "consent"},
@@ -595,6 +692,163 @@ class FlowLogic(unittest.TestCase):
         out = flow.last_stage('STAGE: a\nREADY: {"filled": 3, "left": []}\n')
         self.assertEqual(out["ready"], {"filled": 3, "left": []})
         self.assertTrue(flow.last_stage('READY: {"filled": 1}\nAPPLIED\n')["applied"])
+
+    def test_what_the_card_shows_comes_from_the_log_alone(self):
+        """So it survives a reload of the page and a restart of the dashboard, and never disappears without a word."""
+        pid = "WINDOW: 2\nPID: 4\n"
+        ready = pid + 'READY: {"form": true, "message": "m", "filled": [], "left": [], "at": "T1"}\n'
+        wait = ready.replace("true", "false")
+
+        def ended(how, **kw):
+            return "ENDED: " + json.dumps({"how": how, "at": "T3", **kw}) + "\n"
+        for log, alive, state in (
+                (pid, True, "working"), (ready, True, "ready"), (wait, True, "waiting"),
+                (ready + "STAGE: Filling the next page\n", True, "working"),
+                (ready + "ASK: T2\n", True, "ask"), (ready + "ASK: T2\nBACK\n", True, "ready"),
+                (ready + "APPLIED\n" + ended("sent"), False, "sent"), (ready + ended("closed"), False, "ask"),
+                (ready + ended("timeout"), False, "ask"), (ready, False, "ask"),       # computer switched off
+                (wait + ended("timeout"), False, "failed"), (wait + ended("closed"), False, "failed"),
+                (pid, False, "failed"), (pid + ended("error", message="usage limit"), False, "failed"),
+                ("QUEUED: T0\n", False, "failed"), (ready + ended("stopped"), False, "stopped"),
+                (pid + ended("done"), False, "done"), (wait + ended("done"), False, "done"),  # the job is gone
+                (ready + ended("done"), False, "ready")):                    # an email, sent from the mail program
+            self.assertEqual(flow.run_state(log, alive)["state"], state, log)
+        self.assertEqual(flow.run_state(pid + ended("error", message="usage limit"), False)["message"], "usage limit")
+        for log, resume in ((pid, False), (pid + "STAGE: Writing CV and cover letter\n", False), ("RESUME\n", True),
+                            (pid + "STAGE: Opening the application form\n", True)):
+            self.assertEqual(flow.run_state(log, False)["resume"], resume, log)  # trying again: is the CV there?
+        self.assertIn("in line", flow.run_state("QUEUED: T0\n", False)["message"])
+        self.assertIn("window", flow.run_state(wait + ended("closed"), False)["message"])
+
+    def test_when_an_application_was_most_likely_sent(self):
+        ready = 'PID: 4\nREADY: {"form": true, "at": "T1"}\n'
+        end = 'ENDED: {"how": "%s", "at": "T3"}\n'
+        self.assertEqual(flow.run_state(ready + "ASK: T2\n" + end % "timeout", False)["sent_at"], "T2")  # form gone
+        self.assertEqual(flow.run_state(ready + end % "closed", False)["sent_at"], "T3")  # sent, window closed
+        self.assertEqual(flow.run_state(ready + end % "timeout", False)["sent_at"], "T3")  # still open at the end
+        self.assertEqual(flow.run_state(ready, False)["sent_at"], "T1")  # computer switched off
+        self.assertNotIn("sent_at", flow.run_state(ready, True))  # it still waits: now
+
+    def test_the_question_whether_it_was_sent(self):
+        """ASK: the form is gone and nothing says why. BACK: it shows again. A page filled meanwhile answers it too."""
+        ready = 'READY: {"filled": [], "left": [], "at": "2026-12-24T17:00:00+00:00"}\n'
+        ask = "ASK: 2026-12-24T17:05:00+00:00\n"
+        self.assertEqual(flow.last_stage(ready + ask)["ask"], "2026-12-24T17:05:00+00:00")
+        self.assertNotIn("ask", flow.last_stage(ready + ask + "BACK\n"))
+        self.assertNotIn("ask", flow.last_stage(ready + ask + ready))
+        self.assertEqual(flow.last_stage("ASK: x\nENDED: " + json.dumps({"how": "closed", "at": "y"}))["ended"],
+                         {"how": "closed", "at": "y"})
+
+
+def shown(text="", fields=(), url="https://jobs.acme.example/apply/1", buttons=(), frames=()):
+    """What flow.look reads from the open page."""
+    return {"tab": "T1", "url": url, "frames": list(frames), "text": text, "fields": list(fields),
+            "buttons": list(buttons)}
+
+
+class SentOrNot(unittest.TestCase):
+    """Has the application gone out? Sites say so in their own words, in a frame, or not at all, and a form page can
+    hold the same words. FormMemory knows the pages of the form and what they said before the user sent it."""
+    FORM = [field("First name"), field("Email", kind="email"), field("Why us?", kind="textarea")]
+
+    def memory(self, text="", url="https://jobs.acme.example/apply/1", job=None, form=None):
+        m = flow.FormMemory(job)
+        m.see(shown(text, self.FORM if form is None else form, url), sure=True)
+        return m
+
+    def test_words_of_a_sent_application(self):
+        for text in ("Your application was successfully submitted. We'll contact you if there are next steps.",
+                     "Success\nWe've received your application!", "Your application has been submitted",
+                     "Application sent!", "You have successfully applied for this job.",
+                     "Ihre Bewerbung wurde erfolgreich übermittelt.", "Deine Bewerbung ist bei uns eingegangen!",
+                     "Wir haben deine Unterlagen erhalten.", "Thank you for applying to Acme",
+                     "Thank you\nfor applying", "Thanks for submitting your application",
+                     "Vielen Dank für Ihre Bewerbung!", "Thank you so much for your application."):
+            self.assertEqual(self.memory().verdict(shown(text)), "sent", text)
+
+    def test_words_that_do_not_say_it_was_sent(self):
+        for text in ("Once your application has been submitted, you cannot change it.",
+                     "Sobald deine Bewerbung eingegangen ist, melden wir uns.",
+                     "Your application could not be sent.", "Every application received is read by a person.",
+                     "Do you have applied knowledge of test automation?", "About us. We build payment software."):
+            self.assertEqual(self.memory().verdict(shown(text)), "gone", text)
+
+    def test_only_words_that_were_not_there_before_count(self):
+        """A job link with "success" in it, a form page or an ad that already thanks you."""
+        m = self.memory("Vielen Dank für Ihr Interesse an Acme", "https://acme.example/customer-success-qa/apply")
+        self.assertEqual(m.verdict(shown("Vielen Dank für Ihr Interesse an Acme",
+                                         url="https://acme.example/customer-success-qa")), "gone")
+        ad = {"url": "https://acme.example/jobs/1", "description": "Send your CV. Thank you for your interest!"}
+        self.assertEqual(self.memory(job=ad).verdict(shown("QA Engineer. Thank you for your interest!")), "gone")
+        self.assertEqual(self.memory(job=ad).verdict(shown("Done", url="https://acme.example/jobs/1/success")), "sent")
+
+    def test_a_form_page_that_thanks_for_the_interest_is_not_sent(self):
+        page2 = [field("Notice period"), field("Salary"), field("Email", kind="email", value="a@example.com")]
+        self.assertEqual(self.memory().verdict(shown("Thank you for your interest in Acme!", page2)), "next")
+        self.assertEqual(self.memory().verdict(shown("Thank you for your interest in Acme!", self.FORM)), "form")
+
+    def test_words_over_a_form_that_still_shows_are_a_question_for_the_user(self):
+        self.assertEqual(self.memory().verdict(shown("Your application has been submitted", self.FORM)), "asked")
+        for text in ("Thank you for applying! Please confirm your email address to finish.",
+                     "Thank you for applying! Enter the security code we sent you."):
+            self.assertEqual(self.memory().verdict(shown(text)), "asked", text)
+
+    def test_the_form_locked_while_it_sends_is_not_a_new_page(self):
+        """Regression (2026-12-21): the fields are locked while the site sends them, the shorter list looked like the
+        next page and HIRETRON began to fill it."""
+        form = self.FORM + [field("Phone"), field("CV", kind="file")]
+        self.assertEqual(self.memory(form=form).verdict(shown("Sending", [field("Phone")])), "gone")
+        self.assertEqual(self.memory(form=form).verdict(shown("Sending", form[:3])), "form")
+
+    def test_the_next_page_of_the_form(self):
+        """The user moved on: at least half of the questions are new, one is empty, on the same site."""
+        m = self.memory()
+        page2 = [field("Notice period"), field("CV", kind="file")]
+        self.assertEqual(m.verdict(shown("", page2)), "next")
+        self.assertEqual(m.verdict(shown("", page2, url="https://other.example/contact")), "gone")
+        self.assertEqual(m.verdict(shown("", [field("Notice period", value="4 weeks")])), "form")  # nothing to fill
+        self.assertEqual(m.verdict(shown("", self.FORM[:2] + [field("a"), field("b", value="x")])), "form")
+        m.see(shown("", page2), sure=True)
+        self.assertEqual(m.verdict(shown("", self.FORM)), "form")            # back on the first page
+        self.assertEqual(m.verdict(shown("", [field("Website"), field("Phone")])), "next")
+
+    def test_a_review_page_without_questions_is_still_the_form(self):
+        self.assertEqual(self.memory().verdict(shown("Check your answers", buttons=["Back", "Submit application"])),
+                         "form")
+        self.assertEqual(self.memory().verdict(shown("Danke!", url="https://jobs.acme.example/danke",
+                                                     buttons=["Zur Startseite"])), "sent")
+
+    def test_the_address_of_the_frame_with_the_form_counts(self):
+        """A form in a frame (Greenhouse on the company's own site): the page around it keeps its address."""
+        form = [{**f, "frame_url": "https://boards.example/embed/job_app?token=1"} for f in self.FORM]
+        done = ["https://boards.example/embed/job_app/confirmation?token=1"]
+        self.assertEqual(self.memory(form=form).verdict(shown("", frames=done)), "sent")
+        self.assertEqual(self.memory().verdict(shown("", frames=["https://ads.example/pixel/success"])), "gone")
+
+    def test_before_the_form_is_open(self):
+        """Apply was held back, or the site wants a login: HIRETRON waits for the form and never decides by itself
+        that the application went out (an account page lists the older ones)."""
+        m = flow.FormMemory({"url": "https://jobs.example/1"})
+        self.assertEqual(m.verdict(shown("Log in", url="https://jobs.example/login")), "waiting")
+        self.assertEqual(m.verdict(shown("My applications. Application submitted")), "asked")
+        self.assertEqual(m.verdict(shown("Apply", self.FORM, url="https://ats.example/apply")), "next")
+        self.assertEqual(m.verdict(shown("Register", self.FORM[:2], url="https://ats.example/register")), "waiting")
+
+    def test_an_email_is_sent_when_the_mail_page_says_so(self):
+        m = flow.FormMemory(mail=True)
+        m.see(shown("Inbox. Thank you for applying to Acme"), sure=True)
+        self.assertEqual(m.verdict(shown("Inbox. Thank you for applying to Beta")), "waiting")
+        self.assertEqual(m.verdict(shown("Nachricht gesendet")), "sent")
+
+    def test_words_shown_for_a_moment_with_the_form_still_count_later(self):
+        """The page says thanks while the form fades out: that must not make the words old news."""
+        m = self.memory()
+        now = shown("Thank you for applying", self.FORM)
+        self.assertEqual(m.verdict(now), "form")
+        m.see(now)
+        self.assertEqual(m.verdict(shown("Thank you for applying")), "sent")
+        m.see(now)  # seen twice with the form: part of the page
+        self.assertEqual(m.verdict(shown("Thank you for applying")), "gone")
 
 
 AD = "We test our web shop with Playwright and Python. " * 10
@@ -772,7 +1026,7 @@ class SharedLogins(unittest.TestCase):
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=self.dir))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/"
-        cfg = {"applier": {"browser_port": 9346}}
+        cfg = {"applier": {"browser_port": free_ports(2)}}
         self.one = browser.HiretronBrowser(cfg, Path(self.dir), headless=True)
         self.two = browser.HiretronBrowser(cfg, Path(self.dir), headless=True, window=2)
 
@@ -813,7 +1067,8 @@ class SharedLogins(unittest.TestCase):
 class BrowserLive(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        self.b = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=TEST_PORT)
+        self.port = free_ports()
+        self.b = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=self.port)
 
     def tearDown(self):
         self.b.stop()
@@ -855,10 +1110,36 @@ class BrowserLive(unittest.TestCase):
 
     def test_stop_leaves_a_window_it_did_not_start(self):
         self.b.open_url(write_pages(self.dir, {"a.html": "<html><body>x</body></html>"}))
-        other = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=TEST_PORT)
+        other = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=self.port)
         other.stop()
         time.sleep(1)
         self.assertTrue(self.b.is_running())
+
+    def test_each_job_has_its_own_tabs(self):
+        """Several jobs run in one window, one after the other, each in its own tab. The tab the user has in front may
+        belong to another job: a run never reads or fills that one."""
+        pages = {n: f"<html><head><title>{n}</title></head><body><main>{n}</main></body></html>"
+                 for n in ("old", "form", "mail")}
+        url = write_pages(self.dir, {n + ".html": html for n, html in pages.items()})
+        first = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=self.port)
+        self.addCleanup(first.stop)
+        first.begin(1, fresh=True)
+        first.open_url(url)                                               # job 1 in the first tab
+        second = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=self.port)
+        second.begin(2, fresh=True)
+        second.open_url(url.replace("old.html", "form.html"))             # job 2 in a second one
+        self.assertEqual(second.page_info()["title"], "form")
+        first.open_url(url.replace("old.html", "mail.html"))              # now in front, not job 2's
+        self.assertEqual(second.page_info()["title"], "form")
+        again = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=self.port)
+        again.begin(2)                                                    # Resume, in a new process
+        self.assertEqual(again.page_info()["title"], "form")
+        with again.tabs() as tabs:
+            self.assertEqual([t.title() for t in tabs], ["form"])
+        with second.page() as page:
+            page.close()
+        with self.assertRaises(browser.BrowserError):                     # its tab is closed: no other job's page
+            again.page_info()
 
     def make_application(self, job_id=7):
         apps = Path(self.dir) / "data" / "applications"
@@ -1005,7 +1286,7 @@ document.getElementById('s2').style.display='block'">Next</button></div>
         self.addCleanup(site.close)
         return site
 
-    def resume_on(self, url, job_id=11, watch_seconds=0, lines=None):
+    def resume_on(self, url, job_id=11, watch_seconds=0, out=lambda line: None):
         cfg = {"applier": {"latex_cmd": [sys.executable], "output_dir": str(Path(self.dir) / "Applications"),
                            "agent": False}}
         data = Path(self.dir) / "data"
@@ -1018,11 +1299,10 @@ document.getElementById('s2').style.display='block'">Next</button></div>
                                 claude_run=lambda stdin, **kw: {"content": {"answers": [
                                     {"id": q["id"], "answer": "Yes."} for q in json.loads(stdin)["questions"]]},
                                     "usage": {}, "cost_usd": 0},
-                                out=(lines.append if lines is not None else lambda line: None),
-                                watch_seconds=watch_seconds)
+                                out=out, watch_seconds=watch_seconds)
 
     def test_a_continue_that_sends_the_application_is_blocked(self):
-        """Regression (TalentGlade, 2026-12-20): the last page's button says Continue and sends the application.
+        """Regression (2026-12-20): the last page's button says Continue and sends the application.
         HIRETRON may click Continue, but nothing the click tries to send reaches the site: it stops there and the
         user clicks."""
         site = self.site({"setup.html": """<html><body><form onsubmit="return false;">
@@ -1069,11 +1349,15 @@ Next</button></div>
   document.getElementById('s1').style.display = 'none'; document.getElementById('s2').style.display = 'block'; })">
 Continue</button></div>
 <div id="s2" style="display:none"><label for="note">Note to the reviewers</label><textarea id="note"></textarea>
-<button type="submit">Submit application</button></div></form>
-<script>setInterval(() => { if (document.getElementById('net').value && !window.__user) { window.__user = 1;
-  setTimeout(() => document.getElementById('go').click(), 4000); } }, 100);</script></body></html>"""})
+<button type="submit">Submit application</button></div></form></body></html>"""})
         lines = []
-        self.resume_on(site.url + "steps.html", job_id=13, watch_seconds=9, lines=lines)
+
+        def out(line):
+            if line.startswith("READY: ") and not any(l.startswith("READY: ") for l in lines):
+                with self.b.page() as p:
+                    p.click("#go")  # the user
+            lines.append(line)
+        self.resume_on(site.url + "steps.html", job_id=13, watch_seconds=6, out=out)
         self.assertEqual(site.posts, ["/step"])  # the user's own click went through, HIRETRON's did not
         self.assertEqual(len([l for l in lines if l.startswith("READY: ")]), 2)
         self.assertIn("STAGE: Filling the next page", lines)
@@ -1142,10 +1426,73 @@ Continue</button></div>
             self.assertEqual(page.evaluate("document.getElementById('why').value"), "Your payment platform.")
             self.assertIsNone(page.evaluate("window.__submitted || null"))
 
+    def watch(self, pages, seconds=12, **kw):
+        """Open form.html, note it as HIRETRON does when it fills it, then wait for Submit while the page's own go()
+        plays what happens then. Returns how it ended and the lines it printed."""
+        self.b.open_url(write_pages(self.dir, {"form.html": pages.pop("form.html"), **pages}))
+        memory, lines = flow.FormMemory(), []
+        with self.b.page() as page:
+            memory.see(flow.look(page), sure=True)
+            for frame in page.frames:
+                frame.evaluate("window.go && setTimeout(go, 300)")
+        how = flow.watch_for_thank_you(self.b, seconds=seconds, every=0.3, memory=memory, say=lines.append, **kw)
+        return how, [line.split(":")[0] for line in lines]
+
+    FORM = """<label for="fn">First name</label><input id="fn"><label for="em">Email</label>
+<input id="em" type="email"><label for="why">Why us?</label><textarea id="why"></textarea>"""
+
     def test_watch_sees_the_thank_you_page(self):
-        url = self.flow_fixture()
-        self.b.open_url(url.replace("ad.html", "thanks.html"))
-        self.assertTrue(flow.watch_for_thank_you(self.b, seconds=5))
+        how, lines = self.watch({
+            "form.html": f"<html><body><form>{self.FORM}</form><script>function go() {{ location = 'done.html' }}"
+                         "</script></body></html>",
+            "done.html": "<html><body><p>" + "Our products. " * 600 + "</p>"  # far down on a long page
+                         "<h1>Your application was successfully submitted.</h1></body></html>"})
+        self.assertEqual((how, lines), ("sent", []))
+
+    def test_watch_sees_the_thank_you_inside_a_frame(self):
+        """Regression (2026-12-12): the form and its thank-you sit in a frame of the company's page."""
+        how, _ = self.watch({
+            "form.html": "<html><body><h1>Careers</h1><iframe src='f1.html' width=700 height=500></iframe></body></html>",
+            "f1.html": f"<html><body><form>{self.FORM}</form><script>function go() {{ location = 'f2.html' }}"
+                       "</script></body></html>",
+            "f2.html": "<html><body><h1>Thank you for applying.</h1></body></html>"})
+        self.assertEqual(how, "sent")
+
+    def test_watch_asks_when_the_form_is_gone_without_a_word(self):
+        how, lines = self.watch({
+            "form.html": f"<html><body><div id=a><form>{self.FORM}</form></div><script>function go() {{ "
+                         "const a = document.getElementById('a').style; a.display = 'none'; "
+                         "setTimeout(() => { a.display = 'block' }, 5000) }</script></body></html>"},
+            seconds=10, ask_after=1.5)
+        self.assertEqual((how, lines), ("timeout", ["ASK", "BACK"]))  # back on the form: the question goes away
+
+    def test_watch_ends_when_the_tab_with_the_form_is_closed(self):
+        """The window stays open with other tabs in it: only the form's tab counts."""
+        self.b.open_url(write_pages(self.dir, {"x.html": "<html><body>Another job</body></html>"}))
+        mine = browser.HiretronBrowser({}, Path(self.dir), headless=True, port=self.port)
+        mine.begin(6, fresh=True)
+        mine.open_url(write_pages(self.dir, {"form.html": f"<html><body><form>{self.FORM}</form></body></html>"}))
+        memory = flow.FormMemory()
+        with mine.page() as page:
+            memory.see(flow.look(page), sure=True)
+            page.close()
+        self.assertEqual(flow.watch_for_thank_you(mine, seconds=20, every=0.2, memory=memory), "closed")
+        self.assertTrue(mine.is_running())
+
+    def test_watch_ignores_a_thank_you_in_another_tab(self):
+        """The user reads mail, or an earlier application's page, in the HIRETRON window meanwhile."""
+        self.b.begin(5, fresh=True)
+        self.b.open_url(write_pages(self.dir, {
+            "form.html": f"<html><body><form>{self.FORM}</form></body></html>",
+            "mail.html": "<html><body><h1>Inbox</h1><p>Thank you for applying to Beta. We received your application."
+                         "</p></body></html>"}))
+        memory = flow.FormMemory()
+        with self.b.page() as page:
+            memory.see(flow.look(page), sure=True)
+            mail = page.context.new_page()
+            mail.goto(page.url.replace("form.html", "mail.html"))
+        how = flow.watch_for_thank_you(self.b, seconds=2, every=0.3, memory=memory)
+        self.assertEqual(how, "timeout")
 
     def test_watch_keeps_what_the_user_types(self):
         url = self.flow_fixture()
@@ -1154,7 +1501,7 @@ Continue</button></div>
             page.evaluate("document.getElementById('s1').style.display='none';"
                           "document.getElementById('s2').style.display='block'")
         tracker = forms.AnswerTracker()
-        self.assertFalse(flow.watch_for_thank_you(self.b, seconds=0.5, every=0.2, on_fields=tracker.see))
+        self.assertEqual(flow.watch_for_thank_you(self.b, seconds=0.5, every=0.2, on_fields=tracker.see), "timeout")
         with self.b.page() as page:
             page.evaluate("document.getElementById('why').value = 'Your payment platform.'")
         flow.watch_for_thank_you(self.b, seconds=0.5, every=0.2, on_fields=tracker.see)
@@ -1215,9 +1562,33 @@ Auf diesen Job bewerben</a></main>
 <label><input type="checkbox" name="t1"> Compulsory Internship</label>
 <label><input type="checkbox" name="t2"> Working Student</label></div></form></body></html>"""}))
         with self.b.page() as page:
-            labels = [f["label"] for f in forms.scan(page) if f["kind"] == "checkbox"]
-        self.assertEqual(labels, ["Which type of position are you applying for?: Compulsory Internship",
-                                  "Which type of position are you applying for?: Working Student"])
+            found = [f for f in forms.scan(page) if f["kind"] == "checkbox"]
+        self.assertEqual([f["label"] for f in found],
+                         ["Which type of position are you applying for?: Compulsory Internship",
+                          "Which type of position are you applying for?: Working Student"])
+        self.assertEqual([(f["question"], f["option"]) for f in found],
+                         [("Which type of position are you applying for?", "Compulsory Internship"),
+                          ("Which type of position are you applying for?", "Working Student")])
+
+    def test_a_yes_no_question_built_from_checkboxes_gets_one_tick(self):
+        data_dir = self.make_application()
+        self.b.open_url(write_pages(self.dir, {"f.html": """<html><body><form>
+<label for="fn">First name</label><input id="fn">
+<fieldset><legend>Do you have a valid work permit?*</legend>
+<label><input type="checkbox" id="y"> Yes</label><label><input type="checkbox" id="n"> No</label></fieldset>
+</form></body></html>"""}))
+        prof = profile_dir()
+        personal = json.loads((prof / "personal_information.json").read_text(encoding="utf-8"))
+        (prof / "personal_information.json").write_text(json.dumps({**personal, "sponsorship_needed": False}),
+                                                        encoding="utf-8")
+        report = forms.fill_open_page(self.b, job={"id": 7}, cfg={}, profile_dir=prof, data_dir=data_dir,
+                                      claude_run=self.fake_claude)
+        with self.b.page() as page:
+            self.assertEqual(page.evaluate("[document.getElementById('y').checked, document.getElementById('n').checked]"),
+                             [True, False])
+        self.assertIn(("Do you have a valid work permit?*: Yes", "yes"),
+                      [(f["label"], f["value"]) for f in report["filled"]])
+        self.assertEqual(report["left"], [])
 
 
     def test_custom_dropdowns_are_counted(self):

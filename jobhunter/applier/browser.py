@@ -47,6 +47,18 @@ def best_text(blocks):
     return max(texts, key=len, default="")[:MAX_TEXT]
 
 
+def tab_id(page):
+    """A tab's id in the browser: it stays the same from page to page and from site to site."""
+    try:
+        session = page.context.new_cdp_session(page)
+        try:
+            return session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+        finally:
+            session.detach()
+    except Exception:  # a tab that is closing
+        return ""
+
+
 def _answers(endpoint):
     """True when an Edge debugging port answers at `endpoint`."""
     try:
@@ -60,7 +72,10 @@ class HiretronBrowser:
     """One HIRETRON window. Applications run side by side in up to applier.browser_windows of them: window 1 uses
     applier.browser_port and data/applier/browser (the original profile and its logins), window n the n-1th port
     after it and data/applier/browser-n. Windows 2 and up take window 1's cookies (its logins) each time they open a
-    page while window 1 is open (applier.share_logins, on by default): log in once, in window 1."""
+    page while window 1 is open (applier.share_logins, on by default): log in once, in window 1.
+
+    Applications that run one after the other share a window, each in its own tabs: after begin(job id) this object
+    never reads or fills another job's tab, whichever tab the user has in front."""
 
     def __init__(self, cfg, data_dir, headless=False, port=None, window=1):
         a = (cfg or {}).get("applier") or {}
@@ -73,6 +88,10 @@ class HiretronBrowser:
         self.profile = Path(data_dir) / "applier" / ("browser" if self.window == 1 else f"browser-{self.window}")
         self.headless = headless
         self._proc = None
+        self.tab = ""         # the tab HIRETRON works in ("": the one the user looks at)
+        self.job = None       # the job it works for (begin)
+        self.others = set()   # tabs that were open before its run
+        self._notes = Path(data_dir) / "applier" / f"tabs-{self.window}.json"  # {tab id: job id}, for Resume
 
     @property
     def endpoint(self):
@@ -80,6 +99,37 @@ class HiretronBrowser:
 
     def is_running(self):
         return _answers(self.endpoint)
+
+    # ---------------------------------------------------------------- whose tab is whose
+    def begin(self, job_id, fresh=False):
+        """Work for one job from now on: page() and tabs() leave out the tabs noted for other jobs. fresh: a new run,
+        so every tab open now is something else's."""
+        self.job, self.tab = job_id, ""
+        open_now = set()
+        if fresh and self.is_running():
+            try:
+                with urllib.request.urlopen(self.endpoint + "/json/list", timeout=5) as r:
+                    open_now = {t["id"] for t in json.load(r) if t.get("type") == "page"}
+            except (OSError, ValueError):
+                pass
+        self.others = open_now if fresh else set()
+
+    def _noted(self):
+        try:
+            return json.loads(self._notes.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _own(self, pages):
+        """This job's tabs among the open ones; they are noted for Resume, closed ones forgotten."""
+        tabs, before = {tab_id(page): page for page in pages}, self._noted()
+        own = {tab: page for tab, page in tabs.items()
+               if tab not in self.others and before.get(tab, self.job) == self.job}
+        notes = {**{tab: job for tab, job in before.items() if tab in tabs}, **{tab: self.job for tab in own if tab}}
+        if notes != before:
+            self._notes.parent.mkdir(parents=True, exist_ok=True)
+            self._notes.write_text(json.dumps(notes), encoding="utf-8")
+        return list(own.values())
 
     def _takes_logins(self):
         return self.window > 1 and self.share_logins and self.first_endpoint != self.endpoint \
@@ -138,6 +188,7 @@ class HiretronBrowser:
                 self.take_logins()
                 self._go(url)
             self._wait_loaded()
+            self._work_in_front_tab()
             return
         self.take_logins()
         req = urllib.request.Request(self.endpoint + "/json/new?" + urllib.parse.quote(url, safe=":/?&=%#+@,;~"),
@@ -145,7 +196,19 @@ class HiretronBrowser:
         with urllib.request.urlopen(req, timeout=10) as r:
             target = json.load(r)
         urllib.request.urlopen(self.endpoint + "/json/activate/" + target["id"], timeout=5).close()
+        self.tab = target["id"]
         self._wait_loaded()
+        self._work_in_front_tab()
+
+    def _work_in_front_tab(self):
+        """HIRETRON goes on in the page it just opened, even when the user looks at another tab meanwhile."""
+        try:
+            with self.page() as p:
+                self.tab = tab_id(p)
+                if self.job is not None:
+                    self._own(p.context.pages)
+        except Exception:  # closed again at once: page() says so
+            pass
 
     def _go(self, url):
         try:
@@ -162,26 +225,45 @@ class HiretronBrowser:
             pass
 
     @contextmanager
-    def page(self):
-        """The tab the user is looking at, as a Playwright Page, for the duration of the `with` block."""
+    def _pages(self):
         if not self.is_running():
             raise BrowserError(NOT_RUNNING)
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
             browser = p.chromium.connect_over_cdp(self.endpoint)
-            pages = [pg for ctx in browser.contexts for pg in ctx.pages]
-            # Edge's own pages (new tab, sync dialog, settings) are never the page the user means
-            pages = [pg for pg in pages if not pg.url.startswith(INTERNAL)] or pages
-            if not pages:
-                raise BrowserError(NOT_RUNNING)
-            visible = []
-            for pg in pages:
-                try:
-                    if pg.evaluate("document.visibilityState") == "visible":
-                        visible.append(pg)
-                except Exception:
-                    pass
-            yield (visible or pages)[-1]
+            yield [pg for ctx in browser.contexts for pg in ctx.pages]
+
+    def _front_first(self, pages):
+        if self.job is not None:
+            pages = self._own(pages)
+        # Edge's own pages (new tab, sync dialog, settings) are never the page the user means
+        pages = [pg for pg in pages if not pg.url.startswith(INTERNAL)] or pages
+        if not pages:
+            raise BrowserError(NOT_RUNNING)
+        visible = []
+        for pg in pages:
+            try:
+                if pg.evaluate("document.visibilityState") == "visible":
+                    visible.append(pg)
+            except Exception:
+                pass
+        front = (visible or pages)[-1]
+        return [front] + [pg for pg in pages if pg is not front]
+
+    @contextmanager
+    def tabs(self):
+        """The open tabs as Playwright Pages for the duration of the `with` block, the one the user is looking at
+        first; never another job's (begin)."""
+        with self._pages() as pages:
+            yield self._front_first(pages)
+
+    @contextmanager
+    def page(self):
+        """The tab HIRETRON works in while it is open, else the one the user is looking at, as a Playwright Page for
+        the duration of the `with` block."""
+        with self._pages() as pages:
+            own = next((pg for pg in pages if tab_id(pg) == self.tab), None) if self.tab else None
+            yield own or self._front_first(pages)[0]
 
     def page_info(self):
         with self.page() as p:

@@ -125,6 +125,10 @@ const fmtTime = t => {
   return isNaN(d) ? t : d.toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
 };
 
+// applied_at: a time, or only a day when you typed it
+const appliedOn = t => new Date(t.length === 10 ? t + "T12:00" : t);
+const fmtApplied = t => t.length === 10 ? appliedOn(t).toLocaleDateString([], {dateStyle: "medium"}) : fmtTime(t);
+
 /* ================================================================ DISPLAY LABELS */
 // The words the page shows for stored values, in one place so every view uses the same terms.
 const LABELS = {
@@ -1046,6 +1050,7 @@ async function loadJobs(reset){
     if(ticket !== loadJobs.ticket) return;
     shown = reset ? d.jobs : shown.concat(d.jobs);
     if(reset) selected.clear();
+    d.jobs.forEach(takeRun);
     jobsTotal = d.total;
     renderTabs(d.counts);
     renderCount();
@@ -1190,9 +1195,7 @@ function ageBlock(j){
 
 /* ================================================================ JOB TILE */
 const ICON = {
-  save: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
   pass: '<path d="M18 6 6 18M6 6l12 12"/>',
-  back: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
 };
 function iconBtn(icon, label, onclick){
   const b = el("button", "btn icon quiet");
@@ -1202,8 +1205,7 @@ function iconBtn(icon, label, onclick){
   b.onclick = onclick;
   return b;
 }
-// The status moves offered from each status: [new status, button]. The tile shows Save / Not a fit as icons, the side
-// panel shows them all.
+// The status moves offered from each status, [new status, button]: beside Open posting on the tile, and in the side panel.
 const RESET = ["new", "Back to review"];
 const NEXT_STATUS = {
   new: [["interested", "Save"], ["applied", "Mark applied"], ["rejected", "Not a fit"]],
@@ -1213,10 +1215,15 @@ const NEXT_STATUS = {
   offer: [["interview", "Back to interview"]],
   rejected: [RESET],
 };
+const moveButtons = (j, cls) => (NEXT_STATUS[j.status] || NEXT_STATUS.new).map(([status, label]) => {
+  const b = el("button", cls, label);
+  b.onclick = () => setStatus([j.id], status);
+  return b;
+});
 const STATUS_CHIP = {interested: "primary", applied: "info", interview: "teal", offer: "offer", rejected: "muted"};
 const jobTitle = j => j.title || (String(j.sources || "").includes("email") ? "Role not named in the email" : "Untitled job");
-const hasApplied = j => !!j.applied_at || ["applied", "interview", "offer"].includes(j.status);
-const statusName = j => j.status === "rejected" && !j.applied_at ? "Not a fit" : labelOf("status", j.status);
+const hasApplied = j => j.applied_at != null || ["applied", "interview", "offer"].includes(j.status);  // "": day unknown
+const statusName = j => j.status === "rejected" && j.applied_at == null ? "Not a fit" : labelOf("status", j.status);
 
 // Chips are for exceptions only: what would stop you, and the status where a list mixes them
 function jobChips(j, all=false){
@@ -1300,14 +1307,9 @@ function jobTile(j){
   t.appendChild(fitNumber(j));
 
   const act = el("div", "tile-actions");
-  act.append(generateButton(j), openPostingLink(j));
-  const quick = el("div", "quick");
-  if(j.status === "new") quick.appendChild(iconBtn("save", "Save for later", () => setStatus([j.id], "interested")));
-  if(["new", "interested"].includes(j.status)) quick.appendChild(iconBtn("pass", "Not a fit", () => setStatus([j.id], "rejected")));
-  if(j.status === "rejected" && !j.applied_at) quick.appendChild(iconBtn("back", "Back to review", () => setStatus([j.id], "new")));
-  act.appendChild(quick);
+  act.append(generateButton(j), openPostingLink(j), ...moveButtons(j, "btn"));
   t.appendChild(act);
-  t.appendChild(progressSlot(j.id));
+  t.appendChild(progressSlot(j));
   return t;
 }
 
@@ -1341,271 +1343,203 @@ function renderJobs(){
   $("main").scrollTop = top;
 }
 
-const aiAppStates = new Map();
-
-function formatAiElapsed(ms){
-  const totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return mins > 0 ? `${mins}m ${String(secs).padStart(2, "0")}s` : `${secs}s`;
-}
-
-function clearAiAppTimers(st){
-  if(!st) return;
-  if(st.pollTimer){ clearInterval(st.pollTimer); st.pollTimer = null; }
-  if(st.tickTimer){ clearInterval(st.tickTimer); st.tickTimer = null; }
-}
-
-// Label + enabled state of a card's AI button for its application state (none / finished = ready to start).
-function applyAiButtonState(btn, st){
-  const [text, disabled] =
-    st && st.phase === "preparing" ? ["Preparing…", true] :
-    st && st.phase === "running" && st.ready ? ["Stop waiting for Submit", false] :
-    st && st.phase === "running" && st.queued ? ["Leave the line", false] :
-    st && st.phase === "running" ? ["Stop generating", false] :
-    st && st.phase === "stopping" ? ["Stopping…", true] :
-    ["Generate application", false];
-  btn.textContent = text;
-  btn.disabled = disabled;
-}
-
-// Resume: shown once the job has an application (or a run in this session); off while a run is working. A run
-// that only waits for Submit makes room for it.
-function applyResumeButtonState(btn, st){
-  btn.hidden = !(btn.dataset.hasApp === "1" || st);
-  btn.disabled = !!(st && (st.phase === "preparing" || st.phase === "stopping" || (st.phase === "running" && !st.ready)));
-}
-
-// Applications run side by side, one per HIRETRON window (applier.browser_windows): the card says which window, or
-// its place in line while every window is busy.
+/* ================================================================ APPLICATION RUNS (Generate application, Resume) */
+// job id -> its last run as the server tells it: `state` (flow.run_state: working, waiting, ready, ask, sent, failed,
+// stopped, done; or queued), running, window, stage, ready, message ... plus `busy` = the text while this page waits for
+// the server. The job list and the side panel bring `run` along, so a run is still there after a reload and in a second
+// tab. Runs work side by side, one per HIRETRON window (applier.browser_windows).
+const appRuns = new Map(), appTimers = new Map();
+const YOURS = ["ready", "waiting", "ask"];  // it is your turn
 const inLine = n => `Waiting for a free HIRETRON window (${n === 1 ? "next" : "#" + n + " in line"})`;
-const inWindow = (st, text) => st.window ? `Window ${st.window}: ${text}` : text;
 
-// Start a Claude application run for a card (Generate application or Resume) and follow its progress.
-async function startAiApp(j, makeBody, message, note){
-  const old = aiAppStates.get(j.id);
-  if(old) clearAiAppTimers(old);
-  const st = {
-    phase: "preparing",
-    startedAt: Date.now(),
-    finishedAt: null,
-    message: "Starting…",
-    pollTimer: null,
-    tickTimer: null,
-  };
-  aiAppStates.set(j.id, st);
-  document.querySelectorAll(`[data-job-card-id="${j.id}"] .fill-report-slot`).forEach(s => { s.innerHTML = ""; });
-  syncAiAppCardUI(j.id);
+function runText(run){
+  if(run.busy) return run.busy;
+  const text = {
+    queued: () => inLine(run.queued),
+    working: () => (run.stage || "Reading the job ad") + "…",
+    waiting: () => "Your turn: the application form is not open yet",
+    ready: () => run.running ? "Application filled. Check it, then move on or submit it yourself" : run.ready.message,
+    ask: () => run.later ? "Waiting until you have sent it" : "Did you send this application?",
+    sent: () => "Sent: marked as applied",
+    failed: () => run.message || "It stopped before it was done",
+    stopped: () => "Stopped",
+    done: () => run.ready ? run.ready.message : "CV and cover letter ready",
+  }[run.state]();
+  return run.running && run.window ? `Window ${run.window}: ${text}` : text;
+}
+function runTime(started){
+  const s = Math.max(0, Math.floor((Date.now() - new Date(started)) / 1000)), m = Math.floor(s / 60);
+  return m > 59 ? `${Math.floor(m / 60)} h ${m % 60} min` : m ? `${m} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+}
+setInterval(() => document.querySelectorAll("[data-run-started]").forEach(e => {
+  e.textContent = runTime(e.dataset.runStarted);
+}), 1000);
+
+function setRun(j, run){
+  if(run) appRuns.set(j.id, run); else appRuns.delete(j.id);
+  document.querySelectorAll(`[data-job-card-id="${j.id}"]`).forEach(card => {  // its tile and the side panel
+    const generate = card.querySelector(".ai-app-btn"), resume = card.querySelector(".ai-app-resume-btn");
+    if(generate) labelGenerate(generate, run);
+    if(resume) labelResume(resume, run);
+    card.querySelector(".ai-app-progress-slot")?.replaceChildren(...runNote(j));
+    card.querySelector(".fill-report-slot")?.replaceChildren(...runReport(j));
+  });
+}
+// The run that came along with a job (list, panel). What this page is doing with it right now knows better.
+function takeRun(j){
+  const cur = appRuns.get(j.id);
+  if(appTimers.has(j.id) || (cur && cur.busy)) return;
+  if(j.run) appRuns.set(j.id, j.run);
+  else if(cur && !["sent", "stopped"].includes(cur.state)) appRuns.delete(j.id);
+  if(j.run && j.run.running) followRun(j);
+}
+// Ask the server every 2 seconds until the run has ended; a dashboard that restarts meanwhile takes the run over
+function followRun(j){
+  clearInterval(appTimers.get(j.id));
+  appTimers.set(j.id, setInterval(async () => {
+    let run;
+    try { run = await api("/api/job/generate/status?id=" + j.id); } catch(e){ return; }
+    const cur = appRuns.get(j.id) || {};
+    if(cur.busy || !appTimers.has(j.id)) return;
+    if(!run.running) unfollowRun(j);
+    if(!run.found) return setRun(j, null);
+    if(cur.later && cur.ask === run.ask) run.later = true;  // "Not yet" holds until the form is gone again
+    if(JSON.stringify(run) === JSON.stringify(cur)) return;
+    setRun(j, run);
+    if(run.state === "sent"){
+      toast("Submitted: the job is marked as applied");
+      statusChanged([j.id], "applied");
+    } else if(run.state === "failed") toast(run.message, true);
+    else if(run.ready && JSON.stringify(run.ready) !== JSON.stringify(cur.ready)) toast(run.ready.message);
+  }, 2000));
+}
+function unfollowRun(j){
+  clearInterval(appTimers.get(j.id));
+  appTimers.delete(j.id);
+}
+
+// Generate application, or Resume: Claude fills what is missing on the page open in the HIRETRON window (no new CV)
+async function startApplication(j, resume=false){
+  unfollowRun(j);
+  setRun(j, {busy: "Starting…"});
+  openJob(j);  // its progress and what is left for you show there
   try {
-    const started = await api("/api/job/generate", {id: j.id, ...(await makeBody())});
-    st.phase = "running";
-    st.startedAt = Date.now();
-    st.queued = started.queued || 0;
-    st.window = started.window || 0;
-    st.message = st.queued ? inLine(st.queued) : inWindow(st, message);
-    syncAiAppCardUI(j.id);
-    toast(st.queued ? inLine(st.queued) : note);
-    startAiAppPolling(j);
+    const body = resume ? {resume: true}  // else the stored ad; HIRETRON reads the full one from the job page
+      : {description: String((await api("/api/job?id=" + j.id)).description || "").trim()};
+    runStarted(j, await api("/api/job/generate", {id: j.id, ...body}), resume ? "Filling the open page" : "");
   } catch(e){
-    clearAiAppTimers(st);
-    st.phase = "failed";
-    st.finishedAt = Date.now();
-    st.message = "Failed: " + e.message;
-    syncAiAppCardUI(j.id);
+    const run = await api("/api/job/generate/status?id=" + j.id).catch(() => null);
+    if(run && run.running){  // started in another tab
+      setRun(j, run);
+      followRun(j);
+    } else setRun(j, {state: "failed", message: e.message, resume});
     toast(e.message, true);
   }
 }
-
-// Every place the job shows: its tile and the side panel.
-function syncAiAppCardUI(jobId){
-  const st = aiAppStates.get(jobId);
-  document.querySelectorAll(`[data-job-card-id="${jobId}"]`).forEach(card => {
-    const btn = card.querySelector(".ai-app-btn");
-    if(btn) applyAiButtonState(btn, st);
-    const resume = card.querySelector(".ai-app-resume-btn");
-    if(resume) applyResumeButtonState(resume, st);
-    const slot = card.querySelector(".ai-app-progress-slot");
-    if(slot){
-      slot.innerHTML = "";
-      const bar = buildAiAppProgressEl(jobId, st);
-      if(bar) slot.appendChild(bar);
-    }
-  });
+function runStarted(j, answer, stage=""){
+  setRun(j, {running: true, state: answer.queued ? "queued" : "working", queued: answer.queued, window: answer.window,
+             stage, started: new Date().toISOString()});
+  followRun(j);
 }
-
-function buildAiAppProgressEl(jobId, st){
-  if(!st) return null;
-  const phaseClass = {
-    preparing: "is-working",
-    running: "is-working",
-    stopping: "is-stopping",
-    finished: "is-finished",
-    stopped: "is-stopped",
-    failed: "is-failed",
-  }[st.phase] || "";
-  const wrap = el("div", `ai-app-progress ${phaseClass}`.trim());
-  const head = el("div", "ai-app-progress-head");
-  const label = el("span", "", st.message || "Application");
-  const meta = el("span", "ai-app-progress-meta");
-  if(st.startedAt){
-    const end = st.finishedAt || Date.now();
-    meta.appendChild(el("span", "", formatAiElapsed(end - st.startedAt)));
+async function stopApplication(j){
+  const run = appRuns.get(j.id);
+  unfollowRun(j);
+  setRun(j, {...run, busy: "Stopping…"});
+  try {
+    const answer = await api("/api/job/generate/cancel", {id: j.id});
+    setRun(j, answer.cancelled ? {state: "stopped"} : await api("/api/job/generate/status?id=" + j.id));
+  } catch(e){
+    setRun(j, run);
+    followRun(j);
+    toast("Could not stop it: " + e.message, true);
   }
-  if(["finished", "stopped", "failed"].includes(st.phase)){
-    const dismiss = el("button", "ai-app-progress-dismiss", "×");
-    dismiss.type = "button";
-    dismiss.title = "Dismiss";
-    dismiss.onclick = () => {
-      clearAiAppTimers(aiAppStates.get(jobId));
-      aiAppStates.delete(jobId);
-      syncAiAppCardUI(jobId);
-    };
-    meta.appendChild(dismiss);
-  }
-  head.appendChild(label);
-  head.appendChild(meta);
-  wrap.appendChild(head);
-
-  const track = el("div", "ai-app-progress-track");
-  track.appendChild(el("div", "ai-app-progress-bar"));
-  wrap.appendChild(track);
-  return wrap;
 }
-
-function startAiAppPolling(j){
-  const st = aiAppStates.get(j.id);
-  if(!st) return;
-  clearAiAppTimers(st);
-  st.tickTimer = setInterval(() => {
-    const cur = aiAppStates.get(j.id);
-    if(!cur || cur.phase !== "running") return;
-    syncAiAppCardUI(j.id);
-  }, 1000);
-  st.pollTimer = setInterval(async () => {
-    const cur = aiAppStates.get(j.id);
-    if(!cur || cur.phase !== "running") return;
-    try {
-      const status = await api("/api/job/generate/status?id=" + j.id);
-      const latest = aiAppStates.get(j.id);
-      if(!latest || latest.phase !== "running") return;
-      if(status.running && status.queued){
-        latest.queued = status.queued;
-        latest.message = inLine(status.queued);
-        syncAiAppCardUI(j.id);
-        return;
-      }
-      if(latest.queued){  // a window freed up: the run starts now
-        latest.queued = 0;
-        latest.startedAt = Date.now();
-      }
-      if(status.window) latest.window = status.window;
-      // READY again: HIRETRON filled the page the user moved on to (it never clicks Next or Submit itself)
-      if(status.running && status.ready && JSON.stringify(status.ready) !== JSON.stringify(latest.ready || null)){
-        const nextPage = !!latest.ready;
-        latest.ready = status.ready;
-        latest.message = inWindow(latest, nextPage ? "Next page filled – check it, then move on or submit"
-                                                   : "Application filled – ready to submit");
-        toast(nextPage ? "Next page filled: check it, then click Next or Submit yourself"
-                       : status.ready.message || "Application filled – ready to submit");
-        renderReadySlot(j.id);
-        syncAiAppCardUI(j.id);
-      } else if(status.running && !latest.ready){
-        latest.message = inWindow(latest, (status.stage || "Reading the job ad") + "…");
-        syncAiAppCardUI(j.id);
-      }
-      if(!status.running){
-        clearAiAppTimers(latest);
-        latest.finishedAt = Date.now();
-        if(!status.found){
-          latest.phase = "failed";
-          latest.message = "Stopped: status unavailable";
-          toast("Application generation stopped unexpectedly", true);
-        } else if(status.exit_code === 0){
-          latest.phase = "finished";
-          if(status.applied){
-            latest.message = "Submitted: marked as applied";
-            toast("Submitted: the job is marked as applied");
-            j.status = "applied";
-            statusChanged([j.id], "applied");
-          } else if(status.ready){
-            latest.ready = status.ready;
-            latest.message = inWindow(latest, "Application filled – ready to submit");
-          } else {
-            latest.message = "Résumé and cover letter ready";
-            toast("Application ready: résumé and cover letter saved");
-          }
-          renderReadySlot(j.id);
-        } else {
-          // the last line main.py apply printed usually says why (Claude error, build error ...)
-          const lines = String(status.output || "").split("\n").filter(Boolean);
-          latest.phase = "failed";
-          latest.message = `Failed (exit code ${status.exit_code})` +
-            (lines.length ? ": " + lines[lines.length - 1] : "");
-          toast(lines.length ? "Application generation failed:\n" + lines.join("\n") : latest.message, true);
-        }
-        syncAiAppCardUI(j.id);
-      }
-    } catch(e){
-      const latest = aiAppStates.get(j.id);
-      if(!latest) return;
-      clearAiAppTimers(latest);
-      latest.finishedAt = Date.now();
-      latest.phase = "failed";
-      latest.message = "Failed: " + e.message;
-      syncAiAppCardUI(j.id);
-    }
-  }, 2000);
+async function sentIt(j){
+  try {
+    const {before} = await api("/api/job/sent", {id: j.id});
+    unfollowRun(j);
+    setRun(j, null);
+    undoToast("Marked as applied", before);
+    statusChanged([j.id], "applied");
+  } catch(e){ toast(e.message, true); }
+}
+async function dismissRun(j){
+  setRun(j, null);
+  await api("/api/job/run/dismiss", {id: j.id}).catch(e => toast(e.message, true));
 }
 
 // Generate application on a tile or in the side panel. While a run works the same button stops it.
+function labelGenerate(btn, run){
+  btn.textContent = !run || !(run.busy || run.running) ? "Generate application" : run.busy
+    || (run.state === "queued" ? "Leave the line" : YOURS.includes(run.state) ? "Stop waiting for Submit" : "Stop generating");
+  btn.disabled = !!(run && run.busy);
+}
 function generateButton(j){
   // orange only while there is something to apply to
   const b = el("button", `btn ${hasApplied(j) ? "outline" : "primary"} ai-app-btn`);
-  applyAiButtonState(b, aiAppStates.get(j.id));
-  b.onclick = async () => {
-    const cur = aiAppStates.get(j.id);
-    if(!cur || cur.phase !== "running"){
-      openJob(j);  // its progress and what is left for you show there
-      await startAiApp(j, async () => {
-        const detail = await api("/api/job?id=" + j.id);
-        return {description: String(detail.description || "").trim()};  // the flow reads the full ad from the job page
-      }, "Reading the job ad…", "Generating application…");
-      return;
-    }
-    clearAiAppTimers(cur);
-    const wasQueued = !!cur.queued;
-    cur.phase = "stopping";
-    cur.message = "Stopping…";
-    syncAiAppCardUI(j.id);
-    try {
-      const result = await api("/api/job/generate/cancel", {id: j.id});
-      cur.phase = "stopped";
-      cur.message = !result.cancelled ? "Nothing was running" : wasQueued ? "Left the line" : "Stopped";
-      toast(cur.message);
-    } catch(e){
-      cur.phase = "failed";
-      cur.message = "Could not stop cleanly: " + e.message;
-      toast(e.message, true);
-    }
-    cur.finishedAt = Date.now();
-    syncAiAppCardUI(j.id);
-  };
+  labelGenerate(b, appRuns.get(j.id));
+  b.onclick = () => (appRuns.get(j.id) || {}).running ? stopApplication(j) : startApplication(j);
   return b;
 }
-// Resume: Claude fills what is missing on the page open in the HIRETRON window, with the CV already made
+// Resume: shown once the job has an application; a run that only waits for you makes room for it
+function labelResume(btn, run){
+  btn.hidden = !(btn.dataset.hasApp || run);
+  btn.disabled = !!run && !!(run.busy || (run.running && !YOURS.includes(run.state)));
+}
 function resumeButton(j){
   const b = el("button", "btn ai-app-resume-btn", "Resume");
   b.title = "Claude checks the page open in the HIRETRON window and fills what is missing there (no new CV) and on the "
     + "next pages, then waits for your Submit. It never sends the application";
   b.dataset.hasApp = j.has_application ? "1" : "";
-  b.onclick = () => startAiApp(j, async () => ({resume: true}),
-    "Filling the open page…", "Resume: Claude checks the page open in the HIRETRON window…");
-  applyResumeButtonState(b, aiAppStates.get(j.id));
+  b.onclick = () => startApplication(j, true);
+  labelResume(b, appRuns.get(j.id));
   return b;
 }
-function progressSlot(jobId){
-  const slot = el("div", "ai-app-progress-slot"), bar = buildAiAppProgressEl(jobId, aiAppStates.get(jobId));
-  if(bar) slot.appendChild(bar);
+
+// What the run is doing or asking, with its answers: [] or [element]
+function runNote(j){
+  const run = appRuns.get(j.id);
+  if(!run) return [];
+  const yours = !run.busy && YOURS.includes(run.state), works = run.busy || (run.running && !yours);
+  const box = el("div", "ai-app-progress " + (works ? "is-working" : yours ? "is-yours" : "is-" + run.state));
+  const head = el("div", "ai-app-progress-head"), meta = el("span", "ai-app-progress-meta");
+  head.append(el("span", "", runText(run)), meta);
+  box.appendChild(head);
+  if(run.running && run.started && !run.busy){
+    const time = el("span", "", runTime(run.started));
+    time.dataset.runStarted = run.started;
+    meta.appendChild(time);
+  }
+  if(!run.running && !run.busy){
+    const x = el("button", "ai-app-progress-dismiss", "×");
+    x.setAttribute("aria-label", x.title = "Dismiss");
+    x.onclick = () => dismissRun(j);
+    meta.appendChild(x);
+  }
+  if(works){
+    const track = el("div", "ai-app-progress-track");
+    track.appendChild(el("div", "ai-app-progress-bar"));
+    box.appendChild(track);
+  }
+  const answers = run.busy ? [] : yours && run.state === "ask" && !run.later ? [
+    ["Yes, I sent it", () => sentIt(j), "primary"],
+    run.running ? ["Not yet", () => setRun(j, {...run, later: true})] : ["No, resume it", () => startApplication(j, true)],
+  ] : yours ? [["I sent it", () => sentIt(j)]]
+    : run.state === "failed" ? [["Try again", () => startApplication(j, !!run.resume)]] : [];
+  if(answers.length){
+    const row = el("div", "ai-app-answers");
+    answers.forEach(([label, act, cls]) => {
+      const b = el("button", "btn sm " + (cls || ""), label);
+      b.onclick = act;
+      row.appendChild(b);
+    });
+    box.appendChild(row);
+  }
+  return [box];
+}
+function progressSlot(j){
+  const slot = el("div", "ai-app-progress-slot");
+  slot.append(...runNote(j));
   return slot;
 }
 
@@ -1662,6 +1596,7 @@ async function openJob(j, auto=false){
     const r = await api("/api/job?id=" + j.id);
     if(!panelJob || panelJob.id !== j.id) return;  // another job was opened meanwhile
     panelJob = Object.assign(j, {status: r.status, has_application: r.has_application, applied_at: r.applied_at});
+    takeRun(r);
     renderPanel(r);
     P.dataset.loaded = String(j.id);
   } catch(e){
@@ -1693,16 +1628,18 @@ function renderPanel(r){
   }
   P.appendChild(main);
   const moves = el("div", "btn-row");
-  (NEXT_STATUS[r.status] || NEXT_STATUS.new).forEach(([s, label]) => {
-    const b = el("button", "btn sm", label);
-    b.onclick = () => setStatus([r.id], s);
-    moves.appendChild(b);
-  });
+  moves.append(...moveButtons(r, "btn sm"));
   P.appendChild(moves);
-  P.appendChild(progressSlot(r.id));
-  const report = el("div", "fill-report-slot"), run = aiAppStates.get(r.id);
-  if(run && run.ready) renderReady(report, r.id, run.ready);
+  P.appendChild(progressSlot(r));
+  const report = el("div", "fill-report-slot");
+  report.append(...runReport(r));
   P.appendChild(report);
+
+  if(["applied", "interview", "offer"].includes(r.status)){
+    const next = el("div", "panel-sec open-items");
+    next.append(el("h3", "", "Next"), ...openItems(r, true));
+    P.appendChild(next);
+  }
 
   const facts = el("div", "panel-sec");
   const chips = el("div", "chips-row");
@@ -1711,7 +1648,7 @@ function renderPanel(r){
   if(r.ai_reason) facts.appendChild(el("p", "", (r.ai_fit != null ? `Fit ${r.ai_fit}: ` : "") + r.ai_reason));
   const src = (r.sources || "").split(",").map(s => s.trim()).filter(Boolean).map(sourceLabel);
   const lines = [
-    [r.applied_at ? "Applied" : "", fmtTime(r.applied_at)],
+    [hasApplied(r) ? "Applied" : "", appliedDay(r)],
     ["Language", `Ad in ${labelOf("language", r.detected_language)}, German ` + (r.ai_german
       ? labelOf("ai_german", r.ai_german) + (r.german_reason ? `. Word check: ${r.german_reason}` : "")  // as the tag: the AI first
       : labelOf("german", r.german_required) + (r.german_reason ? ` (${r.german_reason})` : ""))],
@@ -1719,14 +1656,15 @@ function renderPanel(r){
     [(r.skills || []).length ? "Skills" : "", (r.skills || []).join(", ")],
   ].filter(([k, v]) => k && v);
   const dl = el("dl", "lines");
-  lines.forEach(([k, v]) => { dl.append(el("dt", "", k), el("dd", "", v)); });
+  lines.forEach(([k, v]) => { dl.append(el("dt", "", k), v instanceof Node ? v : el("dd", "", v)); });
   facts.appendChild(dl);
   P.appendChild(facts);
 
-  if((r.emails || []).length){
+  const emails = mailsOf(r);
+  if(emails.length){
     const sec = el("div", "panel-sec");
-    sec.appendChild(el("h3", "", `Emails (${r.emails.length})`));
-    r.emails.forEach(e => sec.appendChild(emailItem(e)));
+    sec.appendChild(el("h3", "", `Emails (${emails.length})`));
+    emails.forEach(e => sec.appendChild(emailItem(e)));
     P.appendChild(sec);
   }
 
@@ -1762,6 +1700,44 @@ function renderPanel(r){
   P.appendChild(why);
 }
 
+// The day you applied, to correct: HIRETRON does not see what you send outside it
+function appliedDay(r){
+  const dd = el("dd", "", r.applied_at ? fmtApplied(r.applied_at) : "Date unknown");
+  const edit = el("button", "link", r.applied_at ? "Change" : "Set date");
+  edit.onclick = () => {
+    const day = el("input"), save = el("button", "btn sm", "Save date");
+    day.type = "date";
+    day.max = localYMD(new Date());
+    day.value = r.applied_at ? localYMD(appliedOn(r.applied_at)) : "";
+    day.setAttribute("aria-label", "Day you applied");
+    save.onclick = () => change("/api/applied-date", {id: r.id, date: day.value}, day.value ? "Date saved" : "Date removed");
+    day.onkeydown = e => { if(e.key === "Enter") save.click(); };
+    dd.replaceChildren(day, save);
+    dd.className = "day-edit";
+    day.focus();
+  };
+  dd.append(" ", edit);
+  return dd;
+}
+function refreshPanel(id){
+  if(!panelJob || panelJob.id !== id) return;
+  $("panel").dataset.loaded = "";
+  openJob(panelJob, true);
+}
+// After a change of its details: the panel and the card on the Pipeline page
+function reloadJob(id){
+  if(currentView === "pipeline") loadPipeline();
+  refreshPanel(id);
+}
+// A change the server can undo: it answers `before`
+async function change(path, body, text){
+  try {
+    const {before} = await api(path, body);
+    undoToast(text, before);
+    before.forEach(b => reloadJob(b.id));
+  } catch(e){ toast(e.message, true); }
+}
+
 function notesBox(r){
   const sec = el("div", "panel-sec");
   sec.appendChild(el("h3", "", "Notes"));
@@ -1793,8 +1769,10 @@ const LEFT_REASON = {sensitive: "personal question: answer it yourself", consent
   choice: "choice: pick it yourself", "no answer": "no answer", file: "other file: upload it yourself",
   "could not fill": "could not fill"};
 
-function renderFillReport(slot, r){
-  slot.innerHTML = "";
+// What HIRETRON filled on the page and what it left for you: [] or [element]
+function runReport(j){
+  const r = (appRuns.get(j.id) || {}).ready;
+  if(!r) return [];
   const box = el("section", "fill-report");
   box.appendChild(el("div", "fill-report-msg", r.message || ""));
   if((r.filled || []).length){
@@ -1808,22 +1786,10 @@ function renderFillReport(slot, r){
     box.appendChild(el("h5", "", `Left for you (${r.left.length})`));
     for(const f of r.left) box.appendChild(el("div", "fill-line left", `${f.label} · ${LEFT_REASON[f.reason] || f.reason}`));
   }
-  slot.appendChild(box);
-}
-
-function renderReady(slot, jobId, r){
-  renderFillReport(slot, {...r, message: "Application filled – ready to submit. " + (r.message || "")});
-  const box = slot.querySelector(".fill-report");
   const folder = el("button", "btn sm", "Open folder");
-  folder.onclick = () => openFolder({id: jobId});
-  if(box) box.appendChild(folder);
-}
-
-function renderReadySlot(jobId){
-  const st = aiAppStates.get(jobId);
-  if(!st || !st.ready) return;
-  document.querySelectorAll(`[data-job-card-id="${jobId}"] .fill-report-slot`)
-    .forEach(slot => renderReady(slot, jobId, st.ready));
+  folder.onclick = () => openFolder(j);
+  box.appendChild(folder);
+  return [box];
 }
 
 async function openFolder(j){
@@ -1834,6 +1800,16 @@ async function openFolder(j){
 }
 
 /* ================================================================ STATUS CHANGES */
+// A message with Undo: `before` = the server's answer to the change (/api/status puts it back)
+function undoToast(text, before){
+  toast(text, false, {label: "Undo", run: async () => {
+    try {
+      await api("/api/status", {restore: before});
+      if(currentView === "pipeline") loadPipeline(); else loadJobs(true);
+      before.forEach(b => refreshPanel(b.id));
+    } catch(e){ toast(e.message, true); }
+  }});
+}
 async function setStatus(ids, s){
   let before;
   try {
@@ -1843,12 +1819,7 @@ async function setStatus(ids, s){
   }
   const what = {interested: "Saved", applied: "Marked as applied", new: "Back in To review", interview: "Moved to Interview",
                 offer: "Moved to Offer", rejected: currentView === "pipeline" ? "Moved to Rejected" : "Moved to Not a fit"}[s];
-  toast(ids.length > 1 ? `${what}: ${ids.length} jobs` : what, false, {label: "Undo", run: async () => {
-    try {
-      await api("/api/status", {restore: before});
-      if(currentView === "pipeline") loadPipeline(); else loadJobs(true);
-    } catch(e){ toast(e.message, true); }
-  }});
+  undoToast(ids.length > 1 ? `${what}: ${ids.length} jobs` : what, before);
   statusChanged(ids, s);
 }
 
@@ -2527,13 +2498,10 @@ async function manualApply(){
     maReset();
     $("ma-url").value = "";
     $("ma-dialog").close();
-    aiAppStates.set(r.job_id, {phase: "running", startedAt: Date.now(), finishedAt: null,
-                               message: "Reading the job ad…", pollTimer: null, tickTimer: null});
+    runStarted({id: r.job_id}, r);
     openList("interested");
     if(currentView === "jobs") await loadJobs(true); else switchView("jobs");
     openJob(shown.find(j => j.id === r.job_id) || {id: r.job_id, status: "interested"});
-    startAiAppPolling({id: r.job_id, status: "interested"});
-    toast("Generating application…");
   } catch(e){
     toast(e.message, true);
   } finally {
@@ -2551,7 +2519,9 @@ $("ma-url").addEventListener("input", () => { if(maNeed.length) maReset(); });  
 // /api/pipeline: the applications per stage with their emails (jobhunter/mailwatch.py reads them, read only)
 const PL_COLUMNS = [["applied", "Applied"], ["interview", "Interview"], ["offer", "Offer"], ["rejected", "Rejected"]];
 const MAIL_KIND = {confirmation: ["Confirmed", "good"], update: ["Update", "info"], interview: ["Interview", "teal"],
-                   assessment: ["Test", "warn"], offer: ["Offer", "offer"], rejection: ["Rejected", "muted"]};
+                   assessment: ["Test", "warn"], offer: ["Offer", "offer"], rejection: ["Rejected", "muted"],
+                   my_reply: ["You replied", "muted"], my_application: ["You applied", "info"]};
+const mailsOf = j => (j.emails || []).filter(e => e.kind !== "manual");  // manual: a date you set on the card
 let plPoll = null;
 const fmtDay = t => {
   const d = new Date(t);
@@ -2562,10 +2532,12 @@ const fmtWhen = t => {
   return isNaN(d) ? (t || "") : d.toLocaleString([], {weekday: "short", day: "numeric", month: "short",
                                                      hour: "numeric", minute: "2-digit"});
 };
+const daysUntil = at => Math.round((new Date(at.getFullYear(), at.getMonth(), at.getDate()) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+const inDays = n => n === 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`;
 // text with its web links clickable (meeting links), built without innerHTML
 function linkify(text, cls){
   const box = el("div", cls);
-  String(text).split(/(https?:\/\/[^\s,;]+)/).forEach((part, i) => {
+  String(text).split(/(https?:\/\/[^\s,;]*[^\s,;.)\]])/).forEach((part, i) => {  // not the ")" around a link
     if(!part) return;
     if(i % 2){
       const a = el("a", "", part.length > 48 ? part.slice(0, 45) + "…" : part);
@@ -2576,12 +2548,78 @@ function linkify(text, cls){
   return box;
 }
 
+function mailLink(url, label, cls){
+  const a = el("a", cls, label);
+  a.href = safeUrl(url);
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+// What is open for an application (mailwatch.open_items): the next interview or test, and what you still have to do.
+// `edit` (side panel): the date can be changed, removed or added, for what was arranged on the phone.
+function openItems(j, edit=false){
+  const out = [], ev = j.next_event;
+  if(ev){
+    const at = new Date(ev.event_at), box = el("div", "event"), test = ev.kind === "assessment";
+    box.appendChild(el("b", "", fmtWhen(ev.event_at)));
+    box.appendChild(el("div", "", (test ? "Test " : "Interview ") + (at < new Date() ? "now" : inDays(daysUntil(at)))));
+    const where = [ev.location, ev.contact].filter(Boolean).join(", ");
+    if(where) box.appendChild(linkify(where, "small"));
+    const row = el("div", "btn-row");
+    if(ev.link) row.appendChild(mailLink(ev.link, test ? "Open test" : "Join call", "btn primary sm"));
+    if(edit) row.append(textButton("Change date", () => box.replaceWith(dateForm(j))),
+      textButton("Remove date", () => change("/api/job/date", {id: j.id, at: ""}, "Date removed")));
+    if(row.children.length) box.appendChild(row);
+    out.push(box);
+  }
+  (j.tasks || []).forEach(t => {
+    const box = el("div", "task");
+    box.appendChild(el("b", "", t.next_step));
+    if(t.deadline){
+      const day = appliedOn(t.deadline), n = daysUntil(day);
+      box.appendChild(el("div", n < 0 ? "muted" : "due", n < 0 ? "Was due " + fmtDay(day) : "Due " + (n > 14 ? fmtDay(day) : inDays(n))));
+    }
+    const row = el("div", "btn-row");
+    if(t.link) row.appendChild(mailLink(t.link, "Open link", "btn sm"));
+    row.appendChild(textButton("Done", () => change("/api/job/task", {message_id: t.message_id}, "Done")));
+    box.appendChild(row);
+    out.push(box);
+  });
+  if(edit && !ev){
+    const add = textButton("Add interview date", () => add.replaceWith(dateForm(j)));
+    out.push(add);
+  }
+  return out;
+}
+function textButton(label, act){
+  const b = el("button", "btn sm", label);
+  b.onclick = act;
+  return b;
+}
+function dateForm(j){
+  const form = el("div", "date-form"), at = el("input"), link = el("input"), ev = j.next_event || {};
+  at.type = "datetime-local";
+  at.setAttribute("aria-label", "Day and time");
+  if(ev.event_at){
+    const d = new Date(ev.event_at), two = n => String(n).padStart(2, "0");
+    at.value = `${localYMD(d)}T${two(d.getHours())}:${two(d.getMinutes())}`;
+  }
+  link.type = "url";
+  link.value = ev.link || "";
+  link.placeholder = "Link to join (if there is one)";
+  link.setAttribute("aria-label", "Link to join");
+  const save = textButton("Save", () => at.value ? change("/api/job/date", {id: j.id, at: at.value, link: link.value.trim()}, "Date saved")
+    : toast("Pick a day and a time", true));
+  form.append(at, link, save, textButton("Cancel", () => refreshPanel(j.id)));
+  return form;
+}
+
 function renderMailStatus(m){
   const p = $("pl-mail"), btn = $("pl-check");
   let line = m.running ? (m.message || "Reading your Outlook mail…")
     : !m.enabled ? "Mail checks are off (mail.enabled in config.yaml)."
     : (m.checked ? "Mail checked " + fmtTime(m.checked) : "Mail not checked yet")
-      + (m.error ? " · last check failed: " + m.error : "");
+      + (m.error ? `. The last check failed (${m.error}).` + (m.next ? " Next try " + fmtTime(m.next) : "") : "");
   p.textContent = line;
   p.classList.toggle("err", !!m.error && !m.running);
   btn.disabled = !!m.running || !m.enabled;
@@ -2618,8 +2656,8 @@ async function loadPipeline(){
     board.innerHTML = "";
     PL_COLUMNS.forEach(([k, label]) => {
       const jobs = d.columns[k] || [];
-      if(k === "interview"){  // the next interview first
-        const at = j => j.next_event ? new Date(j.next_event.event_at).getTime() : Infinity;
+      if(k === "interview"){  // the next interview first, then what waits for you
+        const at = j => j.next_event ? new Date(j.next_event.event_at).getTime() : (j.tasks || []).length ? 8e15 : 9e15;
         jobs.sort((a, b) => at(a) - at(b));
       }
       const col = el("div", "pl-col");
@@ -2650,11 +2688,10 @@ function emailItem(e, from=false){
   if(e.event_at) item.appendChild(el("div", "", fmtWhen(e.event_at)));
   const where = [e.location, e.contact].filter(Boolean).join(", ");
   if(where) item.appendChild(linkify(where, "muted"));
-  if(e.web_link){
-    const a = el("a", "", "Open in Outlook");
-    a.href = safeUrl(e.web_link); a.target = "_blank"; a.rel = "noopener noreferrer";
-    item.appendChild(a);
-  }
+  const links = el("div", "facts");
+  if(e.web_link) links.appendChild(mailLink(e.web_link, "Open in Outlook"));
+  if(e.link) links.appendChild(mailLink(e.link, "Open link"));
+  item.appendChild(links);
   return item;
 }
 
@@ -2668,7 +2705,7 @@ function renderUnmatched(list){
 }
 
 function pipelineTile(j){
-  const emails = j.emails || [];
+  const emails = mailsOf(j);
   const card = el("article", "tile pl" + (j.status === "rejected" ? " dim" : ""));
   card.dataset.jobCardId = j.id;
   card.onclick = e => { if(!e.target.closest("button, a") && !String(getSelection())) openJob(j); };
@@ -2677,32 +2714,13 @@ function pipelineTile(j){
   card.appendChild(title);
   const facts = el("div", "facts");
   facts.appendChild(el("b", "company", j.company || "Unknown company"));
-  if(j.applied_at){
-    const days = daysAgo(new Date(j.applied_at));
-    const when = el("span", "", "Applied " + (days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`));
-    when.title = fmtTime(j.applied_at);
-    facts.appendChild(when);
-  }
+  const days = j.applied_at ? daysAgo(appliedOn(j.applied_at)) : null;
+  const when = el("span", "", "Applied" + (days === null ? ", date unknown" : days === 0 ? " today" : days === 1 ? " yesterday" : ` ${days} days ago`));
+  if(j.applied_at) when.title = fmtApplied(j.applied_at);
+  facts.appendChild(when);
   card.appendChild(facts);
 
-  const ev = j.status !== "rejected" && j.next_event;  // the next interview or test still to come
-  if(ev){
-    const box = el("div", "event");
-    box.appendChild(el("b", "", fmtWhen(ev.event_at)));
-    box.appendChild(el("div", "", ev.kind === "assessment" ? "Test" : "Interview"));
-    const where = [ev.location, ev.contact].filter(Boolean).join(", ");
-    if(where) box.appendChild(linkify(where, "small"));
-    card.appendChild(box);
-  }
-  if(j.status !== "rejected"){
-    const deadline = emails.map(e => e.deadline).find(Boolean);  // newest email first: "2026-12-19 what is due"
-    if(deadline){
-      const past = /^\d{4}-\d\d-\d\d/.test(deadline) && deadline.slice(0, 10) < localYMD(new Date());
-      card.appendChild(el("div", past ? "muted small" : "due", (past ? "Was due " : "Due ") + deadline));
-    }
-    const step = emails.map(e => e.next_step).find(Boolean);
-    if(step) card.appendChild(el("p", "reason", "Next: " + step));
-  }
+  card.append(...openItems(j));
   const last = el("div", "email-head");
   if(emails.length){
     const [lbl, cls] = MAIL_KIND[emails[0].kind] || [emails[0].kind, "muted"];

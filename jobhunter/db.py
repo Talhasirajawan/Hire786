@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -55,8 +56,9 @@ CREATE TABLE IF NOT EXISTS mail_events(
 CREATE INDEX IF NOT EXISTS idx_mail_job ON mail_events(job_id);
 """
 MAIL_COLUMNS = ("message_id", "job_id", "received", "sender", "subject", "kind", "company", "title", "summary",
-                "next_step", "event_at", "location", "contact", "deadline", "web_link", "checked_at")
-# statuses that mean the application was sent (jobs.applied_at is stamped when a job first reaches one)
+                "next_step", "event_at", "location", "contact", "deadline", "web_link", "link", "ends", "checked_at")
+# statuses that mean the application was sent (jobs.applied_at is stamped when a job first reaches one).
+# applied_at: when it was sent, NULL = not sent, "" = sent, but nobody knows when
 SENT = ("applied", "interview", "offer")
 FILTER_REVIEW_DAYS = 7  # filtered-out jobs are kept this long, with their full details
 # The cloud run saves the database as one file on GitHub, which refuses files over 100 MB. Above this size the snapshot
@@ -85,7 +87,10 @@ MIGRATIONS = [("jobs", "notes", "TEXT DEFAULT ''"), ("jobs", "language", "TEXT")
               ("jobs", "top_company", "INTEGER DEFAULT 0"),   # companies/top.yaml or AI size "large"
               ("jobs", "applicants", "TEXT DEFAULT ''"),      # LinkedIn's applicant note (Job.applicants)
               ("jobs", "title_key", "TEXT"),                  # core.norm_title(title): finds one job on other portals
-              ("jobs", "applied_at", "TEXT")]                 # first time the job reached applied (local only)
+              ("jobs", "applied_at", "TEXT"),                 # first time the job reached applied (local only)
+              ("mail_events", "link", "TEXT DEFAULT ''"),     # to join the call, book a time, take the test
+              ("mail_events", "ends", "TEXT DEFAULT ''"),     # what the email ended: date / task / both
+              ("mail_events", "task_done", "INTEGER DEFAULT 0")]  # its next_step: ticked off on the card
 # who wins when two stored jobs turn out to be one (merge_duplicates): the furthest along
 STATUS_RANK = {"new": 0, "interested": 1, "rejected": 2, "applied": 3, "interview": 4, "offer": 5}
 AI_COLUMNS = ("ai_qa", "ai_german", "ai_fit", "ai_reason", "ai_at")
@@ -127,11 +132,11 @@ class DB:
             self.con.executemany("UPDATE jobs SET title_key=? WHERE id=?",
                                  [(norm_title(r["title"]), r["id"]) for r in missing])
             self.con.commit()
-        # jobs marked applied before applied_at existed: the day HIRETRON first saw them. Looked up first: an UPDATE
-        # opens a write transaction even when it changes nothing, and the dashboard's request connections stay open
+        # jobs marked applied before applied_at existed. Looked up first: an UPDATE opens a write transaction even
+        # when it changes nothing, and the dashboard's request connections stay open
         unstamped = f"applied_at IS NULL AND status IN {SENT}"
         if self.con.execute(f"SELECT 1 FROM jobs WHERE {unstamped} LIMIT 1").fetchone():
-            self.con.execute(f"UPDATE jobs SET applied_at=first_seen WHERE {unstamped}")
+            self.con.execute(f"UPDATE jobs SET applied_at='' WHERE {unstamped}")
             self.con.commit()
 
     def _one_key_per_ad(self):
@@ -383,13 +388,36 @@ class DB:
              status in ("new", "interested"), job_id))
         return cur.rowcount
 
+    def mark_applied(self, job_id, when, note=""):
+        """The application was sent at `when`: status applied (an interview or offer stays), a day known before stays,
+        the note is added once."""
+        row = self.con.execute("SELECT notes FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            return 0
+        notes = (row["notes"] or "").strip()
+        if note and note not in notes:
+            notes = f"{notes}\n{note}".strip()
+        return self.con.execute(
+            f"UPDATE jobs SET status=CASE WHEN status IN {SENT} THEN status ELSE 'applied' END, "
+            "applied_at=COALESCE(NULLIF(applied_at, ''), ?), notes=? WHERE id=?", (when, notes, job_id)).rowcount
+
+    def set_applied_at(self, job_id, day):
+        """The day the user says they applied (YYYY-MM-DD or a time; "" = they do not know)."""
+        return self.con.execute("UPDATE jobs SET applied_at=? WHERE id=?", (day, job_id)).rowcount
+
     def statuses(self, ids):
         """[{id, status, applied_at}] of these jobs: what restore_status needs to undo a change."""
         return [dict(r) for r in self.con.execute(
             f"SELECT id, status, applied_at FROM jobs WHERE id IN ({', '.join('?' * len(ids))})", ids)]
 
     def restore_status(self, before):
-        """Undo set_status: `before` = an entry of statuses() from before the change."""
+        """Undo a change of a job: `before` = an entry of statuses() from before it, plus what else the change did:
+        `note` (the line mark_applied added to the notes), `task` (set_task_done), `manual` (set_date)."""
+        self.con.execute("UPDATE mail_events SET task_done=0 WHERE message_id=?", (before.get("task"),))
+        self.con.execute("DELETE FROM mail_events WHERE message_id=? AND kind='manual'", (before.get("manual"),))
+        if before.get("note"):
+            self.con.execute("UPDATE jobs SET notes=TRIM(REPLACE(notes, ?, ''), char(10)) WHERE id=?",
+                             (before["note"], int(before["id"])))
         return self.con.execute("UPDATE jobs SET status=?, applied_at=? WHERE id=?",
                                 (before["status"], before.get("applied_at"), int(before["id"]))).rowcount
 
@@ -399,6 +427,19 @@ class DB:
         return self.con.execute(
             f"INSERT OR IGNORE INTO mail_events({', '.join(MAIL_COLUMNS)}) VALUES({', '.join('?' * len(MAIL_COLUMNS))})",
             [row.get(c, "") for c in MAIL_COLUMNS]).rowcount == 1
+
+    def set_task_done(self, message_id):
+        """The user did what this email asks for."""
+        return self.con.execute("UPDATE mail_events SET task_done=1 WHERE message_id=?", (message_id,)).rowcount
+
+    def set_date(self, job_id, at, link, ts):
+        """The interview date the user set for a job ("" = there is none): a row of kind "manual" next to the emails,
+        newer than all of them, so it takes the place of the date they gave. Returns its message id."""
+        message_id = f"manual:{uuid.uuid4().hex}"
+        self.save_mail_event({"message_id": message_id, "job_id": job_id, "received": ts, "kind": "manual",
+                              "subject": "You set the date" if at else "You removed the date", "event_at": at,
+                              "link": link, "ends": "date", "checked_at": ts})
+        return message_id
 
     def add_email_job(self, company, title, url, message_id, ts):
         """The job an email is about when HIRETRON does not know it from the email alone: the stored job with this
@@ -410,16 +451,17 @@ class DB:
 
     def pipeline_rows(self):
         """Jobs on the Pipeline page: sent applications, and archived ones that were sent (applied_at) or have
-        application emails. Jobs archived as "Not a fit" stay out. Newest application first."""
+        application emails. Jobs archived as "Not a fit" stay out. Newest application first, unknown days last."""
         return self.con.execute(
             f"SELECT * FROM jobs WHERE status IN {SENT} OR (status='rejected' AND (applied_at IS NOT NULL OR id IN "
             "(SELECT job_id FROM mail_events WHERE kind<>'not_application'))) "
-            "ORDER BY COALESCE(applied_at, first_seen) DESC, id DESC").fetchall()
+            "ORDER BY COALESCE(applied_at, '') DESC, id DESC").fetchall()
 
     def unmatched_mail(self):
         """Replies to applications that no job could be found for (job_id 0), newest first."""
         return [dict(r) for r in self.con.execute(
-            "SELECT * FROM mail_events WHERE job_id=0 AND kind<>'not_application' ORDER BY received DESC")]
+            "SELECT * FROM mail_events WHERE job_id=0 AND kind NOT IN ('not_application', 'my_reply') "
+            "ORDER BY received DESC")]
 
     def mail_events_by_job(self):
         """{job id: [email dicts, newest first]} for the emails about an application."""
@@ -640,7 +682,8 @@ class DB:
             "applicants": keep["applicants"] or dup["applicants"],
             "posted": keep["posted"] or dup["posted"],
             "top_company": max(keep["top_company"] or 0, dup["top_company"] or 0),
-            "applied_at": min((t for t in (keep.get("applied_at"), dup.get("applied_at")) if t), default=None),
+            "applied_at": min((t for t in (keep.get("applied_at"), dup.get("applied_at")) if t),
+                              default="" if "" in (keep.get("applied_at"), dup.get("applied_at")) else None),
         }
         if not keep["ai_at"] and dup["ai_at"]:
             sets.update({c: dup[c] for c in AI_COLUMNS})

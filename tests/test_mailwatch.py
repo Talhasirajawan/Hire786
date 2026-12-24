@@ -23,7 +23,7 @@ def event(message_id, job_id, kind="confirmation", received="2026-12-20T10:00:00
     return {"message_id": message_id, "job_id": job_id, "received": received, "sender": "jobs@acme.de",
             "subject": "Your application", "kind": kind, "company": "Acme GmbH", "title": "QA Engineer",
             "summary": "", "next_step": "", "event_at": "", "location": "", "contact": "", "deadline": "",
-            "web_link": "", "checked_at": "2026-12-22T10:00:00+00:00", **extra}
+            "web_link": "", "link": "", "ends": "", "checked_at": "2026-12-22T10:00:00+00:00", **extra}
 
 
 class MailDatabase(unittest.TestCase):
@@ -54,7 +54,8 @@ class MailDatabase(unittest.TestCase):
         self.db.set_status(j, "rejected")
         self.assertIsNone(self.db.con.execute("SELECT applied_at FROM jobs WHERE id=?", (j,)).fetchone()[0])
 
-    def test_jobs_already_applied_get_applied_at_from_first_seen(self):
+    def test_jobs_already_applied_say_that_their_day_is_unknown(self):
+        """'' = sent, day unknown: the day HIRETRON first saw the job says nothing about it."""
         import os
         import tempfile
         path = os.path.join(tempfile.mkdtemp(), "t.db")
@@ -65,8 +66,28 @@ class MailDatabase(unittest.TestCase):
         db.con.close()
         db = DB(path)
         self.addCleanup(db.con.close)
-        self.assertEqual(db.con.execute("SELECT applied_at FROM jobs WHERE id=?", (j,)).fetchone()[0],
-                         "2026-12-03T09:00:00+00:00")
+        self.assertEqual(db.con.execute("SELECT applied_at FROM jobs WHERE id=?", (j,)).fetchone()[0], "")
+
+    def test_mark_applied_keeps_a_known_day_and_a_later_stage(self):
+        when = "2026-12-20T20:41:00+00:00"
+        a, b, c = add_job(self.db, "QA Engineer"), add_job(self.db, "Tester"), add_job(self.db, "SDET")
+        self.db.con.execute("UPDATE jobs SET status='interview', applied_at='2026-12-12' WHERE id=?", (b,))
+        self.db.con.execute("UPDATE jobs SET status='applied', applied_at='' WHERE id=?", (c,))
+        for j in (a, b, c):
+            self.db.mark_applied(j, when, "Applied 2026-12-20 via HIRETRON. Files: F")
+            self.db.mark_applied(j, "2026-12-21T09:00:00+00:00", "Applied 2026-12-20 via HIRETRON. Files: F")  # again
+        rows = [tuple(self.db.con.execute("SELECT status, applied_at, notes FROM jobs WHERE id=?", (j,)).fetchone())
+                for j in (a, b, c)]
+        note = "Applied 2026-12-20 via HIRETRON. Files: F"
+        self.assertEqual(rows, [("applied", when, note), ("interview", "2026-12-12", note), ("applied", when, note)])
+
+    def test_the_pipeline_puts_unknown_days_last(self):
+        a, b, c = (add_job(self.db, t, status="applied") for t in ("QA Engineer", "Tester", "SDET"))
+        for j, day in ((a, ""), (b, "2026-12-01T10:00:00+00:00"), (c, "2026-12-20")):
+            self.db.set_applied_at(j, day)
+        self.assertEqual([r["id"] for r in self.db.pipeline_rows()], [c, b, a])
+        self.db.set_status(a, "applied")  # already sent: a click on the same status does not invent a day
+        self.assertEqual(self.db.statuses([a])[0]["applied_at"], "")
 
     def test_an_email_is_saved_once(self):
         j = add_job(self.db, "QA Engineer")
@@ -130,6 +151,103 @@ class MailDatabase(unittest.TestCase):
         self.assertEqual(tuple(row), ("email", "email", "Neu GmbH", "Software Tester", "https://outlook.live.com/m1"))
 
 
+def on(day, kind="interview", **extra):
+    """An email received on this December day, as stored."""
+    return {**event(f"m{day}", 1, kind, received=f"2026-12-{day:02}T10:00:00Z"), "task_done": 0, **extra}
+
+
+class WhatIsOpen(unittest.TestCase):
+    """The next date and the tasks of an application, from its emails."""
+    CALL = "2026-12-29T08:55:00+01:00"
+
+    def open(self, *emails, now="2026-12-22T15:00:00+00:00"):
+        from datetime import datetime
+
+        from jobhunter import mailwatch
+        out = mailwatch.open_items(emails[::-1], datetime.fromisoformat(now))  # any order
+        return (out["next_event"] or {}).get("event_at"), [t["next_step"] for t in out["tasks"]]
+
+    def test_a_fixed_time_ends_the_request_to_pick_one(self):
+        self.assertEqual(self.open(on(17, next_step="Pick a time")), (None, ["Pick a time"]))
+        self.assertEqual(self.open(on(17, next_step="Pick a time"), on(18, event_at=self.CALL, ends="task")),
+                         (self.CALL, []))
+
+    def test_a_reminder_is_one_task_not_three(self):
+        ask = {"kind": "update", "next_step": "Confirm your email address"}
+        self.assertEqual(self.open(on(5, **ask), on(6, ends="task", **ask), on(7, ends="task", **ask)),
+                         (None, ["Confirm your email address"]))
+        self.assertEqual(self.open(on(5, **ask), on(8, "confirmation", ends="task")), (None, []))
+
+    def test_your_own_reply_answers_everything_but_a_test(self):
+        asked = on(10, next_step="Send your preferred slot"), on(11, "assessment", next_step="Take the test")
+        self.assertEqual(self.open(*asked, on(12, "my_reply")), (None, ["Take the test"]))
+        self.assertEqual(self.open(*asked, on(12, "my_reply"), on(13, "update", ends="task")), (None, []))
+
+    def test_a_cancelled_date_goes_and_a_new_one_takes_its_place(self):
+        fixed = on(17, event_at=self.CALL)
+        self.assertEqual(self.open(fixed, on(21, "update", ends="date", next_step="Send new times")),
+                         (None, ["Send new times"]))
+        self.assertEqual(self.open(fixed, on(20, "my_reply", ends="date"))[0], None)
+        later = "2027-01-14T15:00:00+01:00"
+        self.assertEqual(self.open(fixed, on(21, event_at=later, ends="both"))[0], later)
+        self.assertEqual(self.open(fixed, on(21, event_at=later))[0], self.CALL)  # a second round after the first
+
+    def test_an_answer_ends_everything(self):
+        before = on(10, event_at=self.CALL, next_step="Prepare a case")
+        self.assertEqual(self.open(before, on(20, "rejection")), (None, []))
+        self.assertEqual(self.open(before, on(20, "offer", next_step="Sign the contract")), (None, ["Sign the contract"]))
+
+    def test_what_is_over_goes_by_itself(self):
+        call = on(17, event_at=self.CALL)
+        self.assertEqual(self.open(call, now="2026-12-29T08:30:00+00:00")[0], self.CALL)  # the call goes on
+        self.assertEqual(self.open(call, now="2026-12-29T09:00:00+00:00")[0], None)
+        due = on(10, next_step="Send the form", deadline="2026-12-15")
+        self.assertEqual(self.open(due)[1], ["Send the form"])  # late, but maybe still possible
+        self.assertEqual(self.open(due, now="2026-12-23T15:00:00+00:00")[1], [])
+        self.assertEqual(self.open(on(10, event_at="soon", deadline="soon", next_step="Call")), (None, ["Call"]))
+
+    def test_done_and_two_emails_about_one_call(self):
+        from datetime import datetime
+
+        from jobhunter import mailwatch
+        self.assertEqual(self.open(on(10, next_step="Send the form", task_done=1)), (None, []))
+        first = on(17, event_at=self.CALL, link="https://teams.example/join/1", contact="Anna")
+        again = on(18, event_at="2026-12-29T07:55:00Z", location="Teams")  # the same time, written differently
+        both = mailwatch.open_items([first, again], datetime.fromisoformat(NOW))["next_event"]
+        self.assertEqual((both["link"], both["contact"], both["location"]), (first["link"], "Anna", "Teams"))
+
+
+class YourOwnChanges(unittest.TestCase):
+    def setUp(self):
+        self.db = DB(":memory:")
+        self.addCleanup(self.db.con.close)
+
+    def test_your_own_date_replaces_the_one_from_the_email_until_undone(self):
+        from jobhunter import mailwatch
+        j = add_job(self.db, "QA Engineer", status="interview")
+        self.db.save_mail_event(event("m1", j, "interview", event_at="2099-01-07T14:00:00+01:00"))
+        date = lambda: (mailwatch.open_items(self.db.mail_events_by_job()[j])["next_event"] or {}).get("event_at")
+        before = {**self.db.statuses([j])[0], "manual": self.db.set_date(j, "2099-01-09T10:00:00+01:00", "https://z/1", NOW)}
+        self.assertEqual(date(), "2099-01-09T10:00:00+01:00")
+        removed = self.db.set_date(j, "", "", "2026-12-22T16:00:00+00:00")
+        self.assertIsNone(date())
+        self.db.restore_status({**before, "manual": removed})
+        self.assertEqual(date(), "2099-01-09T10:00:00+01:00")
+        self.db.restore_status(before)
+        self.assertEqual(date(), "2099-01-07T14:00:00+01:00")
+        self.db.restore_status({**before, "manual": "m1"})  # an email is never deleted
+        self.assertEqual(len(self.db.mail_events_by_job()[j]), 1)
+
+    def test_a_task_marked_done_can_be_opened_again(self):
+        j = add_job(self.db, "QA Engineer", status="applied")
+        self.db.save_mail_event(event("m1", j, "update", next_step="Send the form"))
+        done = lambda: self.db.mail_events_by_job()[j][0]["task_done"]
+        self.db.set_task_done("m1")
+        self.assertEqual(done(), 1)
+        self.db.restore_status({**self.db.statuses([j])[0], "task": "m1"})
+        self.assertEqual(done(), 0)
+
+
 class LockedDownCall(unittest.TestCase):
     """The mail call needs the claude.ai connectors, which load only with the user's settings: no --strict-mcp-config,
     no --setting-sources. It is locked down instead: dontAsk, no hooks, no built-in tools, write tools denied."""
@@ -168,7 +286,7 @@ def mail(msg_id, kind, job_id=0, received="2026-12-20T10:00:00Z", company="Acme 
     return {"id": msg_id, "received": received, "sender": "jobs@acme.de", "subject": f"About your application ({kind})",
             "web_link": f"https://outlook.live.com/mail/{msg_id}", "kind": kind, "job_id": job_id, "company": company,
             "title": title, "summary": "", "next_step": "", "event_at": "", "location": "", "contact": "",
-            "deadline": "", **extra}
+            "deadline": "", "link": "", "ends": "", **extra}
 
 
 class FakeMail:
@@ -204,6 +322,20 @@ class ReadingTheAnswer(unittest.TestCase):
         out = mailwatch.parse({"emails": [mail("m1", "update", summary="x" * 1000)]}, set())
         self.assertLessEqual(len(out[0]["summary"]), 300)
 
+    def test_only_whole_links_and_real_dates_are_kept(self):
+        from jobhunter import mailwatch
+        teams = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_" + "a" * 900 + "?context=%7b%7d"
+        one = lambda **kw: mailwatch.parse({"emails": [mail("m1", "interview", **kw)]}, set())[0]
+        self.assertEqual(one(link=teams)["link"], teams)
+        for bad in ("https://teams.microsoft.com/l/meet...", "https://a.b/c d", "javascript:alert(1)", "https://a/" + "x" * 3000):
+            self.assertEqual(one(link=bad)["link"], "", bad[:40])
+        row = one(event_at="tomorrow", deadline="Before the call", ends="everything")
+        self.assertEqual((row["event_at"], row["deadline"], row["ends"]), ("", "", ""))
+        row = one(event_at="2027-01-14T15:00:00+01:00", deadline="2026-12-19 (48 hours)", ends="task")
+        self.assertEqual((row["event_at"], row["deadline"], row["ends"]), ("2027-01-14T15:00:00+01:00", "2026-12-19", "task"))
+        own = mailwatch.parse({"emails": [mail("m1", "my_reply", next_step="Wait")]}, set())[0]
+        self.assertEqual(own["next_step"], "")  # waiting is not a task
+
 
 class MovingTheCards(unittest.TestCase):
     def setUp(self):
@@ -220,6 +352,39 @@ class MovingTheCards(unittest.TestCase):
         self.assertEqual(self.status(j), "applied")
         self.assertEqual(self.db.con.execute("SELECT applied_at FROM jobs WHERE id=?", (j,)).fetchone()[0],
                          "2026-12-20T10:00:00Z")
+
+    def applied_at(self, job_id):
+        return self.db.con.execute("SELECT applied_at FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
+
+    def test_only_a_confirmation_says_when_you_applied(self):
+        from jobhunter import mailwatch
+        a, b, c, d = (add_job(self.db, t, status=s) for t, s in (("QA", "new"), ("SDET", "applied"), ("Tester", "applied"),
+                                                                 ("Test Lead", "applied")))
+        for j, day in ((b, ""), (c, "2026-12-10"), (d, "2026-12-22T09:00:00+00:00")):  # d: marked days after sending it
+            self.db.set_applied_at(j, day)
+        emails = [mail("m1", "interview", a), *(mail(f"m{j}", "confirmation", j) for j in (b, c, d))]
+        mailwatch.apply(self.db, mailwatch.parse({"emails": emails}, {a, b, c, d}), NOW)
+        self.assertEqual([self.applied_at(j) for j in (a, b, c, d)],
+                         ["", "2026-12-20T10:00:00Z", "2026-12-10", "2026-12-20T10:00:00Z"])
+
+    def test_your_own_reply_finds_its_card_but_moves_and_makes_none(self):
+        from jobhunter import mailwatch
+        j = add_job(self.db, "QA Engineer", company="Acme GmbH", status="rejected", applied_at="")
+        emails = [mail("m1", "my_reply", company="Acme", title="Tester"), mail("m2", "my_reply", company="Neu GmbH")]
+        out = mailwatch.apply(self.db, mailwatch.parse({"emails": emails}, {j}), NOW)
+        self.assertEqual((out["emails"], out["moved"], out["created"]), (2, 0, 0))
+        self.assertEqual((self.status(j), self.applied_at(j)), ("rejected", ""))
+        self.assertEqual([e["message_id"] for e in self.db.mail_events_by_job()[j]], ["m1"])
+        self.assertEqual(self.db.unmatched_mail(), [])  # not a reply that waits for an application
+
+    def test_an_application_sent_by_email_makes_its_card(self):
+        from jobhunter import mailwatch
+        j = add_job(self.db, "QA Engineer")
+        emails = [mail("m1", "my_application", j), mail("m2", "my_application", company="Neu GmbH", title="Tester")]
+        out = mailwatch.apply(self.db, mailwatch.parse({"emails": emails}, {j}), NOW)
+        self.assertEqual((self.status(j), self.applied_at(j), out["created"]), ("applied", "2026-12-20T10:00:00Z", 1))
+        row = self.db.con.execute("SELECT status, applied_at FROM jobs WHERE company='Neu GmbH'").fetchone()
+        self.assertEqual(tuple(row), ("applied", "2026-12-20T10:00:00Z"))
 
     def test_interview_offer_and_rejection_move_the_card(self):
         from jobhunter import mailwatch
@@ -352,6 +517,62 @@ class Checking(unittest.TestCase):
         self.assertEqual(req["applications"], [{"id": j, "company": "Acme GmbH", "title": "QA Engineer",
                                                 "status": "applied"}])
         self.assertEqual(req["since"], "2026-12-01T00:00:00+00:00")
+
+    def test_the_request_says_what_is_open_and_where_to_look(self):
+        """So Claude can tell what a new email ends."""
+        from jobhunter import mailwatch
+        j = add_job(self.db, "QA Engineer", status="interview")
+        self.db.save_mail_event(event("m1", j, "interview", event_at="2027-01-07T14:00:00+01:00", next_step="Send the form"))
+        fake = FakeMail()
+        mailwatch.check(self.db, CFG, claude_run=fake, now=NOW)
+        mailwatch.check(self.db, {"mail": {**CFG["mail"], "read_sent": False}}, claude_run=fake, now=NOW)
+        requests = [c["request"] for c in fake.calls]
+        self.assertEqual(requests[0]["applications"][0]["date"], "2027-01-07T14:00:00+01:00")
+        self.assertEqual(requests[0]["applications"][0]["tasks"], ["Send the form"])
+        self.assertEqual([r["folders"] for r in requests], [["Inbox", "Junk Email", "Sent Items"], ["Inbox", "Junk Email"]])
+        for word in (*mailwatch.KINDS, *mailwatch.FIELDS, "ends", "folderName"):
+            self.assertIn(word, fake.calls[0]["system"])
+
+    def test_after_a_failed_check_the_next_try_comes_soon_then_slower(self):
+        """The computer wakes up without network: the next check is 10 minutes away, not 2 hours."""
+        import os
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+
+        from jobhunter import mailwatch
+        path = os.path.join(tempfile.mkdtemp(), "t.db")
+        watcher = mailwatch.MailWatcher(lambda: {**CFG, "db_path": path})
+
+        def minutes_until_due(fake):
+            db = DB(path)
+            start = datetime.now(timezone.utc)
+            mailwatch.check(db, CFG, claude_run=fake, now=start.isoformat())
+            for minutes in range(0, 200, 5):
+                db.meta_set("mail:checked", (start - timedelta(minutes=minutes, seconds=5)).isoformat())
+                db.commit()
+                if watcher.due():
+                    db.con.close()
+                    return minutes
+        bad, good = FakeMail(error="no network"), FakeMail()
+        self.assertEqual([minutes_until_due(f) for f in (bad, bad, bad, bad, bad, good, bad)], [10, 20, 40, 80, 120, 120, 10])
+
+    def test_a_check_that_crashes_is_not_started_again_every_minute(self):
+        """Each start costs a Claude call."""
+        import os
+        import tempfile
+        import time
+
+        from jobhunter import mailwatch
+        path = os.path.join(tempfile.mkdtemp(), "t.db")
+        watcher = mailwatch.MailWatcher(lambda: {**CFG, "db_path": path}, claude_run=FakeMail(raises=KeyError("bug")))
+        self.assertTrue(watcher.due())
+        watcher.start()
+        for _ in range(100):
+            if watcher.state["finished"]:
+                break
+            time.sleep(0.05)
+        self.assertIn("bug", watcher.status()["error"])
+        self.assertFalse(watcher.due())
 
     def test_a_good_check_moves_the_start_of_the_next_one_with_a_day_of_overlap(self):
         from jobhunter import mailwatch

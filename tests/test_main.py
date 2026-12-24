@@ -1,7 +1,9 @@
+import json
 import os
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -58,6 +60,44 @@ class ApplyCommandTest(unittest.TestCase):
         resume.assert_called_once()
         full.assert_not_called()
         self.assertEqual(resume.call_args.args[0]["id"], a.job_id)
+
+    def apply_auto(self, **flow_result):
+        """main.py apply --auto with the flow replaced; (the job's row afterwards, the lines it printed, exit code)."""
+        import contextlib
+        import io
+        d = tempfile.mkdtemp()
+        db = DB(os.path.join(d, "test.db"))
+        db.upsert(Job(source="arbeitnow", title="QA", company="Acme", url="https://x/1"), "https://x/1", "c1",
+                  "2026-01-01")
+        db.con.execute("UPDATE jobs SET status='interested', notes='call Anna'")
+        db.commit()
+        job_id, out, code = db.con.execute("SELECT id FROM jobs").fetchone()[0], io.StringIO(), 0
+        with patch("sys.argv", ["main.py", "apply", str(job_id), "--auto"]):
+            a = main.parse_args()
+        with patch("jobhunter.applier.flow.run_flow", **flow_result), contextlib.redirect_stdout(out):
+            try:
+                main.cmd_apply(a, {"db_path": os.path.join(d, "test.db"), "applier": {}})
+            except SystemExit as e:
+                code = e.code
+        return db.con.execute("SELECT * FROM jobs").fetchone(), out.getvalue().splitlines(), code
+
+    def test_a_noticed_submit_is_stored_with_its_day(self):
+        """Regression: the status changed without a date, and the next start took the day the job was first seen."""
+        row, lines, _ = self.apply_auto(return_value={"applied": True, "ended": "sent", "folder": "F"})
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.assertEqual((row["status"], row["applied_at"][:10]), ("applied", today))
+        self.assertTrue(row["notes"].startswith("call Anna\nApplied "))
+        self.assertTrue(row["notes"].endswith("via HIRETRON. Files: F"))
+        self.assertTrue(lines[0].startswith("PID: "))
+        self.assertEqual(json.loads(lines[-1].split(": ", 1)[1])["how"], "sent")
+
+    def test_the_log_says_how_a_run_ended(self):
+        row, lines, code = self.apply_auto(return_value={"applied": False, "ended": "closed"})
+        self.assertEqual((row["status"], row["applied_at"], code), ("interested", None, 0))
+        self.assertEqual(json.loads(lines[-1].split(": ", 1)[1])["how"], "closed")
+        _, lines, code = self.apply_auto(side_effect=RuntimeError("Claude: usage limit reached"))
+        end = json.loads(lines[-1].split(": ", 1)[1])
+        self.assertEqual((end["how"], end["message"], code), ("error", "Claude: usage limit reached", 1))
 
     def test_window_option_picks_the_hiretron_window(self):
         """The dashboard runs up to three applications at once, each in its own HIRETRON window (--window n)."""

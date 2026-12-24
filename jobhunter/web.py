@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -26,7 +27,7 @@ import yaml
 from . import mailwatch, ranking, scoring
 from .cv_import import merge_application_profiles
 from .core import Http, Job, applicant_level, content_key, norm_url, now_iso, redact, strip_tracking
-from .db import CLOUD_SAVED, DB, MAIN_LIST
+from .db import CLOUD_SAVED, DB, MAIN_LIST, SENT
 from .pipeline import SIZES
 from .sources import SOURCES, ats
 from .applier import build as applier_build
@@ -312,13 +313,20 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _output_tail(path, lines=6, chars=600):
-    """Last printed lines of an AI application run (its log file), to show why it failed."""
+def _read_log(path):
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
-    except (OSError, TypeError):
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return ""
-    return "\n".join([l for l in text.splitlines() if l.strip() and not WINDOW_LINE.match(l)][-lines:])[-chars:]
+
+
+# lines of an application run's log that are for the dashboard, not for people (flow.last_stage)
+RUN_LINE = re.compile(r"(WINDOW|PID|STARTED|QUEUED|STAGE|READY|ASK|ENDED): |(BACK|APPLIED|SEEN|RESUME)\s*$")
+
+
+def _output_tail(text, lines=6, chars=600):
+    """Last printed lines of an application run's log, to show why it failed."""
+    return "\n".join([l for l in text.splitlines() if l.strip() and not RUN_LINE.match(l)][-lines:])[-chars:]
 
 
 # --------------------------------------------------------------------------- queries
@@ -342,25 +350,22 @@ def _job_dict(r):
 PIPELINE_COLUMNS = ("applied", "interview", "offer", "rejected")
 
 
+def _open_items(row, emails, now=None):
+    """The next date and the tasks of an application; none once it was turned down."""
+    return mailwatch.open_items([] if row["status"] == "rejected" else emails, now)
+
+
 def pipeline(db, now=None):
-    """The Pipeline page: the applications per stage, each with its emails (newest first), the next interview or
-    test still to come (`next_event`), whether the employer confirmed it (any reply counts) and when it was sent."""
-    now = now or datetime.now(timezone.utc)
+    """The Pipeline page: the applications per stage, each with its emails (newest first), what is open
+    (mailwatch.open_items: `next_event`, `tasks`), whether the employer confirmed it (any reply counts) and when it was
+    sent."""
     events = db.mail_events_by_job()
     cols = {k: [] for k in PIPELINE_COLUMNS}
     for r in db.pipeline_rows():
         emails = events.get(r["id"], [])
-        upcoming = []
-        for e in emails:
-            try:
-                if e["event_at"] and mailwatch._iso(e["event_at"]) >= now - timedelta(hours=2):
-                    upcoming.append((mailwatch._iso(e["event_at"]), e))
-            except ValueError:
-                pass
         cols[r["status"]].append({
             **_job_dict(r), "applied_at": r["applied_at"], "emails": emails,
-            "confirmed": bool(emails),
-            "next_event": min(upcoming, key=lambda x: x[0])[1] if upcoming else None,
+            "confirmed": any(e["kind"] not in mailwatch.OWN_KINDS for e in emails), **_open_items(r, emails, now),
         })
     return {"columns": cols, "unmatched": db.unmatched_mail()}
 
@@ -481,9 +486,10 @@ def job_detail(db, cfg, job_id):
     if not r:
         return None
     j = scoring.enrich(Job.from_row(r), cfg, db.company_sizes())
+    emails = db.mail_events_by_job().get(job_id, [])
     return {**_job_dict(r), "description": (r["description"] or "")[:12000], "notes": r["notes"] or "",
             "breakdown": scoring.explain(j, cfg), "german_reason": j.german_reason, "detected_language": j.language,
-            "rescored": j.score, "emails": db.mail_events_by_job().get(job_id, [])}
+            "rescored": j.score, "emails": emails, **_open_items(r, emails)}
 
 
 def lab(cfg, body):
@@ -673,17 +679,6 @@ class CloudSync(threading.Thread):
 
 
 # --------------------------------------------------------------------------- HTTP
-def _progress(process):
-    """STAGE / READY / APPLIED lines of an application run (empty without a log)."""
-    path = getattr(process, "log_path", None)
-    if not path:
-        return {}
-    try:
-        return applier_flow.last_stage(Path(path).read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        return {}
-
-
 def app_python(root):
     """The Python for `main.py apply`: the project's .venv (only it has Playwright for the form filling), even when
     the dashboard itself was started with another Python; without a .venv, the Python running the dashboard."""
@@ -720,17 +715,15 @@ def _stop_tree(process):
         process.wait(timeout=5)
 
 
-WINDOW_LINE = re.compile(r"WINDOW: (\d+)\s*$")
-
-
 def _last_window(log_path):
-    """The HIRETRON window the job's last run worked in (the first line of its log), or None."""
-    try:
-        with open(log_path, encoding="utf-8", errors="replace") as f:
-            m = WINDOW_LINE.match(f.readline())
-    except OSError:
-        return None
-    return int(m.group(1)) if m else None
+    """The HIRETRON window the job's last run worked in, or None."""
+    return applier_flow.last_stage(_read_log(log_path)).get("window")
+
+
+def _add_line(log_path, line):
+    """Add a line to the log of a run that has ended (a running one writes at its own place in the file)."""
+    with open(log_path, "a", encoding="utf-8") as out:
+        out.write(f"\n{line}\n")
 
 
 class _NotStarted:
@@ -744,20 +737,72 @@ class _NotStarted:
         return 1
 
 
+class _EarlierRun:
+    """A run that an earlier dashboard started, known by its log alone; it may still work."""
+
+    def __init__(self, log_path):
+        run = applier_flow.last_stage(_read_log(log_path))
+        self.log_path, self.pid, self.window, self.returncode = log_path, run.get("pid"), run.get("window"), None
+        self.known = bool(self.pid or run.get("queued"))  # logs from before the PID line say too little
+
+    def poll(self):
+        """None while it works, else 0: how it ended is in the log."""
+        if self.returncode is None and not self._alive():
+            self.returncode = 0
+        return self.returncode
+
+    def _alive(self):
+        if not self.pid:
+            return False
+        try:
+            if os.name == "nt":  # a run keeps its log open until it ends, and Windows does not rename open files
+                os.rename(self.log_path, self.log_path)
+                return False
+            os.kill(self.pid, 0)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
+
+    def wait(self, timeout):
+        end = time.monotonic() + timeout
+        while self.poll() is None:
+            if time.monotonic() > end:
+                raise subprocess.TimeoutExpired("main.py apply", timeout)
+            time.sleep(0.1)
+
+    def terminate(self):
+        os.kill(self.pid, signal.SIGTERM)
+    kill = terminate
+
+
 class ApplicationWindows:
     """Generate application runs (`main.py apply --window n`), one per HIRETRON window (applier.browser_windows).
     A run takes the lowest free window, so window 1 (the one with the most logins) does most of the work; with every
     window busy it waits in line and starts as soon as one frees up. A run that waits for the user's Submit keeps its
     window: it watches that window for the thank-you page. Resume waits for the window the job ran in, where its
-    page is open."""
+    page is open.
 
-    def __init__(self, count, every=0.5):
+    What a card shows about a run comes from its log (flow.run_state), so it stays after a reload of the page. A new
+    dashboard takes over the runs of the one before it from their logs in `log_dir`; a run that waited in line then
+    is not started again, its card says so."""
+
+    def __init__(self, count, log_dir, every=0.5):
         self.count = count      # () -> number of windows, read from the settings each time
+        self.log_dir = Path(log_dir)
         self.every = every
         self.lock = threading.Lock()
-        self.running = {}       # job id -> process (with .window and .log_path)
+        self.running = {}       # job id -> its last run, also after it ended: a process with .window and .log_path
         self.waiting = []       # in line: {"job_id", "args", "log_path", "window": the one it needs or None, "cwd"}
         self._thread = None
+        for path in self.log_dir.glob("ai_application_*.log"):
+            job_id, run = path.stem.rsplit("_", 1)[1], _EarlierRun(path)
+            if job_id.isdigit() and run.known:
+                self.running[int(job_id)] = run
+
+    def log_path(self, job_id):
+        return self.log_dir / f"ai_application_{job_id}.log"
 
     def _free(self, needed):
         busy = {p.window for p in self.running.values() if p.poll() is None}
@@ -771,9 +816,9 @@ class ApplicationWindows:
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(log_path, "w", encoding="utf-8") as out:
-                out.write(f"WINDOW: {window}\n")  # Resume reads it: the job's page is open in this window
+                # the window: Resume finds the job's page open there
+                out.write(f"WINDOW: {window}\nSTARTED: {_now()}\n" + ("RESUME\n" if "--resume" in request["args"] else ""))
                 out.flush()
                 process = subprocess.Popen(request["args"] + ["--window", str(window)], cwd=request["cwd"],
                                            stdout=out, **kwargs)
@@ -801,16 +846,19 @@ class ApplicationWindows:
                     self._thread = None
                     return
 
-    def start(self, job_id, args, log_path, window=None, cwd=None):
+    def start(self, job_id, args, window=None, cwd=None):
         """{"window": n} when the run started, {"queued": place in line} when it waits, None when the job already
         has a run (working or in line). `window`: the one it must use (Resume)."""
         with self.lock:
-            p = self.running.get(job_id)
+            p, log_path = self.running.get(job_id), self.log_path(job_id)
             if (p is not None and p.poll() is None) or any(r["job_id"] == job_id for r in self.waiting):
                 return None
             self.running.pop(job_id, None)
-            request = {"job_id": job_id, "args": list(args), "log_path": Path(log_path), "window": window,
-                       "cwd": cwd}
+            last = _last_window(log_path)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text((f"WINDOW: {last}\n" if last else "") + ("RESUME\n" if "--resume" in args else "")
+                                + f"QUEUED: {_now()}\n", encoding="utf-8")
+            request = {"job_id": job_id, "args": list(args), "log_path": log_path, "window": window, "cwd": cwd}
             self.waiting.append(request)
             self._dispatch()
             if job_id in self.running:
@@ -821,35 +869,70 @@ class ApplicationWindows:
             return {"queued": self.waiting.index(request) + 1}
 
     def status(self, job_id):
+        """The job's last run: running, found, window, place in line (queued) and flow.run_state of its log."""
         with self.lock:
             for place, request in enumerate(self.waiting, 1):
                 if request["job_id"] == job_id:
-                    return {"running": True, "found": True, "queued": place}
+                    return {"running": True, "found": True, "state": "queued", "queued": place}
             process = self.running.get(job_id)
-            if process is None:
-                return {"running": False, "found": False}
-            if process.poll() is None:
-                return {"running": True, "found": True, "window": process.window, **_progress(process)}
-            self.running.pop(job_id, None)
-        done = {"running": False, "found": True, "window": process.window, "exit_code": process.returncode,
-                **_progress(process)}
-        if process.returncode:
-            done["output"] = _output_tail(process.log_path)
-        return done
+        if process is None:
+            return {"running": False, "found": False}
+        code = process.poll()  # before the log is read: its last lines are there once it ended
+        text = _read_log(process.log_path)
+        run = {**applier_flow.run_state(text, code is None), "running": code is None, "found": True,
+               "window": process.window}
+        run.pop("queued", None)  # that is the place in line, and it has left the line
+        if code is not None:
+            run["exit_code"] = code
+        if code:
+            run["output"] = _output_tail(text)
+            if run["state"] == "failed" and not run.get("ended"):  # it crashed: its last words say more
+                run["message"] = run["output"].split("\n")[-1] or run["message"]
+        elif code == 0 and run["state"] == "failed" and not isinstance(process, _EarlierRun) and not run.get("ended"):
+            run["state"] = "done"
+        return run
 
-    def cancel(self, job_id):
+    def card(self, job_id):
+        """status() while there is something to show: a run that works or waits in line, a question the user has not
+        answered, a failure they have not closed. Else None."""
+        run = self.status(job_id)
+        open_end = run["found"] and not run.get("seen") and (
+            run["state"] in ("ask", "ready", "failed") or run["state"] == "done" and run.get("ready"))
+        return run if run["running"] or open_end else None
+
+    def cancel(self, job_id, how="stopped"):
         """Take a run out of the line, or end it (main.py apply and its children; the window stays open)."""
         with self.lock:
-            for request in self.waiting:
-                if request["job_id"] == job_id:
-                    self.waiting.remove(request)
-                    return True
-            process = self.running.pop(job_id, None)
-        if process is None or process.poll() is not None:
-            return False
-        _stop_tree(process)
+            request = next((r for r in self.waiting if r["job_id"] == job_id), None)
+            if request:
+                self.waiting.remove(request)
+            process = self.running.get(job_id)
+        if not request:
+            if process is None or process.poll() is not None:
+                return False
+            _stop_tree(process)
+        _add_line(self.log_path(job_id), "ENDED: " + json.dumps({"how": how, "at": _now()}))
         with self.lock:
             self._dispatch()
+        return True
+
+    def make_room(self, job_id):
+        """Before Resume: the job's own run ends when all it does is wait for the user."""
+        if self.status(job_id).get("state") in ("ready", "waiting", "ask"):
+            self.cancel(job_id)
+
+    def sent(self, job_id):
+        """The user sent the application: when, as far as the run knows, else now. A run that still waits ends."""
+        when = self.status(job_id).get("sent_at") or _now()
+        self.cancel(job_id, how="sent")
+        return when
+
+    def dismiss(self, job_id):
+        """The user closed the card's note about a run that ended: it stays away. False while the run works."""
+        run = self.status(job_id)
+        if run["running"] or not run["found"]:
+            return False
+        _add_line(self.log_path(job_id), "SEEN")
         return True
 
 
@@ -885,7 +968,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             default = defaults_dir / filename
             if not default.exists() and source.exists():
                 shutil.copyfile(source, default)
-    windows = ApplicationWindows(lambda: applier.settings(store.load()).get("browser_windows"))
+    project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
+    windows = ApplicationWindows(lambda: applier.settings(store.load()).get("browser_windows"), project_root / "data")
     # the HIRETRON browser (Claude applier part 2): one action at a time; tests pass their own actions
     browser_actions = browser_actions or (lambda c, data_dir: applier_forms.BrowserActions(c, data_dir))
     browser_lock = threading.Lock()
@@ -927,7 +1011,6 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             """Run `main.py apply` in the background; its output goes to data/ai_application_<id>.log."""
             if not self._db(c).con.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
                 return self._json({"error": "job not found"}, 404)
-            project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
             data_dir = Path(c["db_path"]).resolve().parent
             desc_path = data_dir / "applier" / f"description_{job_id}.txt"
             if description:
@@ -942,10 +1025,11 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 args += ["--lang", body["lang"]]
             if description:
                 args += ["--description-file", str(desc_path)]
-            log_path = project_root / "data" / f"ai_application_{job_id}.log"
-            # Resume works on the page open in the window the job ran in (window 1 before there were more)
-            needed = (_last_window(log_path) or 1) if body.get("resume") is True else None
-            result = windows.start(job_id, args, log_path, window=needed, cwd=str(project_root))
+            needed = None
+            if body.get("resume") is True:  # works on the page open in the window the job ran in (1: before there were more)
+                needed = _last_window(windows.log_path(job_id)) or 1
+                windows.make_room(job_id)
+            result = windows.start(job_id, args, window=needed, cwd=str(project_root))
             if result is None:
                 return self._json({"error": "This job's application is already running or waiting"}, 409)
             return self._json({"started": "window" in result, "job_id": job_id, **result})
@@ -998,13 +1082,17 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             return Path(c["db_path"]).resolve().parent
 
         def _mark_applications(self, c, jobs):
-            """has_application on each job: its card offers Resume once Generate application made the CV."""
+            """has_application on each job: its card offers Resume once Generate application made the CV. `run`: its
+            application run while there is something to show (ApplicationWindows.card); how an old run ended says
+            nothing about a job that has moved on."""
             try:
                 made = applier.index(self._application_data_dir(c))
             except (OSError, ValueError):  # a broken index must not break the job list
                 made = {}
             for j in jobs:
                 j["has_application"] = str(j["id"]) in made
+                run = windows.card(j["id"])
+                j["run"] = run if run and (run["running"] or j["status"] in ("new", "interested")) else None
             return jobs
 
         def _browser(self, c, action):
@@ -1248,6 +1336,58 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                                                           data_dir=self._application_data_dir(c)))
                     except (ValueError, applier_build.BuildError) as e:
                         return self._json({"error": str(e)}, 400)
+                if path == "/api/job/sent":  # the card's "I sent it"
+                    job_id = int(body.get("id", 0))
+                    db = self._db(c)
+                    before = db.statuses([job_id])
+                    if not before:
+                        return self._json({"error": "job not found"}, 404)
+                    when = windows.sent(job_id)
+                    note = applier_flow.applied_note(when, applier.folder(job_id, self._application_data_dir(c)) or "")
+                    db.mark_applied(job_id, when, note)
+                    db.commit()
+                    return self._json({"before": [{**before[0], "note": note}]})
+                if path == "/api/applied-date":  # the day the user says they applied ("" = unknown)
+                    db, day = self._db(c), str(body.get("date") or "")
+                    before = db.statuses([int(body.get("id", 0))])
+                    if not before or before[0]["applied_at"] is None:
+                        return self._json({"error": "This job is not marked as applied"}, 400)
+                    try:
+                        if day and datetime.strptime(day, "%Y-%m-%d").date() > datetime.now().date():
+                            return self._json({"error": "That day is still to come"}, 400)
+                    except ValueError:
+                        return self._json({"error": "Pick a date"}, 400)
+                    db.set_applied_at(before[0]["id"], day)
+                    db.commit()
+                    return self._json({"before": before})
+                if path == "/api/job/task":  # Done on something an email asks for
+                    db, message_id = self._db(c), str(body.get("message_id") or "")
+                    row = db.con.execute("SELECT job_id FROM mail_events WHERE message_id=?", (message_id,)).fetchone()
+                    if not row:
+                        return self._json({"error": "email not found"}, 404)
+                    before = db.statuses([row["job_id"]])
+                    db.set_task_done(message_id)
+                    db.commit()
+                    return self._json({"before": [{**b, "task": message_id} for b in before]})
+                if path == "/api/job/date":  # the interview date, set by hand ("" = there is none)
+                    db, link = self._db(c), str(body.get("link") or "").strip()
+                    before = db.statuses([int(body.get("id", 0))])
+                    if not before or before[0]["status"] not in SENT:
+                        return self._json({"error": "This job is not a running application"}, 400)
+                    if link and not (link.startswith(("https://", "http://")) and len(link) <= mailwatch.MAX_LINK):
+                        return self._json({"error": "The link has to start with https://"}, 400)
+                    try:  # the page sends the local time
+                        at = body.get("at") and datetime.fromisoformat(str(body["at"])).astimezone().isoformat()
+                    except ValueError:
+                        return self._json({"error": "Pick a day and a time"}, 400)
+                    job_id = before[0]["id"]
+                    before[0]["manual"] = db.set_date(job_id, at or "", link, _now())
+                    if at and before[0]["status"] == "applied":
+                        db.set_status(job_id, "interview")
+                    db.commit()
+                    return self._json({"before": before})
+                if path == "/api/job/run/dismiss":  # the x on the card's note about a run that ended
+                    return self._json({"dismissed": windows.dismiss(int(body.get("id", 0)))})
                 if path == "/api/job/generate/cancel":
                     job_id = int(body.get("id", 0))
                     if job_id <= 0:

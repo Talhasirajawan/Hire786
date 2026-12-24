@@ -28,7 +28,8 @@ Left: the age block, the only strong color on a tile. `3 h` / `Today` / `4 days`
 Under 24 hours solid green, up to 3 days soft green, up to 7 days grey, older only an outline.
 Middle: title, company, place, work mode, level, the AI's reason in one line; chips only for exceptions (German
 required, closed, maybe not QA, status in All jobs). Right: one number, the AI fit (the rules score until it is ranked).
-Buttons: **Generate application** (orange), **Open posting** (outline), then two quiet icons: Save, Not a fit.
+Buttons: **Generate application** (orange), **Open posting** (outline), then Save, Mark applied, Not a fit as plain
+buttons (since 2026-12-24; two icons before, and Mark applied only in the side panel).
 Everything else is in the side panel. The list has day headings and is sorted newest first.
 
 ## Two columns (added 2026-12-23)

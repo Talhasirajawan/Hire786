@@ -4,6 +4,7 @@ import copy
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from unittest import mock
 import yaml
 
 from jobhunter import pipeline, scoring
-from jobhunter.core import Job
+from jobhunter.core import Job, now_iso
 from jobhunter.db import DB
 from jobhunter.applier import run as applier_run
 from jobhunter.applier.browser import BrowserError
@@ -517,6 +518,126 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("--resume", self.log_of(b))
         self.assertIn("--window 1", self.log_of(b))
 
+    def use_run(self, *lines, then="time.sleep(30)"):
+        """A fake main.py that prints these lines after its process id, then does `then`; the first job's id."""
+        self.use_claude("import json, os, sys, time\nprint(f'PID: {os.getpid()}', flush=True)\n"
+                        + "".join(f"print({line!r}, flush=True)\n" for line in lines) + then + "\n")
+        return self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
+
+    READY = 'READY: {"form": true, "message": "Filled", "filled": [], "left": [], "at": "2026-12-20T20:30:00+00:00"}'
+
+    def run_of(self, jid):
+        """What the job list says about the job's run: all the page has after a reload."""
+        return {j["id"]: j for j in self.get("/api/jobs?status=all&min_score=0")["jobs"]}[jid]["run"]
+
+    def test_a_run_shows_after_a_reload_and_in_a_second_tab(self):
+        jid = self.use_run("STAGE: Filling the form", self.READY)
+        self.assertIsNone(self.run_of(jid))
+        self.post("/api/job/generate", {"id": jid, "description": "Ad"})
+        self.wait_status(jid, lambda s: s.get("state") == "ready")
+        run = self.run_of(jid)
+        self.assertEqual((run["state"], run["running"], run["window"], run["ready"]["message"]),
+                         ("ready", True, 1, "Filled"))
+        self.assertEqual(self.get(f"/api/job?id={jid}")["run"]["state"], "ready")
+        self.assertTrue(self.post("/api/job/generate/cancel", {"id": jid})["cancelled"])
+        for _ in range(2):  # both tabs get the same answer
+            self.assertEqual(self.get(f"/api/job/generate/status?id={jid}")["state"], "stopped")
+        self.assertIsNone(self.run_of(jid))  # the user stopped it: nothing to show later
+
+    def test_a_run_that_ended_without_a_thank_you_asks_once(self):
+        jid = self.use_run(self.READY, 'ENDED: {"how": "closed", "at": "2026-12-20T20:41:00+00:00"}', then="")
+        self.post("/api/job/generate", {"id": jid, "description": "Ad"})
+        self.wait_status(jid, lambda s: s["state"] == "ask")
+        self.assertEqual(self.run_of(jid)["state"], "ask")
+        self.assertEqual(self.post("/api/job/run/dismiss", {"id": jid}), {"dismissed": True})
+        self.assertIsNone(self.run_of(jid))
+        self.assertEqual(self.get(f"/api/job?id={jid}")["status"], "new")
+
+    def test_yes_i_sent_it_marks_the_job_with_the_right_day(self):
+        jid = self.use_run(self.READY, 'ENDED: {"how": "closed", "at": "2026-12-20T20:41:00+00:00"}', then="")
+        self.post("/api/job/generate", {"id": jid, "description": "Ad"})
+        self.wait_status(jid, lambda s: s["state"] == "ask")
+        answer = self.post("/api/job/sent", {"id": jid})
+        note = "Applied 2026-12-20 via HIRETRON."
+        self.assertEqual(answer["before"], [{"id": jid, "status": "new", "applied_at": None, "note": note}])
+        job = self.get(f"/api/job?id={jid}")
+        self.assertEqual((job["status"], job["applied_at"], job["notes"], job["run"]),
+                         ("applied", "2026-12-20T20:41:00+00:00", note, None))
+        self.post("/api/status", {"restore": answer["before"]})  # Undo: the question is back, the note is gone
+        job = self.get(f"/api/job?id={jid}")
+        self.assertEqual((job["run"]["state"], job["notes"], job["applied_at"]), ("ask", "", None))
+
+    def test_i_sent_it_ends_the_wait_and_frees_the_window(self):
+        jid = self.use_run(self.READY)
+        self.post("/api/job/generate", {"id": jid, "description": "Ad"})
+        self.wait_status(jid, lambda s: s.get("state") == "ready")
+        self.post("/api/job/sent", {"id": jid})
+        status = self.get(f"/api/job/generate/status?id={jid}")
+        self.assertEqual((status["running"], status["state"]), (False, "sent"))
+        job = self.get(f"/api/job?id={jid}")
+        self.assertEqual((job["status"], job["applied_at"][:10]), ("applied", now_iso()[:10]))
+
+    def second_dashboard(self):
+        """The dashboard started again on the same files while the first one's runs go on."""
+        srv = make_server(yaml.safe_load(open(self.cfg_path, encoding="utf-8")), 0, cfg_path=self.cfg_path,
+                          env_path=self.env, application_profile_dir=self.application_profile_dir,
+                          browser_actions=lambda c, d: self.actions)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def test_a_restarted_dashboard_takes_over_the_runs_that_still_work(self):
+        jid = self.use_run(self.READY)
+        other = self.get("/api/jobs?min_score=0")["jobs"][1]["id"]
+        self.post("/api/job/generate", {"id": jid, "description": "Ad"})
+        self.wait_status(jid, lambda s: s.get("state") == "ready")
+        self.second_dashboard()
+        self.assertEqual((self.run_of(jid)["state"], self.run_of(jid)["running"]), ("ready", True))
+        self.assertEqual(self.post("/api/job/generate", {"id": other, "description": "Ad"})["window"], 2)  # 1 is taken
+        with self.assertRaises(urllib.error.HTTPError):  # and the job itself is not started twice
+            self.post("/api/job/generate", {"id": jid, "description": "Ad"})
+        for j in (jid, other):
+            self.assertTrue(self.post("/api/job/generate/cancel", {"id": j})["cancelled"])
+            self.assertFalse(self.get(f"/api/job/generate/status?id={j}")["running"])
+
+    def test_resume_takes_the_place_of_the_jobs_run_that_waits(self):
+        jid = self.use_run(self.READY)
+        self.post("/api/job/generate", {"id": jid, "description": "Ad"})
+        with self.assertRaises(urllib.error.HTTPError):  # it still works: nothing to resume
+            self.wait_status(jid, lambda s: s.get("state") == "working")
+            self.post("/api/job/generate", {"id": jid, "resume": True})
+        self.wait_status(jid, lambda s: s.get("state") == "ready")
+        self.assertEqual(self.post("/api/job/generate", {"id": jid, "resume": True})["window"], 1)
+        self.wait_status(jid, lambda s: s.get("state") == "ready")
+        self.assertTrue(self.run_of(jid)["resume"])
+        self.post("/api/job/generate/cancel", {"id": jid})
+
+    def test_the_day_applied_can_be_changed_and_undone(self):
+        ids = self.add_jobs([("Sent", {"status": "applied", "applied_at": ""}), ("Open", {"ai_fit": 50})])
+        answer = self.post("/api/applied-date", {"id": ids["Sent"], "date": "2026-12-12"})
+        self.assertEqual(self.get(f"/api/job?id={ids['Sent']}")["applied_at"], "2026-12-12")
+        self.post("/api/status", {"restore": answer["before"]})
+        self.assertEqual(self.get(f"/api/job?id={ids['Sent']}")["applied_at"], "")
+        tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        for job, date in ((ids["Sent"], "soon"), (ids["Sent"], tomorrow), (ids["Open"], "2026-12-12")):
+            with self.assertRaises(urllib.error.HTTPError, msg=date):
+                self.post("/api/applied-date", {"id": job, "date": date})
+
+    def test_a_run_lost_in_line_says_so(self):
+        """Runs that wait for a free window are gone when the dashboard closes: their card says it."""
+        a, b = self.use_windows(1)[:2]
+        self.post("/api/job/generate", {"id": a, "description": "slow"})
+        self.assertEqual(self.post("/api/job/generate", {"id": b, "description": "slow"})["queued"], 1)
+        self.assertEqual(self.run_of(b)["state"], "queued")
+        self.second_dashboard()
+        self.assertEqual(self.run_of(b)["state"], "failed")
+        self.assertIn("in line", self.run_of(b)["message"])
+        self.assertFalse(self.run_of(b)["resume"])  # trying again makes the CV first
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        self.post("/api/job/generate/cancel", {"id": b})
+        self.post("/api/job/generate/cancel", {"id": a})
+
     def test_cancel_with_nothing_running(self):
         self.use_claude()
         jid = self.get("/api/jobs?min_score=0")["jobs"][0]["id"]
@@ -561,8 +682,10 @@ class DashboardTest(unittest.TestCase):
 
     def test_app_js_is_one_button(self):
         app_js = self.raw("/static/app.js").read()
-        for part in (b"Application filled", b"/api/application/open-folder", b"status.ready"):
+        for part in (b"Application filled", b"/api/application/open-folder", b"/api/job/sent"):
             self.assertIn(part, app_js)
+        names = re.findall(rb"^(?:async )?function (\w+)", app_js, re.M)
+        self.assertEqual([n for n in set(names) if names.count(n) > 1], [])  # the later one would silently win
         for gone in (b"Rebuild PDFs", b"Use this page for CV", b"Remember answers", b"ai-app-lang", b"ai-app-model"):
             self.assertNotIn(gone, app_js)
 
@@ -1090,6 +1213,46 @@ Spoken Languages & \begin{cvbullets}\item English (C2) | German (B1)\end{cvbulle
         self.assertFalse(d["columns"]["applied"][0]["confirmed"])
         self.assertIn("mail", d)
         self.assertEqual(d["unmatched"], [])
+
+    def test_a_task_is_done_and_a_date_changed_from_the_card(self):
+        ids = self._pipeline_jobs()
+        db = DB(os.path.join(self.dir, "t.db"))
+        db.save_mail_event({"message_id": "m3", "job_id": ids["Sent"], "received": "2026-12-21T10:00:00Z", "kind": "update",
+                            "next_step": "Send the form", "link": "https://form.example/1"})
+        db.commit()
+        db.con.close()
+
+        def card(title):
+            d = self.get(f"/api/job?id={ids[title]}")
+            stage = next(j for v in self.get("/api/pipeline")["columns"].values() for j in v if j["id"] == ids[title])
+            self.assertEqual((d["next_event"], d["tasks"]), (stage["next_event"], stage["tasks"]))  # panel and tile agree
+            return d["status"], (d["next_event"] or {}).get("event_at"), [t["next_step"] for t in d["tasks"]]
+        self.assertEqual(card("Sent"), ("applied", None, ["Send the form"]))
+        undo = self.post("/api/job/task", {"message_id": "m3"})["before"]
+        self.assertEqual(card("Sent")[2], [])
+        self.post("/api/status", {"restore": undo})
+        self.assertEqual(card("Sent")[2], ["Send the form"])
+
+        undo = self.post("/api/job/date", {"id": ids["Sent"], "at": "2099-01-09T10:00", "link": "https://z.example/1"})["before"]
+        status, at, _ = card("Sent")
+        self.assertEqual((status, dt.datetime.fromisoformat(at)), ("interview", dt.datetime(2099, 1, 9, 10).astimezone()))
+        self.post("/api/status", {"restore": undo})
+        self.assertEqual(card("Sent")[:2], ("applied", None))
+        self.post("/api/job/date", {"id": ids["Talking"], "at": ""})  # no date any more
+        self.assertEqual(card("Talking")[:2], ("interview", None))
+        for bad in ({"id": ids["Sent"], "at": "soon"}, {"id": ids["Fresh"], "at": "2099-01-09T10:00"},
+                    {"id": ids["Sent"], "at": "2099-01-09T10:00", "link": "javascript:alert(1)"}):
+            with self.assertRaises(urllib.error.HTTPError, msg=bad):
+                self.post("/api/job/date", bad)
+
+    def test_your_own_emails_are_not_a_reply_from_the_employer(self):
+        ids = self._pipeline_jobs()
+        db = DB(os.path.join(self.dir, "t.db"))
+        db.save_mail_event({"message_id": "m3", "job_id": ids["Sent"], "received": "2026-12-21T10:00:00Z", "kind": "my_reply"})
+        db.commit()
+        db.con.close()
+        cols = self.get("/api/pipeline")["columns"]
+        self.assertEqual((cols["applied"][0]["confirmed"], cols["interview"][0]["confirmed"]), (False, True))
 
     def test_check_mail_now_reads_the_mail_and_moves_the_card(self):
         ids = self._pipeline_jobs()

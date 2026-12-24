@@ -13,7 +13,12 @@ from . import answers
 
 REFUSED = ("linkedin.com", "xing.com", "stepstone.", "indeed.", "glassdoor.")
 
+# "Are you legally allowed / eligible / authorised to work in Germany?", "Dürfen Sie in Deutschland arbeiten?"
+_MAY_WORK = (r"legally (?:allowed|permitted|authori[sz]ed|entitled|eligible)"
+             r"|(?:allowed|permitted|authori[sz]ed|entitled|eligible|right|permission) to work|work authori[sz]ation"
+             r"|dürfen .{0,60}arbeiten|berechtig\w* .{0,60}arbeiten|arbeitsberechtig")
 _SENSITIVE = re.compile(
+    rf"{_MAY_WORK}|"
     r"salary|gehalt|vergütung|verguetung|compensation|\bwage|visa|visum|work permit|arbeitserlaubnis|aufenthalt"
     r"|sponsor|gender|geschlecht|pronoun|\banrede|\brace\b|ethnic|herkunft|nationalit|citizenship|staatsangeh"
     r"|staatsbürger|disab|behinder|veteran|date of birth|birth ?date|geburt|\bage\b|\balter\b", re.I)
@@ -70,12 +75,13 @@ def _pick_found_via(options, value):
     return None
 FREE_TEXT = {"text", "textarea"}
 YES = {"yes", "ja", "true", "on", "1", "x"}
-CHOICE = {"select", "radio", "checkbox", "combo"}  # combo = a dropdown built from an input (React-Select)
+# combo = a dropdown built from an input (React-Select); boxes = checkboxes of which one can be true (fold_boxes)
+CHOICE = {"select", "radio", "checkbox", "combo", "boxes"}
 
 
 def _listed(field):
     """A choice field whose options are known (a combo's list may fill only while typing: then none yet)."""
-    return field["kind"] in ("select", "radio") or (field["kind"] == "combo" and bool(field.get("options")))
+    return field["kind"] in ("select", "radio", "boxes") or (field["kind"] == "combo" and bool(field.get("options")))
 
 
 def refused_domain(url):
@@ -93,7 +99,7 @@ def classify(field):
     text = f"{field.get('label') or ''} {field.get('name') or ''}"
     if kind == "file":
         return "letter_file" if _LETTER.search(text) else "cv_file" if _RESUME.search(text) else "other_file"
-    if kind in ("checkbox", "radio", "select", "combo") and (
+    if kind in CHOICE and (
             _CONSENT.search(text) or _OPT_IN.search(text)
             or (not _FOUND_VIA.search(text) and _OPT_IN.search(" ".join(field.get("options") or [])))):
         return "consent"
@@ -159,8 +165,23 @@ _SYNONYMS = {
     "male": {"male", "männlich", "maennlich", "mann", "man", "herr", "mr", "m"},
     "female": {"female", "weiblich", "frau", "woman", "ms", "mrs", "w", "f"},
 }
-_PERMISSION = re.compile(r"authori[sz]ed|eligible|right to work|berechtigt|have a (valid )?(work )?permit"
+_WORK = re.compile(rf"visa|visum|sponsor|permit|arbeitserlaubnis|aufenthalt|{_MAY_WORK}", re.I)
+# What a "yes" means: "I may work" (_PERMISSION) or "I need a visa" (_NEEDS, unless it says "without")
+_PERMISSION = re.compile(rf"{_MAY_WORK}|authori[sz]ed|eligible|berechtigt|\bha(?:ve|s)\b.{{0,40}}\b(?:permit|visa)\b"
                          r"|besitzen sie|haben sie eine", re.I)
+_NEEDS = re.compile(r"(?:requir|need|benötig|brauch)\w*\b.{0,80}?(?:sponsor|visa|visum|permit|arbeitserlaubnis)"
+                    r"|(?:sponsor\w*|visa|visum)\b.{0,30}(?:requir|need|erforderlich|nötig|notwendig)", re.I)
+_WITHOUT = re.compile(r"\bwithout\b|\bohne\b", re.I)
+# The profile's answer is about employment in Germany: other countries and freelance work are the user's to answer
+_ELSEWHERE = re.compile(
+    r"\b(?:united states|america|united kingdom|great britain|england|scotland|ireland|irland|switzerland|schweiz|austria"
+    r"|österreich|netherlands|niederlande|belgi|luxemb|france|frankreich|spain|spanien|portugal|ital|poland|polen"
+    r"|czech|tschechi|slovak|slowak|hungary|ungarn|romania|rumänien|bulgaria|croatia|serbia|greece|sweden|schweden"
+    r"|denmark|dänemark|norway|norwegen|finland|finnland|estonia|latvia|lithuania|ukrain|turkey|türkei|israel|canada"
+    r"|kanada|australia|new zealand|singapore|india|japan|china|brazil|mexico|dubai|emirates)"
+    r"|(?-i:\b(?:US|USA|U\.S\.|UK|UAE)(?!\w))", re.I)
+_FREELANCE = re.compile(r"freelanc|self.?employ|freiberuf|selbst(?:st)?ändig|contractor", re.I)
+_OPEN_QUESTION = re.compile(r"^\W*(?:what|which|welche|describe|please (?:state|describe|specify)|current|aktuell)", re.I)
 _GERMAN = re.compile(r"[äöüß]|benötig|visum|anrede|geschlecht|arbeitserlaubnis|gehalt|sind sie|haben sie", re.I)
 
 
@@ -216,6 +237,39 @@ def pick_many(options, value):
             return list(dict.fromkeys(hits))
     hit = pick_option(options, value)
     return [hit] if hit else []
+
+
+def _answer_word(text):
+    """yes / no / male / female when an option starts with it (in English or German), else None."""
+    first = answers.normalize(text).split(" ", 1)[0]
+    return next((word for word, group in _SYNONYMS.items() if first in group), None)
+
+
+def fold_boxes(fields):
+    """Checkboxes that are the answers to one question of which only one can be true (Yes / No, Male / Female /
+    Diverse) as one choice field: kind "boxes", label = the question, `options` = the answers, `value` = the ticked
+    one, `boxes` = {answer: checkbox id}. Every other field stays as it is, a list of things to tick too."""
+    out, group = [], []
+
+    def close():
+        words = {_answer_word(f["option"]) for f in group}
+        if {"yes", "no"} <= words or {"male", "female"} <= words:
+            out.append({**group[0], "kind": "boxes", "label": group[0]["question"],
+                        "options": [f["option"] for f in group],
+                        "value": next((f["option"] for f in group if f.get("value")), ""),
+                        "boxes": {f["option"]: f["id"] for f in group}})
+        else:
+            out.extend(group)
+        group.clear()
+
+    for f in fields or []:
+        question = f.get("question") if f["kind"] == "checkbox" else ""
+        # an answer that comes twice: the next question, under the same heading
+        if group and (question != group[0]["question"] or f["option"] in [g["option"] for g in group]):
+            close()
+        (group if question else out).append(f)
+    close()
+    return out
 
 
 _SAL_NUM = r"\d{1,3}(?:[.,\u202f\u00a0 ]\d{3})+|\d{1,6}"
@@ -290,12 +344,14 @@ def sensitive_value(field, personal, job_text=""):
     p = personal or {}
     if re.search(r"salary|gehalt|vergütung|compensation", text, re.I):
         return _salary_answer(field, p, job_text)
-    elif re.search(r"visa|visum|sponsor|permit|arbeitserlaubnis|aufenthalt|right to work|authori[sz]ed", text, re.I):
+    elif _WORK.search(text):
         needs = p.get("sponsorship_needed")
-        if needs is None or needs == "":
+        if needs is None or needs == "" or _ELSEWHERE.search(text) or _FREELANCE.search(text) \
+                or (field.get("kind") not in CHOICE and _OPEN_QUESTION.search(text)):
             return None
         needs = needs if isinstance(needs, bool) else str(needs).strip().lower() in ("yes", "true", "ja", "1")
-        value = (not needs) if _PERMISSION.search(text) else needs
+        asks_need = _NEEDS.search(text) and not _WITHOUT.search(text)
+        value = needs if asks_need or not _PERMISSION.search(text) else not needs
     elif re.search(r"gender|geschlecht|anrede|pronoun", text, re.I):
         value = p.get("gender")
     elif re.search(r"race|ethnic|herkunft", text, re.I):
@@ -325,8 +381,14 @@ def plan(fields, values, saved, claude_answers=None, personal=None, job_text="")
     saved answer (free text, numbers, choices) are listed in ask_claude. `personal` = personal_information.json
     for the personal questions; `job_text` = the job ad (its salary range answers salary questions)."""
     actions, left, ask = [], [], []
+    fields = fold_boxes(fields)
 
     def act(f, value, source):
+        if f["kind"] == "boxes":  # tick the one box that says it
+            option = pick_option(f["options"], value)
+            if not option:
+                return leave(f, "sensitive" if classify(f) == "sensitive" else "no answer")
+            return actions.append({"id": f["boxes"][option], "kind": "checkbox", "value": "yes", "source": source})
         actions.append({"id": f["id"], "kind": f["kind"], "value": value, "source": source})
 
     def leave(f, reason):
@@ -338,12 +400,13 @@ def plan(fields, values, saved, claude_answers=None, personal=None, job_text="")
             act(f, hit["answer"], "saved")
         elif f["kind"] in FREE_TEXT | CHOICE | {"number"}:
             if claude_answers is None:
-                ask.append({"id": f["id"], "label": f["label"], "kind": f["kind"], "options": f.get("options") or []})
+                ask.append({"id": f["id"], "label": f["label"], "options": f.get("options") or [],
+                            "kind": "radio" if f["kind"] == "boxes" else f["kind"]})
                 return
             answer = str(claude_answers.get(f["id"]) or "").strip()
             if f["kind"] == "combo" and f.get("options"):
                 answer = "; ".join(pick_many(f["options"], answer))
-            elif f["kind"] in ("select", "radio"):
+            elif f["kind"] in ("select", "radio", "boxes"):
                 answer = pick_option(f.get("options"), answer) or ""
             elif f["kind"] == "checkbox":
                 answer = "yes" if answer.lower() in YES else ""
@@ -373,6 +436,10 @@ def plan(fields, values, saved, claude_answers=None, personal=None, job_text="")
             if hit:
                 act(f, hit["answer"], "saved")
             elif mine:
+                if f["kind"] == "checkbox":  # a box on its own: ticked only when it says the answer
+                    option = f.get("option") or f["label"]
+                    says_it = pick_option([option], mine) if _answer_word(option) else mine.lower() in YES
+                    mine = "yes" if says_it else "no"
                 act(f, mine, "profile")
             else:
                 leave(f, "sensitive")
@@ -521,12 +588,12 @@ _SCAN_JS = r"""(start) => {
       : kind === 'select' ? (el.selectedIndex > 0 ? clean(el.options[el.selectedIndex].text) : '')
       : kind === 'combo' ? comboValue(el)
       : el.value;
-    let label = labelOf(el);
+    let label = labelOf(el), answer = {};
     if (kind === 'checkbox') {
       const q = groupQuestion(el);
-      if (q && q !== label) label = q + ': ' + label;
+      if (q && q !== label) { answer = {question: q, option: label}; label = q + ': ' + label; }
     }
-    out.push({hid: id, kind, label, name: el.name || el.id || '',
+    out.push({hid: id, kind, label, ...answer, name: el.name || el.id || '',
               required: el.required || el.getAttribute('aria-required') === 'true', value,
               options: kind === 'select' ? [...el.options].map(o => clean(o.text)).filter(Boolean) : [],
               ctx: ctxOf(el), in_form: !!el.closest('form')});
@@ -787,7 +854,7 @@ def remember_open_page(browser, *, data_dir, include_sensitive=False):
         fields = scan(page)
     entries = answers.load(answers_path(data_dir))
     count = 0
-    for f in fields:
+    for f in fold_boxes(fields):
         key = classify(f)
         if not (key == "question" or (key == "sensitive" and include_sensitive)):
             continue
@@ -812,7 +879,7 @@ class AnswerTracker:
         self.first, self.last = {}, {}
 
     def see(self, fields):
-        for f in fields or []:
+        for f in fold_boxes(fields):
             key = classify(f)
             text = f"{f.get('label') or ''} {f.get('name') or ''}"
             if key not in ("question", "sensitive") or not (f.get("label") or "").strip():

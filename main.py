@@ -151,9 +151,15 @@ def cmd_apply(a, cfg):
 
 
 def _apply_auto(a, cfg, job, profile_dir, data_dir):
-    """The one-button flow: full ad, CV and cover letter, form or email filled, then wait for the user's Submit."""
+    """The one-button flow: full ad, CV and cover letter, form or email filled, then wait for the user's Submit. The
+    PID and ENDED lines are for the dashboard: it takes over a running application and shows how each one ended."""
     from jobhunter.applier import flow
     from jobhunter.applier.browser import HiretronBrowser
+    from jobhunter.core import now_iso
+    print(f"PID: {os.getpid()}", flush=True)
+
+    def ended(how, message=""):
+        print("ENDED: " + json.dumps({"how": how, "message": message, "at": now_iso()}, ensure_ascii=False), flush=True)
     db = DB(cfg["db_path"])
     browser = HiretronBrowser(cfg, data_dir, window=getattr(a, "window", 1))
 
@@ -170,13 +176,15 @@ def _apply_auto(a, cfg, job, profile_dir, data_dir):
                                    lang=a.lang, browser=browser, out=lambda line: print(line, flush=True),
                                    on_description=save_description)
     except Exception as e:  # every failure becomes one line the dashboard can show
-        _apply_fail(str(e) or type(e).__name__)
+        message = str(e) or type(e).__name__
+        print(f"application failed: {message}")
+        ended("error", message)
+        sys.exit(1)
     if report.get("applied"):
-        notes = (db.con.execute("SELECT notes FROM jobs WHERE id=?", (job["id"],)).fetchone()[0] or "").strip()
-        line = f"Applied {__import__('datetime').date.today().isoformat()} via HIRETRON. Files: {report['folder']}"
-        db.con.execute("UPDATE jobs SET status='applied', notes=? WHERE id=?",
-                       ((notes + "\n" + line).strip(), job["id"]))
+        when = now_iso()
+        db.mark_applied(job["id"], when, flow.applied_note(when, report["folder"]))
         db.commit()
+    ended(report.get("ended") or ("sent" if report.get("applied") else "done"))
 
 
 def cmd_apply_review(a, cfg):
