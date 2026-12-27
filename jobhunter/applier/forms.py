@@ -19,9 +19,10 @@ _MAY_WORK = (r"legally (?:allowed|permitted|authori[sz]ed|entitled|eligible)"
              r"|dürfen .{0,60}arbeiten|berechtig\w* .{0,60}arbeiten|arbeitsberechtig")
 _SENSITIVE = re.compile(
     rf"{_MAY_WORK}|"
-    r"salary|gehalt|vergütung|verguetung|compensation|\bwage|visa|visum|work permit|arbeitserlaubnis|aufenthalt"
-    r"|sponsor|gender|geschlecht|pronoun|\banrede|\brace\b|ethnic|herkunft|nationalit|citizenship|staatsangeh"
-    r"|staatsbürger|disab|behinder|veteran|date of birth|birth ?date|geburt|\bage\b|\balter\b", re.I)
+    r"salary|gehalt|vergütung|verguetung|compensation|\bwage|visa|visum|(?:work|residen\w*) permit|arbeitserlaubnis"
+    r"|aufenthalt"
+    r"|sponsor|gender|geschlecht|pronoun|\banrede|\brace\b|ethnic|herkunft|nationalit|\bcitizen|staatsangeh"
+    r"|staatsbürger|eu-?bürger|disab|behinder|veteran|date of birth|birth ?date|geburt|\bage\b|\balter\b", re.I)
 _CONSENT = re.compile(r"privacy|datenschutz|consent|einwillig|\bterms\b|\bagb\b|gdpr|dsgvo|i agree|ich stimme"
                       r"|zustimm|akzeptier|\baccept|confirm|bestätig|talent ?pool", re.I)
 # "Stay in the know!": yes = keep my data to contact me later, a consent too (in the label or in its options)
@@ -31,6 +32,8 @@ _LETTER = re.compile(r"cover ?letter|anschreiben|motivationsschreiben|motivation
 _START = re.compile(r"available from|availability|verfügbar|eintrittstermin|eintrittsdatum|start ?date|earliest start"
                     r"|frühest|starting date|beginn|ab wann", re.I)
 _GERMAN_START = re.compile(r"verfügbar|eintritt|frühest|beginn|ab wann", re.I)
+# "Are you willing to relocate to our location?": the word "location" does not make it the city field
+_MOVE = re.compile(r"\brelocat|relocalis|\bumzug|\bumzuziehen|\bumziehen", re.I)
 _RESUME = re.compile(r"resume|résumé|\bcv\b|lebenslauf|curriculum", re.I)
 _RULES = [
     ("full_name", re.compile(r"full name|vor- und nachname|vollständiger name|your name|ihr name", re.I)),
@@ -122,6 +125,8 @@ def classify(field):
         return "found_via"
     if _START.search(text):
         return "availability"
+    if _MOVE.search(text) and not _listed(field):  # a list with the city or country in it: the rules below
+        return "question"
     for key, rx in _RULES:
         if rx.search(text):
             return key
@@ -182,7 +187,33 @@ _ELSEWHERE = re.compile(
     r"|(?-i:\b(?:US|USA|U\.S\.|UK|UAE)(?!\w))", re.I)
 _FREELANCE = re.compile(r"freelanc|self.?employ|freiberuf|selbst(?:st)?ändig|contractor", re.I)
 _OPEN_QUESTION = re.compile(r"^\W*(?:what|which|welche|describe|please (?:state|describe|specify)|current|aktuell)", re.I)
-_GERMAN = re.compile(r"[äöüß]|benötig|visum|anrede|geschlecht|arbeitserlaubnis|gehalt|sind sie|haben sie", re.I)
+_GERMAN = re.compile(r"[äöüß]|benötig|visum|anrede|geschlecht|arbeitserlaubnis|aufenthalt|gehalt|sind sie|haben sie",
+                     re.I)
+_HAS_PERMIT = re.compile(r"permit|arbeitserlaubnis|aufenthalt", re.I)
+# Until when, which number, permanent or not: the profile does not say, so these are the user's to answer
+_HOW_LONG = re.compile(
+    r"until|expir|gültig\w* (?:bis|seit)|bis wann|ablauf|läuft|\bvalid(?:ity)? (?:to|through|from|for (?:at|more|the next|\d))"
+    r"|(?:at least|mindestens) \d|\bnumber\b|nummer|\bissued?\b|ausgestellt|niederlassungserlaubnis"
+    r"|(?:permanent|unlimited|indefinite|unbefristet\w*|dauerhaft\w*) (?:\w+ )?(?:work|resid|right|permission"
+    r"|arbeitserl|aufenthalt)", re.I)
+_CITIZEN = re.compile(r"\bcitizen|\bnationals? of\b|nationalit|staatsangeh|staatsbürger|eu-?bürger", re.I)
+_ARE_YOU = re.compile(r"\bare you\b|\bdo you (?:hold|have|possess)\b|\b(?:sind|haben|besitzen) sie\b", re.I)
+# Citizen questions that ask for more than the profile says (residence, the past, groups of countries)
+_MORE_THAN_CITIZEN = re.compile(
+    r"\bnon\b|\bnot\b|nicht|other\b|weitere|andere|more than|outside|außerhalb|\bthird|\bdritt|\bever\b|jemals|former"
+    r"|previous|früher|\bborn\b|geboren|resid|wohn|\bliv(?:e|ing)\b|travel|family|parent|spouse|sanction|embargo|export"
+    r"|\bgroup\b|listed|restricted|subject to|commonwealth|\bnato\b|schengen|oecd|country (?:where|in which)", re.I)
+_EU_ASKED = re.compile(r"\beu\b|\beu-?bürger|european union|europäische\w* union|\beea\b|\bewr\b", re.I)
+_COUNTRY_ASKED = re.compile(
+    r"\b(?:citizens?|nationals?) of (?:any of (?:these|the following)(?: countries)?:? ?)?(?:the )?(?-i:[A-Z])"
+    r"|\b(?:german|deutsche\w*|us|u\.s\.|american|british|uk|swiss|schweizer|austrian|österreichische\w*)\b"
+    r".{0,20}(?:citizen|national|staats)", re.I)
+_EU = set("""austria belgium bulgaria croatia cyprus czechia denmark estonia finland france germany greece hungary ireland
+italy latvia lithuania luxembourg malta netherlands poland portugal romania slovakia slovenia spain sweden österreich
+belgien bulgarien kroatien zypern tschechien dänemark estland finnland frankreich deutschland griechenland ungarn irland
+italien lettland litauen luxemburg niederlande polen rumänien slowakei slowenien spanien schweden""".split()) | {
+    "czech republic", "the netherlands"}
+_NEXT_TO_EU = {"norway", "iceland", "liechtenstein", "switzerland", "norwegen", "island", "schweiz"}
 
 
 def _has_words(text, words):
@@ -337,6 +368,66 @@ def _salary_answer(field, personal, job_text):
     return f"{low} {'bis' if _GERMAN.search(text) else 'to'} {high}"
 
 
+def _own_words(personal, key, text):
+    """The profile's texts for `key` (English, and `<key>_de`), the one in the label's language first."""
+    texts = [str(personal.get(k) or "").strip() for k in (key, key + "_de")]
+    return [t for t in (reversed(texts) if _GERMAN.search(text) else texts) if t]
+
+
+def _permit_answer(field, text, personal):
+    """Work permit and visa questions about employment in Germany: True / False for "do you have" / "do you need"
+    (from sponsorship_needed), the words of residence_permit for "which one". None = the user answers."""
+    if _ELSEWHERE.search(text) or _FREELANCE.search(text) or _HOW_LONG.search(text) or field.get("kind") == "date":
+        return None
+    permit = _own_words(personal, "residence_permit", text)
+    without = _NEEDS.search(text) and _WITHOUT.search(text)  # "able to work without needing a visa?"
+    asks_need = _NEEDS.search(text) and not without
+    asks_have = without or _PERMISSION.search(text)
+    sponsor = re.search("sponsor", text, re.I)
+    if field.get("kind") not in CHOICE and (_OPEN_QUESTION.search(text) or not (asks_need or asks_have or sponsor)):
+        return permit[0] if permit else None
+    needs = personal.get("sponsorship_needed")
+    if needs is None or needs == "":
+        value = None
+    else:
+        needs = needs if isinstance(needs, bool) else str(needs).strip().lower() in ("yes", "true", "ja", "1")
+        if asks_need or (sponsor and not asks_have):
+            value = needs
+        else:  # "Visa: Yes / No" alone can mean both, "Work permit: Yes / No" asks whether you have one
+            value = not needs if asks_have or _HAS_PERMIT.search(text) else None
+    options = field.get("options") or []
+    if options and (value is None or not pick_option(options, "yes" if value else "no")):
+        return next((o for o in (pick_option(options, x) for x in permit) if o), None)
+    return value
+
+
+def _citizen_answer(field, text, personal):
+    """The citizenship from the profile (citizenship, citizenship_de, citizenship_country), or True / False for "are
+    you a citizen of ...?". None = the user answers."""
+    own, country = _own_words(personal, "citizenship", text), str(personal.get("citizenship_country") or "").strip()
+    names = own + ([country] if country else [])
+    if not names:
+        return None
+    if _ARE_YOU.search(text) and not _OPEN_QUESTION.search(text):
+        if _MORE_THAN_CITIZEN.search(text):
+            return None
+        german = str(personal.get("citizenship_de") or "").strip()
+        if any(re.search(rf"(?<!\w){re.escape(n)}(?:e|en|er|es)?(?!\w)" if n == german
+                         else rf"(?<!\w){re.escape(n)}(?!\w)", text, re.I) for n in names):
+            return True
+        if _EU_ASKED.search(text):
+            land = country.lower()
+            return None if not land or land in _NEXT_TO_EU else land in _EU
+        return False if _COUNTRY_ASKED.search(text) else None
+    if field.get("kind") == "checkbox":
+        return None
+    if field.get("kind") in CHOICE and not field.get("options"):  # a list that fills while typing: countries
+        return country or names[0]
+    if field.get("options"):
+        return next((o for o in (pick_option(field["options"], n) for n in names) if o), None)
+    return names[0]
+
+
 def sensitive_value(field, personal, job_text=""):
     """The answer to a personal question from the user's own personal_information.json (filled locally, never
     sent to Claude), or None when the file does not answer it. Salary also looks at the job ad (`job_text`)."""
@@ -345,13 +436,9 @@ def sensitive_value(field, personal, job_text=""):
     if re.search(r"salary|gehalt|vergütung|compensation", text, re.I):
         return _salary_answer(field, p, job_text)
     elif _WORK.search(text):
-        needs = p.get("sponsorship_needed")
-        if needs is None or needs == "" or _ELSEWHERE.search(text) or _FREELANCE.search(text) \
-                or (field.get("kind") not in CHOICE and _OPEN_QUESTION.search(text)):
-            return None
-        needs = needs if isinstance(needs, bool) else str(needs).strip().lower() in ("yes", "true", "ja", "1")
-        asks_need = _NEEDS.search(text) and not _WITHOUT.search(text)
-        value = needs if asks_need or not _PERMISSION.search(text) else not needs
+        value = _permit_answer(field, text, p)
+    elif _CITIZEN.search(text):
+        value = _citizen_answer(field, text, p)
     elif re.search(r"gender|geschlecht|anrede|pronoun", text, re.I):
         value = p.get("gender")
     elif re.search(r"race|ethnic|herkunft", text, re.I):

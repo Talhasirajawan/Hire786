@@ -100,6 +100,9 @@ h3 { font-size: 14px; font-weight: 700; margin: 16px 0 8px; }
 }
 .nav button:hover { color: var(--text); }
 .nav button.active { color: var(--text); font-weight: 700; border-bottom-color: var(--primary); }
+.since { margin-left: auto; font-size: 13px; color: var(--text-muted); }
+.since b { color: var(--text); }
+.since:not([hidden]) + .topbar-right { margin-left: 0; }
 .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
 
 /* ===================================================== CONTROLS */
@@ -260,6 +263,8 @@ button.pill:hover { color: var(--text); }
 .facts .few { color: var(--success-text); font-weight: 500; }
 .facts .many { color: var(--warning-text); }
 .star { color: var(--violet-text); }
+.applied-before { font-size: 13px; font-weight: 500; color: var(--warning-text); }
+.panel > .applied-before { margin-top: 14px; }
 .reason { font-size: 13px; color: var(--text-muted); max-width: 90ch; }
 .tile.job .reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .fit { display: flex; flex-direction: column; align-items: center; min-width: 34px; line-height: 1.2; font-variant-numeric: tabular-nums; }
@@ -302,6 +307,9 @@ button.pill:hover { color: var(--text); }
 .ad-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 75ch; line-height: 1.6; }
 .tile .ad-text { max-height: 360px; overflow-y: auto; margin-top: 8px; font-size: 13px; }
 .shell:not([data-view="jobs"]) .panel { position: absolute; z-index: 60; top: 0; right: 0; bottom: 0; max-width: 100%; box-shadow: var(--shadow-lg); }
+@media (min-width: 1180px) {  /* the tile of the open job beside it has the status buttons already */
+  .shell[data-view="jobs"] .body:has(#jlist .tile.open) .panel .moves { display: none; }
+}
 @media (max-width: 1179px) {
   .panel { position: absolute; z-index: 60; top: 0; right: 0; bottom: 0; width: min(560px, 100%); box-shadow: var(--shadow-lg); }
 }
@@ -433,27 +441,33 @@ input.numbox { width: 84px; text-align: right; }
 .src-body { display: none; padding: 0 0 12px 20px; }
 .src-row.open .src-body { display: block; }
 
-.profile-json { margin-top: 4px; }
-.profile-diff { display: grid; gap: 12px; margin: 12px 0; }
-.profile-diff-file { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.profile-diff-file h3 { margin: 0; padding: 10px 12px; background: var(--sunken); }
-.profile-diff-file p { margin: 8px 12px; color: var(--text-muted); font-size: 13px; }
-.profile-diff-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
-.profile-diff-table th, .profile-diff-table td { padding: 8px; border-top: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.profile-diff-table th:first-child, .profile-diff-table td:first-child { width: 24%; }
-.profile-diff-old { background: var(--danger-soft); }
-.profile-diff-new { background: var(--success-soft); }
-.profile-diff-edit { min-height: 38px; max-height: 140px; padding: 6px; }
-.profile-diff-edit.profile-diff-invalid { border-color: var(--danger); }
-.profile-diff-save { margin: 8px 12px 12px; }
-.profile-diff-empty { padding: 12px; color: var(--text-muted); }
+/* My profile: the form, one box per job / project / degree, the changes of an uploaded CV */
+#st-application-profile textarea { field-sizing: content; min-height: 60px; max-height: 420px; }
+#st-application-profile h3 { margin: 18px 0 8px; }
+.prof-help { margin-top: 4px; color: var(--text-muted); font-size: 12.5px; }
+.prof-entry { margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.prof-entry > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 10px 12px; cursor: pointer; }
+.prof-entry > summary span { color: var(--text-muted); font-size: 13px; }
+.prof-entry > div { padding: 4px 12px 12px; }
+.prof-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 78px; gap: 8px; align-items: start; margin-bottom: 8px; }
+.prof-line.three { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, .6fr) 78px; }
+.prof-line textarea { min-height: 0 !important; }
+.cv-change { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; padding: 9px 0; border-top: 1px solid var(--border); cursor: pointer; font-size: 13.5px; }
+.cv-change input { margin-top: 3px; }
+.cv-change b { font-weight: 600; }
+.cv-change .old, .cv-change .fresh { display: block; margin-top: 4px; padding: 5px 8px; border-radius: var(--radius); white-space: pre-line; overflow-wrap: anywhere; }
+.cv-change .old { background: var(--danger-soft); }
+.cv-change .fresh { background: var(--success-soft); }
+.cv-changes { margin: 12px 0 20px; padding: 12px 14px; border: 1px solid var(--primary); border-radius: var(--radius-lg); }
+.cv-changes h4 { margin: 14px 0 6px; font-size: 13.5px; }
 
 /* ===================================================== OVER THE PAGE: dialog, save bar, messages */
 .dialog { margin: auto; width: min(620px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); }
 .dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .savebar { display: none; position: fixed; z-index: 80; left: 0; right: 0; bottom: 0; align-items: center; gap: 14px; padding: 10px 24px; background: var(--surface); border-top: 1px solid var(--primary); }
 .savebar.active { display: flex; }
-.savebar .sw-line { margin-left: auto; padding: 0; }
+.savebar b { margin-right: auto; }
+.savebar .sw-line { padding: 0; }
 #toast-container { position: fixed; z-index: 100; left: 24px; bottom: 24px; display: flex; flex-direction: column; gap: 8px; }
 .toast { display: flex; align-items: flex-start; gap: 10px; min-width: 240px; max-width: 420px; padding: 11px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg); transition: opacity .2s, transform .2s; }
 .toast.ok .toast-icon { color: var(--success-text); }
@@ -463,7 +477,13 @@ input.numbox { width: 84px; text-align: right; }
 .toast-msg { flex: 1; white-space: pre-line; overflow-wrap: anywhere; }
 .toast-close { border: 0; background: none; color: var(--text-muted); font-size: 18px; line-height: 1.2; }
 
-@media (max-width: 1400px) { .tile-actions { grid-column: 1 / -1; } }  /* all buttons in one row */
+@media (max-width: 1400px) {
+  .tile-actions { grid-column: 1 / -1; }  /* all buttons in one row */
+  .topbar { flex-wrap: wrap; height: auto; row-gap: 0; }
+  .nav, .topbar-right { height: 55px; }
+  .since { order: 1; flex-basis: 100%; padding-bottom: 10px; }  /* a line of its own under the pages */
+  .since:not([hidden]) + .topbar-right { margin-left: auto; }
+}
 @media (max-width: 1024px) { .columns, .columns.even { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 720px) {
   .topbar { gap: 8px; padding: 0 12px; }

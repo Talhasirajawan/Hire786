@@ -39,6 +39,12 @@ def add(entries, *, entry_id, base, lang, text, keywords):
                              "keywords": sorted(keywords or []), "date": date.today().isoformat()}]
 
 
+def follow(entries, places):
+    """The lines after the profile's jobs moved: `places` = {"w0": "w1", "w2": None}; None = the job is gone."""
+    return [{**e, "entry_id": places.get(e["entry_id"], e["entry_id"])} for e in entries
+            if places.get(e["entry_id"], e["entry_id"])]
+
+
 def select(entries, ad_text, limit=30):
     """The lines that best match a job ad: most shared keywords first, newest first on a tie."""
     ad = keywords(ad_text)

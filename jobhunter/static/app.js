@@ -83,9 +83,13 @@ function toast(msg, isErr=false, action=null){  // action: {label, run} = a butt
 }
 
 /* ================================================================ API & STORAGE */
+let pageVersion = null;  // every answer names the version of the page's files: another one than at first = an update
+$("page-update").onclick = () => location.reload();
 async function api(path, body){
   const opt = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
-  const r = await fetch(path, opt);
+  const r = await fetch(path, opt), version = r.headers.get("X-Page-Version");
+  pageVersion = pageVersion || version;
+  if(version && version !== pageVersion) $("page-update").hidden = false;
   let d = {};
   try { d = await r.json(); } catch(e){}
   if(!r.ok){
@@ -123,6 +127,16 @@ const fmtTime = t => {
   if(!t) return "";
   const d = new Date(t);
   return isNaN(d) ? t : d.toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+};
+
+// A recent time in words: "today, 1:35 AM", "yesterday, 5:18 PM", "Dec 25, 5:18 PM"
+const fmtNear = t => {
+  const d = new Date(t);
+  if(isNaN(d)) return t || "";
+  const time = d.toLocaleTimeString([], {timeStyle: "short"}), days = daysUntil(d);
+  if(days === 0 || days === -1) return `${days ? "yesterday" : "today"}, ${time}`;
+  const year = d.getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"};
+  return `${d.toLocaleDateString([], {month: "short", day: "numeric", ...year})}, ${time}`;
 };
 
 // applied_at: a time, or only a day when you typed it
@@ -194,7 +208,7 @@ function subTabs(navId, prefix, storeKey, load, moved={}){
 const ACTIVITY = subTabs("activity-nav", "av-", "activityTab",
   {runs: () => loadHistory(), review: () => loadRelevanceReview(true), stats: () => loadStats()});
 const SETTINGS = subTabs("settings-nav", "st-", "settingsTab",
-  {sources: () => loadCompanies(), ranking: () => labRun(), "application-profile": () => loadApplicationProfiles()},
+  {sources: () => loadCompanies(), ranking: () => labRun(), "application-profile": () => loadProfile()},
   {exclusions: "search", companies: "sources", alerts: "sources"});
 $("runpill").onclick = () => { switchView("activity"); ACTIVITY.show("runs"); };
 
@@ -204,259 +218,321 @@ document.addEventListener("click", e => {
 });
 document.querySelectorAll(".menu button").forEach(b => b.addEventListener("click", () => { b.closest("details").open = false; }));
 
-/* ================================================================ APPLICATION PROFILE JSON */
-const APPLICATION_PROFILE_FILES = ["personal_information", "profile_data", "experience_data"];
-let applicationProfilesLoaded = false;
-let applicationProfileDrafts = {};
-let applicationProfileSaved = {};
-let extractedApplicationProfiles = null;
-let extractedApplicationProfileBefore = null;
+/* ================================================================ MY PROFILE (Settings) */
+// The three profile files as one draft (PROFILE); saved with the same bar as every other setting. Server: /api/profile
+const PERSONAL = "personal_information", CONTACT = "profile_data", CV = "experience_data";
+let PROFILE = null, PROFILE_SAVED = "", PROFILE_VERSION = "";
+const openEntries = new WeakSet();  // boxes that stay open when the page is drawn again
 
-function applicationProfilesDirty(){
-  return APPLICATION_PROFILE_FILES.some(name => applicationProfileDrafts[name] !== applicationProfileSaved[name]);
+const YES_NO = [["", "Not set"], [true, "Yes"], [false, "No"]];
+// at = where the value stands; more than one place: shown from the first that has it, saved to all
+const PROFILE_FORM = [
+  ["Contact", [
+    {label: "First name", at: [[PERSONAL, "first_name"]], then: fullName}, {label: "Last name", at: [[PERSONAL, "last_name"]], then: fullName},
+    {label: "Email", at: [[CONTACT, "email"], [PERSONAL, "email"]]}, {label: "Phone", at: [[CONTACT, "phone"], [PERSONAL, "phone"]]},
+    {label: "Street", at: [[PERSONAL, "street"]]}, {label: "House number", at: [[PERSONAL, "house_number"]]},
+    {label: "Postal code", at: [[PERSONAL, "postal_code"]]}, {label: "City", at: [[PERSONAL, "city"]]},
+    {label: "Place shown on your CV", at: [[CONTACT, "address"]]}, {label: "LinkedIn", at: [[CONTACT, "linkedin"]]},
+    {label: "GitHub", at: [[CONTACT, "github"]]}, {label: "Website", at: [[CONTACT, "portfolio"]]}]],
+  ["Work permit and moving", [
+    {label: "Residence permit", at: [[PERSONAL, "residence_permit"]], help: "Your answer when a form asks which permit you have"},
+    {label: "The same in German", id: "residence_permit_de", at: [[PERSONAL, "residence_permit_de"]]},
+    {label: "Do you need visa sponsorship?", at: [[PERSONAL, "sponsorship_needed"]], options: YES_NO},
+    {label: "Would you move for a job?", at: [[PERSONAL, "relocation"]], hint: "Would move anywhere in Germany"},
+    {label: "Citizenship", at: [[PERSONAL, "citizenship"]], hint: "Canadian"},
+    {label: "The same in German", at: [[PERSONAL, "citizenship_de"]], hint: "kanadisch"},
+    {label: "Country of citizenship", at: [[PERSONAL, "citizenship_country"]], hint: "Canada"}, null,
+    {label: "Permit line on your CV", at: [[PERSONAL, "work_permit"]], help: "Printed on the CV and the letter. Empty: no line."},
+    {label: "The same in German", at: [[PERSONAL, "work_permit_de"]]}]],
+  ["Start and salary", [
+    {label: "Can you start immediately?", at: [[PERSONAL, "immediate_start"]], options: YES_NO}, null,
+    {label: "Availability line on your CV", at: [[PERSONAL, "availability"]]},
+    {label: "The same in German", at: [[PERSONAL, "availability_de"]]},
+    {label: "Salary per year in €", at: [[PERSONAL, "expected_salary"]], hint: "40000 to 50000", help: "Used when the ad names no salary"},
+    {label: "Hourly rate in €", at: [[PERSONAL, "expected_hourly_rate"]], help: "Only for forms that ask for an hourly rate"}]],
+  ["Personal answers", [
+    {label: "Date of birth", at: [[PERSONAL, "date_of_birth"]]}, {label: "Age", at: [[PERSONAL, "age"]]},
+    {label: "Gender", at: [[PERSONAL, "gender"]]}, {label: "Ethnicity", at: [[PERSONAL, "race"]]},
+    {label: "Disability", at: [[PERSONAL, "disability_status"]]}, {label: "Veteran status", at: [[PERSONAL, "Veteran_status"]]}],
+    "Only for forms that ask. Empty: the question is left for you."],
+];
+const PROFILE_TOP = [{label: "Job title on the CV", at: [[CV, "title"]], wide: true},
+                     {label: "Profile text", at: [[CV, "summary"]], wide: true, lines: true}];
+// box = one box per entry (fields, then one line per bullet); without box: one row per entry
+const PROFILE_LISTS = [
+  {title: "Jobs", one: "job", at: [CV, "professional_experience"], box: true, name: ["job_title", "company_name"],
+   fields: [["job_title", "Job title"], ["company_name", "Company"], ["start_date", "From", "07.2021"], ["end_date", "Until", "empty = today"], ["company_location", "Place"]],
+   lines: ["responsibilities", "What you did, one line each"]},
+  {title: "Education", one: "degree", at: [CONTACT, "education"], box: true, name: ["type_of_degree", "degree"],
+   fields: [["type_of_degree", "Degree", "Master's"], ["degree", "Subject"], ["institution_name", "School"], ["education_location", "Place"], ["start_year", "From"], ["end_year", "Until"]],
+   lines: ["details", "More about it, one line each"]},
+  {title: "Projects", one: "project", at: [CV, "projects"], box: true, name: ["name"],
+   fields: [["name", "Name"], ["location", "Place"], ["start_date", "From"], ["end_date", "Until"]], lines: ["descriptions", "What it is, one line each"]},
+  {title: "Skills", one: "skill group", at: [CV, "skills"], fields: [["domain", "Group"], ["technologies", "Skills, separated by |", "", "long"]]},
+  {title: "Languages", one: "language", at: [CONTACT, "languages"], fields: [["language", "Language"], ["proficiency", "Level"]]},
+  {title: "Certificates and courses", one: "certificate", at: [CONTACT, "certifications"],
+   fields: [["certificate", "Name"], ["certification_provider", "Given by"], ["issue_year", "Date"]]},
+  {title: "Achievements", one: "achievement", at: [CONTACT, "achievements"], fields: [["date", "Date"], ["text", "What", "", "long"]]},
+];
+
+function fullName(){
+  PROFILE[CONTACT].name = [PROFILE[PERSONAL].first_name, PROFILE[PERSONAL].last_name].filter(Boolean).join(" ");
 }
-function showApplicationProfile(){
-  const name = $("application-profile-file").value;
-  $("application-profile-json").value = applicationProfileDrafts[name] || "";
-  updateApplicationProfileStatus();
+function profileDirty(){ return !!PROFILE && JSON.stringify(PROFILE) !== PROFILE_SAVED; }
+function setProfile(d){
+  PROFILE = d.profiles;
+  PROFILE_SAVED = JSON.stringify(PROFILE);
+  PROFILE_VERSION = d.version;
+  const pick = $("profile-earlier");
+  pick.replaceChildren(...d.earlier.map(v => {
+    const o = el("option", "", fmtTime(v.saved));
+    o.value = v.id;
+    return o;
+  }));
+  $("profile-earlier-row").hidden = !d.earlier.length;
+  $("profile-earlier-note").textContent = d.earlier.length
+    ? "Every save keeps the version before it, the last 10. The date says until when it was used."
+    : "Every save keeps the version before it, so you can go back. There is none yet.";
+  renderProfile();
+  dirty();
 }
-function updateApplicationProfileStatus(){
-  const name = $("application-profile-file").value;
-  const dirty = applicationProfileDrafts[name] !== applicationProfileSaved[name];
-  $("application-profile-state").textContent = dirty ? "Unsaved changes" : "Saved";
-  $("application-profile-save").disabled = !dirty;
+async function loadProfile(){
+  if(profileDirty()) return;
+  try { setProfile(await api("/api/profile")); } catch(e){ toast(e.message, true); }
 }
-async function loadApplicationProfiles(){
-  if(applicationProfilesLoaded) return;
-  try {
-    const d = await api("/api/application-profiles");
-    for(const name of APPLICATION_PROFILE_FILES){
-      const text = JSON.stringify(d.profiles[name], null, 2);
-      applicationProfileDrafts[name] = text;
-      applicationProfileSaved[name] = text;
+async function saveProfile(){
+  const d = await api("/api/profile", {profiles: PROFILE, version: PROFILE_VERSION});
+  for(const {at: [file, key]} of PROFILE_LISTS){  // the boxes you work in stay open
+    (PROFILE[file][key] || []).forEach((entry, i) => {
+      if(openEntries.has(entry) && (d.profiles[file][key] || [])[i]) openEntries.add(d.profiles[file][key][i]);
+    });
+  }
+  setProfile(d);
+  toast("Profile saved");
+}
+
+function profileField(f){
+  const box = el("div", "field"), id = "pf-" + f.at[0][1], label = el("label", "lbl", f.label);
+  const saved = JSON.parse(PROFILE_SAVED), values = f.at.map(([file, key]) => PROFILE[file][key]);
+  const value = values.find(v => v !== undefined && v !== null && v !== "");
+  const input = f.options ? el("select") : f.lines ? el("textarea") : el("input");
+  if(f.options) f.options.forEach(([v, text]) => {
+    const o = el("option", "", text);
+    o.value = String(v);
+    input.appendChild(o);
+  });
+  label.htmlFor = input.id = id;
+  input.value = value === undefined ? "" : String(value);
+  if(f.hint) input.placeholder = "e.g. " + f.hint;
+  input.addEventListener("input", () => {
+    const v = f.options ? f.options.find(o => String(o[0]) === input.value)[0] : input.value.trim();
+    for(const [file, key] of f.at){
+      if(v === "" && !(key in saved[file])) delete PROFILE[file][key];
+      else PROFILE[file][key] = v;
     }
-    applicationProfilesLoaded = true;
-    showApplicationProfile();
+    if(f.then) f.then();
+    dirty();
+  });
+  box.append(label, input);
+  if(f.help) box.appendChild(el("div", "prof-help", f.help));
+  return box;
+}
+function profileGrid(fields){
+  const grid = el("div", "grid-2");
+  fields.forEach(f => {
+    const cell = f ? profileField(f) : el("div");  // null = an empty cell: pairs stay side by side
+    if(f && f.wide) cell.style.gridColumn = "1 / -1";
+    grid.appendChild(cell);
+  });
+  return grid;
+}
+function renderProfile(){
+  $("profile-details").replaceChildren(...PROFILE_FORM.flatMap(([title, fields, note]) =>
+    [el("h3", "", title), ...(note ? [el("p", "card-desc", note)] : []), profileGrid(fields)]));
+  $("profile-cv").replaceChildren(profileGrid(PROFILE_TOP), ...PROFILE_LISTS.map(renderProfileList));
+}
+function renderProfileList(list){
+  const host = el("section"), [file, key] = list.at, entries = () => PROFILE[file][key] || [];
+  host.id = "pl-" + key;
+  const draw = () => { host.replaceWith(renderProfileList(list)); dirty(); };
+  const entryInput = (entry, [name, label, hint, long]) => {
+    const input = el(long ? "textarea" : "input");
+    input.value = entry[name] === undefined || entry[name] === null ? "" : String(entry[name]);
+    if(hint) input.placeholder = hint;
+    if(long) input.rows = 1;
+    input.setAttribute("aria-label", label);
+    input.addEventListener("input", () => { entry[name] = input.value.replace(/\s+/g, " ").trim(); dirty(); });
+    return input;
+  };
+  const action = (text, run, off=false) => {
+    const b = el("button", "btn sm", text);
+    b.type = "button";
+    b.disabled = off;
+    b.onclick = run;
+    return b;
+  };
+  host.appendChild(el("h3", "", list.title));
+  if(!list.box && entries().length){
+    const head = el("div", "prof-line lbl" + (list.fields.length === 3 ? " three" : ""));
+    list.fields.forEach(f => head.appendChild(el("span", "", f[1])));
+    host.appendChild(head);
+  }
+  entries().forEach((entry, i) => {
+    const remove = action("Remove", () => { entries().splice(i, 1); draw(); });
+    if(!list.box){
+      const line = el("div", "prof-line" + (list.fields.length === 3 ? " three" : ""));
+      list.fields.forEach(f => line.appendChild(entryInput(entry, f)));
+      remove.setAttribute("aria-label", `Remove ${entry[list.fields[0][0]] || list.one}`);
+      line.appendChild(remove);
+      host.appendChild(line);
+      return;
+    }
+    const box = el("details", "prof-entry"), head = el("summary"), body = el("div"), grid = el("div", "grid-2");
+    box.open = openEntries.has(entry);
+    box.ontoggle = () => box.open ? openEntries.add(entry) : openEntries.delete(entry);
+    const dates = ["start_date", "start_year"].map(k => entry[k]).find(Boolean);
+    const until = entry.end_date || entry.end_year || "today";
+    head.append(el("b", "", list.name.map(k => entry[k]).filter(Boolean).join(", ") || `New ${list.one}`));
+    if(dates) head.append(el("span", "", `${dates} – ${until}`));
+    list.fields.forEach(f => {
+      const cell = el("label", "field");
+      cell.append(el("span", "lbl", f[1]), entryInput(entry, f));
+      grid.appendChild(cell);
+    });
+    const lines = el("textarea"), [name, label] = list.lines, cell = el("label", "field");
+    lines.value = (entry[name] || []).join("\n");
+    lines.addEventListener("input", () => {
+      entry[name] = lines.value.split("\n").map(x => x.trim()).filter(Boolean);
+      dirty();
+    });
+    cell.append(el("span", "lbl", label), lines);
+    const swap = j => { const all = entries(); [all[i], all[j]] = [all[j], all[i]]; draw(); };
+    const buttons = el("div", "btn-row");
+    buttons.append(action("Move up", () => swap(i - 1), i === 0),
+                   action("Move down", () => swap(i + 1), i === entries().length - 1), remove);
+    body.append(grid, cell, buttons);
+    box.append(head, body);
+    host.appendChild(box);
+  });
+  host.appendChild(action(`Add ${list.one}`, () => {
+    const entry = Object.fromEntries(list.fields.map(f => [f[0], ""]));
+    if(list.lines) entry[list.lines[0]] = [];
+    if(key === "professional_experience") entry._id = crypto.randomUUID();
+    if(!PROFILE[file][key]) PROFILE[file][key] = [];
+    if(list.box) entries().unshift(entry); else entries().push(entry);  // the newest job is the first on a CV
+    openEntries.add(entry);
+    draw();
+    const rows = $("pl-" + key).querySelectorAll(list.box ? ".prof-entry" : ".prof-line:not(.lbl)");
+    rows[list.box ? 0 : rows.length - 1].querySelector("input").focus();
+  }));
+  return host;
+}
+
+// ---- a CV file: read it, show what it changes, save the ticked changes
+function profileBusy(){  // the comparison is with what is saved
+  if(!profileDirty()) return false;
+  toast("Save or discard your changes first", true);
+  return true;
+}
+$("profile-file").onchange = () => {
+  $("profile-read").disabled = !$("profile-file").files.length;
+  $("profile-changes").replaceChildren();
+};
+$("profile-read").onclick = async () => {
+  const file = $("profile-file").files[0], button = $("profile-read");
+  if(!file || profileBusy()) return;
+  button.disabled = true;
+  $("profile-changes").replaceChildren(el("p", "card-desc", /\.pdf$/i.test(file.name)
+    ? "Claude is reading your CV. This can take a minute." : "Reading your CV…"));
+  try {
+    const data = await new Promise((done, failed) => {
+      const r = new FileReader();
+      r.onload = () => done(r.result.split(",")[1] || "");
+      r.onerror = () => failed(new Error("The browser cannot read this file"));
+      r.readAsDataURL(file);
+    });
+    renderCvChanges((await api("/api/profile/cv", {name: file.name, data})).changes);
+  } catch(e){
+    $("profile-changes").replaceChildren(el("p", "warnbox", e.message));
+  } finally {
+    button.disabled = false;
+  }
+};
+function renderCvChanges(changes){
+  const host = $("profile-changes");
+  if(!changes.length){
+    host.replaceChildren(el("p", "okbox", "Your profile already says everything that is in this CV."));
+    return;
+  }
+  const box = el("div", "cv-changes"), use = el("button", "btn primary"), cancel = el("button", "btn", "Cancel");
+  const ticked = new Set(changes.filter(c => c.ticked).map(c => c.id));
+  const count = () => {
+    use.textContent = `Use this CV (${ticked.size} change${ticked.size === 1 ? "" : "s"})`;
+    use.disabled = !ticked.size;
+  };
+  const rows = (list, into) => {
+    let last = null;
+    for(const c of list){
+      const title = c.group + (c.entry ? ": " + c.entry : "");
+      if(title !== last) into.appendChild(el("h4", "", title));
+      last = title;
+      const row = el("label", "cv-change"), tick = el("input"), text = el("div");
+      tick.type = "checkbox";
+      tick.checked = ticked.has(c.id);
+      tick.onchange = () => { tick.checked ? ticked.add(c.id) : ticked.delete(c.id); count(); };
+      text.appendChild(el("b", "", c.kind === "missing" ? "Remove: " + c.what : c.kind === "new" ? "New: " + c.what : c.what));
+      if(c.before) text.appendChild(el("span", "old", c.before));
+      if(c.after) text.appendChild(el("span", "fresh", c.after));
+      if(c.note) text.appendChild(el("div", "warnbox", c.note));
+      row.append(tick, text);
+      into.appendChild(row);
+    }
+  };
+  const news = changes.filter(c => c.kind !== "missing"), missing = changes.filter(c => c.kind === "missing");
+  box.appendChild(el("p", "card-desc", news.length ? "Red is in your profile now, green is in the new CV. Only what is ticked is saved."
+                                                   : "This CV has nothing new."));
+  rows(news, box);
+  if(missing.length){
+    const more = el("details", "more");
+    more.append(el("summary", "", `Not in this CV (${missing.length})`),
+                el("p", "card-desc", "These stay in your profile. Tick what you want to remove."));
+    rows(missing, more);
+    box.appendChild(more);
+  }
+  const buttons = el("div", "btn-row");
+  use.onclick = async () => {
+    if(profileBusy()) return;
+    use.disabled = true;
+    try {
+      setProfile(await api("/api/profile/cv/use", {ids: [...ticked]}));
+      closeCvChanges();
+      toast("Profile updated from your CV");
+    } catch(e){
+      toast(e.message, true);
+      count();
+    }
+  };
+  cancel.onclick = closeCvChanges;
+  buttons.append(use, cancel);
+  box.appendChild(buttons);
+  count();
+  host.replaceChildren(box);
+}
+function closeCvChanges(){
+  $("profile-changes").replaceChildren();
+  $("profile-file").value = "";
+  $("profile-read").disabled = true;
+}
+$("profile-back").onclick = async () => {
+  if(profileBusy()) return;
+  try {
+    setProfile(await api("/api/profile/back", {id: $("profile-earlier").value}));
+    closeCvChanges();
+    toast("Earlier version is back");
   } catch(e){
     toast(e.message, true);
   }
-}
-$("application-profile-file").onchange = showApplicationProfile;
-$("application-profile-json").oninput = () => {
-  applicationProfileDrafts[$("application-profile-file").value] = $("application-profile-json").value;
-  updateApplicationProfileStatus();
 };
-$("application-profile-save").onclick = async () => {
-  const name = $("application-profile-file").value;
-  const text = $("application-profile-json").value;
-  try {
-    const profile = JSON.parse(text);
-    if(!profile || typeof profile !== "object" || Array.isArray(profile)){
-      throw new Error("Profile JSON must be an object.");
-    }
-    const d = await api("/api/application-profiles", {name, text});
-    applicationProfileDrafts[name] = d.text;
-    applicationProfileSaved[name] = d.text;
-    if(extractedApplicationProfiles){
-      extractedApplicationProfiles[name] = JSON.parse(d.text);
-      renderApplicationProfileDiff();
-    }
-    showApplicationProfile();
-    toast("Saved " + name + ".json");
-  } catch(e){
-    toast(e.message, true);
-  }
-};
-
-$("application-profile-latex").onchange = () => {
-  $("application-profile-extract").disabled = !$("application-profile-latex").files.length;
-  extractedApplicationProfiles = null;
-  extractedApplicationProfileBefore = null;
-  $("application-profile-diff").replaceChildren();
-};
-$("application-profile-extract").onclick = async () => {
-  const input = $("application-profile-latex");
-  const file = input.files[0];
-  if(!file) return;
-  try {
-    await loadApplicationProfiles();
-    const tex = await file.text();
-    const d = await api("/api/application-profiles/import", {tex});
-    extractedApplicationProfiles = d.profiles;
-    extractedApplicationProfileBefore = d.before;
-    for(const name of APPLICATION_PROFILE_FILES){
-      const previousSaved = applicationProfileSaved[name];
-      const wasClean = applicationProfileDrafts[name] === previousSaved;
-      applicationProfileSaved[name] = JSON.stringify(d.before[name], null, 2);
-      if(wasClean) applicationProfileDrafts[name] = applicationProfileSaved[name];
-    }
-    showApplicationProfile();
-    renderApplicationProfileDiff();
-    toast("Review the extracted values, then save each file");
-  } catch(e){
-    toast(e.message, true);
-  }
-};
-
-$("application-profile-restore").onclick = async () => {
-  try {
-    await api("/api/application-profiles/restore");
-    applicationProfilesLoaded = false;
-    applicationProfileDrafts = {};
-    applicationProfileSaved = {};
-    extractedApplicationProfiles = null;
-    extractedApplicationProfileBefore = null;
-    $("application-profile-diff").replaceChildren();
-    await loadApplicationProfiles();
-    toast("Default profiles restored");
-  } catch(e){
-    toast(e.message, true);
-  }
-};
-
-function flattenProfile(value, prefix="", result={}){
-  if(value && typeof value === "object"){
-    const entries = Array.isArray(value)
-      ? value.map((item, index) => [String(index), item])
-      : Object.entries(value);
-    if(!entries.length && prefix) result[prefix] = Array.isArray(value) ? "[]" : "{}";
-    for(const [key, item] of entries){
-      flattenProfile(item, Array.isArray(value) ? `${prefix}[${key}]` : (prefix ? `${prefix}.${key}` : key), result);
-    }
-  } else if(prefix){
-    result[prefix] = JSON.stringify(value);
-  }
-  return result;
-}
-function profilePathTokens(path){
-  return [...path.matchAll(/([^[.\]]+)|\[(\d+)\]/g)].map(match =>
-    match[2] === undefined ? match[1] : Number(match[2])
-  );
-}
-function getProfilePath(profile, path){
-  return profilePathTokens(path).reduce((value, key) => value == null ? undefined : value[key], profile);
-}
-function setProfilePath(profile, path, value){
-  const tokens = profilePathTokens(path);
-  let current = profile;
-  for(let i = 0; i < tokens.length - 1; i++){
-    current = current[tokens[i]];
-    if(current == null) throw new Error("Cannot edit this nested field.");
-  }
-  if(!tokens.length) throw new Error("Cannot edit the profile root from this field.");
-  current[tokens[tokens.length - 1]] = value;
-}
-function profileTextValue(value){
-  return typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value);
-}
-function updateProfileDiffSaveButtons(){
-  for(const name of APPLICATION_PROFILE_FILES){
-    const button = $("application-profile-save-preview-" + name);
-    if(!button || !extractedApplicationProfiles) continue;
-    const invalid = button.closest(".profile-diff-file").querySelector(".profile-diff-invalid");
-    const before = flattenProfile(extractedApplicationProfileBefore[name]);
-    const after = flattenProfile(extractedApplicationProfiles[name]);
-    const hasChanges = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-      .some(path => before[path] !== after[path]);
-    const isSaved = JSON.stringify(extractedApplicationProfiles[name], null, 2) === applicationProfileSaved[name];
-    button.disabled = Boolean(invalid) || !hasChanges || isSaved;
-    button.textContent = isSaved && hasChanges ? "Saved" : hasChanges ? "Save this file" : "No changes";
-  }
-}
-async function saveExtractedApplicationProfile(name){
-  const profile = extractedApplicationProfiles[name];
-  if(!profile || typeof profile !== "object" || Array.isArray(profile)){
-    throw new Error(name + ".json must be an object.");
-  }
-  const text = JSON.stringify(profile, null, 2);
-  const d = await api("/api/application-profiles", {name, text});
-  applicationProfileDrafts[name] = d.text;
-  applicationProfileSaved[name] = d.text;
-  if($("application-profile-file").value === name) showApplicationProfile();
-  renderApplicationProfileDiff();
-  toast("Saved " + name + ".json");
-}
-function renderApplicationProfileDiff(){
-  const container = $("application-profile-diff");
-  container.replaceChildren();
-  if(!extractedApplicationProfiles || !extractedApplicationProfileBefore) return;
-
-  for(const name of APPLICATION_PROFILE_FILES){
-    const before = flattenProfile(extractedApplicationProfileBefore[name]);
-    const after = flattenProfile(extractedApplicationProfiles[name]);
-    const fields = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-      .filter(path => before[path] !== after[path])
-      .sort();
-    const section = el("section", "profile-diff-file");
-    section.appendChild(el("h3", "", name + ".json"));
-    section.appendChild(el("p", "", `${fields.length} changed field${fields.length === 1 ? "" : "s"}`));
-    if(!fields.length){
-      section.appendChild(el("div", "profile-diff-empty", "No extracted changes for this file."));
-      container.appendChild(section);
-      continue;
-    }
-
-    const table = el("table", "profile-diff-table");
-    const head = el("thead");
-    const headerRow = el("tr");
-    for(const label of ["Field", "Before", "After"]) headerRow.appendChild(el("th", "", label));
-    head.appendChild(headerRow);
-    table.appendChild(head);
-    const body = el("tbody");
-    for(const path of fields){
-      const row = el("tr");
-      row.appendChild(el("td", "", path));
-      row.appendChild(el("td", "profile-diff-old", Object.hasOwn(before, path) ? before[path] : "(not set)"));
-      const newCell = el("td", "profile-diff-new");
-      const editor = document.createElement("textarea");
-      editor.className = "profile-diff-edit";
-      editor.value = profileTextValue(getProfilePath(extractedApplicationProfiles[name], path));
-      editor.setAttribute("aria-label", `Extracted value for ${name}.${path}`);
-      editor.oninput = () => {
-        const existingValue = getProfilePath(extractedApplicationProfiles[name], path);
-        let value = editor.value;
-        if(typeof existingValue !== "string"){
-          try {
-            value = JSON.parse(editor.value);
-          } catch(e){
-            editor.classList.add("profile-diff-invalid");
-            editor.setAttribute("aria-invalid", "true");
-            updateProfileDiffSaveButtons();
-            return;
-          }
-        }
-        try {
-          setProfilePath(extractedApplicationProfiles[name], path, value);
-          editor.classList.remove("profile-diff-invalid");
-          editor.removeAttribute("aria-invalid");
-        } catch(e){
-          editor.classList.add("profile-diff-invalid");
-          editor.setAttribute("aria-invalid", "true");
-        }
-        updateProfileDiffSaveButtons();
-      };
-      newCell.appendChild(editor);
-      row.appendChild(newCell);
-      body.appendChild(row);
-    }
-    table.appendChild(body);
-    section.appendChild(table);
-    const saveButton = el("button", "btn primary profile-diff-save", "Save this file");
-    saveButton.id = "application-profile-save-preview-" + name;
-    saveButton.onclick = async () => {
-      saveButton.disabled = true;
-      try {
-        await saveExtractedApplicationProfile(name);
-      } catch(e){
-        toast(e.message, true);
-        updateProfileDiffSaveButtons();
-      }
-    };
-    section.appendChild(saveButton);
-    container.appendChild(section);
-  }
-  updateProfileDiffSaveButtons();
-}
 
 /* ================================================================ CONFIG STATE */
 let CFG = null, SAVED = "", META = {};
@@ -473,7 +549,8 @@ function unsaved(){  // config edits or typed API keys not saved yet
   return !!CFG && (JSON.stringify(CFG) !== SAVED || Object.keys(PENDING_ENV).length > 0);
 }
 function dirty(){
-  $("savebar").classList.toggle("active", unsaved());
+  $("savebar").classList.toggle("active", unsaved() || profileDirty());
+  $("sb-rescore-line").hidden = !unsaved();  // the profile does not change any score
   $("sb-rescore").checked = (CFG.dashboard || {}).rescore_on_save !== false;
 }
 function changed(){
@@ -485,11 +562,17 @@ $("sb-discard").onclick = () => {
   CFG = JSON.parse(SAVED);
   PENDING_ENV = {};
   buildSettings();
+  if(profileDirty()){
+    PROFILE = JSON.parse(PROFILE_SAVED);
+    renderProfile();
+  }
   dirty();
   toast("Changes discarded");
 };
 $("sb-save").onclick = async () => {
   try {
+    if(profileDirty()) await saveProfile();
+    if(!unsaved()) return;
     if(Object.keys(PENDING_ENV).length){
       await api("/api/env", {env: PENDING_ENV});
       PENDING_ENV = {};
@@ -879,22 +962,25 @@ $("addrole").onclick = () => {
 };
 
 /* ================================================================ JOBS: lists and filters */
-// The lists above the jobs. `status` and `count` as /api/jobs knows them; english / ai_hide = where that list's filters
-// start: To review shows only jobs worth a look, the other lists show everything they hold.
+// The lists above the jobs. `status` and `count` as /api/jobs knows them; the rest = where that list's filters start:
+// To review shows only jobs worth a look (as REVIEW_START in web.py), the other lists show everything they hold.
+const EVERYTHING = {english: "any", ai_hide: false, fit: "0", days: "0"};
 const LISTS = {
-  new: {label: "To review", status: "new", count: "review", english: "ok", ai_hide: true},
-  interested: {label: "Saved", status: "interested", count: "interested", english: "any", ai_hide: false},
-  passed: {label: "Not a fit", status: "passed", count: "passed", english: "any", ai_hide: false},
-  all: {label: "All jobs", status: "all", count: "all", english: "any", ai_hide: false},
+  new: {label: "To review", status: "new", count: "review", english: "ok", ai_hide: true, fit: "50", days: "14"},
+  interested: {label: "Saved", status: "interested", count: "interested", ...EVERYTHING},
+  sent: {label: "Applied", status: "sent", count: "sent", ...EVERYTHING},  // every application
+  passed: {label: "Not a fit", status: "passed", count: "passed", ...EVERYTHING},
+  all: {label: "All jobs", status: "all", count: "all", ...EVERYTHING},
 };
 const FDEF = {
-  q: "", remote: "any", seniority: "any", source: "any", min_score: 0, days: "0", students: false, last_run: false,
+  q: "", remote: "any", seniority: "any", source: "any", students: false, last_run: false,
   multi_source: false, visa: false, top: false, notes: false, closed: false, sort: "newest", skills: [], list: {}
 };
-const PER_LIST = ["english", "ai_hide"];  // filters whose default depends on the list; choices are kept per list
+const PER_LIST = ["english", "ai_hide", "fit", "days"];  // their default depends on the list; choices are kept per list
+const OPENED = {fit: "0", days: "0"};  // these show as a chip also when the list starts with them: a click opens them
 let F = Object.assign({}, FDEF, store.get("filters2", {})),
     jobStatus = store.get("jobList", "new"),
-    shown = [], jobsTotal = 0, selected = new Set(), selecting = false, topSkills = [], skillsAll = false;
+    shown = [], jobsTotal = 0, jobCounts = {}, selected = new Set(), selecting = false, topSkills = [], skillsAll = false;
 if(!LISTS[jobStatus]) jobStatus = "new";
 
 const fdef = k => PER_LIST.includes(k) ? LISTS[jobStatus][k] : FDEF[k];
@@ -903,6 +989,8 @@ function fset(k, v){
   if(PER_LIST.includes(k)) F.list = {...F.list, [jobStatus]: {...F.list[jobStatus], [k]: v}};
   else F[k] = v;
 }
+
+const isSet = k => k !== "sort" && String(fget(k)) !== String(OPENED[k] ?? fdef(k));
 
 const CHOICES = {
   remote: [["any", "Any work mode"], ["remote_hybrid", "Remote or hybrid"], ["remote", "Remote"], ["hybrid", "Hybrid"],
@@ -916,7 +1004,7 @@ Object.entries(CHOICES).forEach(([k, options]) => options.forEach(([v, label]) =
   $("f-" + k).appendChild(o);
 }));
 
-const FIDS = ["q", "remote", "seniority", "days", "english", "source", "min_score", "students", "top", "last_run",
+const FIDS = ["q", "remote", "seniority", "days", "fit", "english", "source", "students", "top", "last_run",
               "multi_source", "visa", "notes", "ai_hide", "closed", "sort"];
 const inMore = k => !!$("f-" + k).closest("#f-more");
 
@@ -927,23 +1015,21 @@ function filtersToUI(){
     else if(document.activeElement !== e || e.type !== "search") e.value = v;
     if(e.tagName === "SELECT" && e.selectedIndex < 0) e.value = fdef(k);  // e.g. a source switched off since
   });
-  $("f-min-v").textContent = F.min_score;
   renderSkillFilter();
   renderActiveFilters();
 }
 
-// Every filter that differs from the list's start as a chip: click removes it
+// Every filter that leaves jobs out, or differs from the list's start, as a chip: click removes it
 function renderActiveFilters(){
   const box = $("f-active"), active = [];
-  FIDS.filter(k => k !== "sort" && String(fget(k)) !== String(fdef(k))).forEach(k => {
+  FIDS.filter(isSet).forEach(k => {
     const e = $("f-" + k);
-    const label = k === "q" ? `“${F.q}”` : k === "min_score" ? `Score ${F.min_score}+`
-      : e.tagName === "SELECT" ? e.selectedOptions[0].textContent
+    const label = k === "q" ? `“${F.q}”` : e.tagName === "SELECT" ? e.selectedOptions[0].textContent
       : (fget(k) ? "" : "Off: ") + e.closest("label").firstChild.textContent.trim();
-    active.push([label, () => fset(k, fdef(k)), inMore(k)]);
+    active.push([label, () => fset(k, OPENED[k] ?? fdef(k)), inMore(k)]);
   });
   F.skills.forEach(s => active.push([s, () => { F.skills = F.skills.filter(x => x !== s); }, true]));
-  FIDS.forEach(k => { if($("f-" + k).tagName === "SELECT") $("f-" + k).classList.toggle("on", k !== "sort" && String(fget(k)) !== String(fdef(k))); });
+  FIDS.forEach(k => { if($("f-" + k).tagName === "SELECT") $("f-" + k).classList.toggle("on", isSet(k)); });
   const n = active.filter(a => a[2]).length;
   $("f-more").firstElementChild.textContent = "More filters" + (n ? ` (${n})` : "");
   $("f-more").firstElementChild.classList.toggle("on", n > 0);
@@ -963,7 +1049,7 @@ function renderActiveFilters(){
   }
 }
 function resetFilters(){
-  F = Object.assign({}, FDEF, {skills: [], sort: F.sort, list: {...F.list, [jobStatus]: {}}});
+  F = Object.assign({}, FDEF, {skills: [], sort: F.sort, list: {...F.list, [jobStatus]: {...OPENED}}});
   $("f-q").value = "";
   filtersToUI();
   fchange(0);
@@ -997,7 +1083,7 @@ function params(extra){
   const on = k => fget(k) ? "1" : "0";
   return new URLSearchParams(Object.assign({
     status: LISTS[jobStatus].status, q: F.q, english: fget("english"), remote: F.remote, seniority: F.seniority,
-    source: F.source, min_score: F.min_score, days: F.days, last_run: on("last_run"), multi_source: on("multi_source"),
+    source: F.source, fit: fget("fit"), days: fget("days"), last_run: on("last_run"), multi_source: on("multi_source"),
     visa: on("visa"), top: on("top"), notes: on("notes"), closed: on("closed"), ai_hide_nonqa: on("ai_hide"),
     students: on("students"), sort: F.sort, skills: F.skills.join(",")
   }, extra || {}));
@@ -1013,7 +1099,6 @@ FIDS.forEach(k => {
   const e = $("f-" + k);
   e.addEventListener(e.type === "checkbox" || e.tagName === "SELECT" ? "change" : "input", () => {
     fset(k, e.type === "checkbox" ? e.checked : e.value);
-    if(k === "min_score") $("f-min-v").textContent = e.value;
     fchange();
   });
 });
@@ -1026,6 +1111,7 @@ function openList(k){
   filtersToUI();
 }
 function renderTabs(c){
+  jobCounts = c;
   const t = $("stabs");
   t.innerHTML = "";
   Object.entries(LISTS).forEach(([k, l]) => {
@@ -1039,7 +1125,9 @@ function renderTabs(c){
   });
 }
 function renderCount(){
-  $("jcount").textContent = `${jobsTotal} job${jobsTotal === 1 ? "" : "s"}` + (F.students ? " for working students" : "");
+  const every = jobStatus === "new" ? jobCounts.review_all || 0 : 0;  // To review leaves some out: say how many there are
+  $("jcount").textContent = (every > jobsTotal ? `${jobsTotal} of ${every} jobs` : `${jobsTotal} job${jobsTotal === 1 ? "" : "s"}`)
+    + (F.students ? " for working students" : "");
   $("more").hidden = shown.length >= jobsTotal;
 }
 
@@ -1167,7 +1255,9 @@ function daysAgo(at, now=new Date()){  // calendar days: yesterday evening is 1,
   const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
   return Math.max(0, Math.round((day(now) - day(at)) / 86400000));
 }
-const AGE_GROUPS = ["Today", "Yesterday", "Last 7 days", "Last 14 days", "Older"];
+const AGE_GROUPS = ["Today", "Yesterday", "Last 7 days", "Last 14 days", "Older", "Day unknown"];
+const ageGroup = days => days === 0 ? 0 : days === 1 ? 1 : days < 7 ? 2 : days < 14 ? 3 : 4;
+const daysText = days => days === 0 ? "Today" : days < 100 ? `${days} day${days === 1 ? "" : "s"}` : `${Math.round(days / 30)} mo`;
 // {big: "3 h", small: "14:05", heat: "now" | "warm" | "mild" | "cold", group: index in AGE_GROUPS, title}
 function age(j, now=new Date()){
   const p = postedAt(j);
@@ -1177,16 +1267,34 @@ function age(j, now=new Date()){
   const date = p.at.toLocaleDateString([], {day: "numeric", month: "short"});
   const clock = p.at.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
   return {
-    big: recent ? (mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h`) : days === 0 ? "Today"
-      : days < 100 ? `${days} day${days === 1 ? "" : "s"}` : `${Math.round(days / 30)} mo`,
+    big: recent ? (mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h`) : daysText(days),
     small: p.found ? "found" : recent ? clock : date,
     heat: recent || days === 0 ? "now" : days <= 3 ? "warm" : days <= 7 ? "mild" : "cold",
-    group: days === 0 ? 0 : days === 1 ? 1 : days < 7 ? 2 : days < 14 ? 3 : 4,
+    group: ageGroup(days),
     title: (p.found ? "First found " : "Posted ") + p.at.toLocaleDateString([], {dateStyle: "full"}) + (p.timed ? ", " + clock : "")
   };
 }
-function ageBlock(j){
-  const a = age(j), b = el("div", "age " + a.heat);
+// On a tile of the Applied list: how long ago you applied
+function tileAge(j){
+  if(jobStatus !== "sent") return age(j);
+  if(!j.applied_at) return {big: "?", small: "applied", heat: "cold", group: 5, title: "Applied, day unknown"};
+  const days = daysAgo(appliedOn(j.applied_at));
+  return {big: daysText(days), small: "applied", heat: "cold", group: ageGroup(days), title: "Applied " + fmtApplied(j.applied_at)};
+}
+function agoText(t){
+  const days = daysAgo(appliedOn(t));
+  return days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+}
+// An application at the same employer (`applied_before`), for a copy of the job under another employer name (`copy`), or
+// for the job itself (the server asks before a second one)
+function beforeText(b){
+  const when = b.applied_at ? agoText(b.applied_at) : "before";
+  return (b.copy ? "You applied to this job " + (b.company ? `at ${b.company} ` : "") + when
+                 : `You applied here ${when}` + (b.title ? ": " + b.title : ""))
+    + (b.status === "applied" ? "" : ` (${statusName(b).toLowerCase()})`);
+}
+function ageBlock(j, a=age(j)){
+  const b = el("div", "age " + a.heat);
   b.title = a.title;
   b.appendChild(el("b", "", a.big));
   b.appendChild(el("span", "", a.small));
@@ -1205,7 +1313,8 @@ function iconBtn(icon, label, onclick){
   b.onclick = onclick;
   return b;
 }
-// The status moves offered from each status, [new status, button]: beside Open posting on the tile, and in the side panel.
+// The status moves offered from each status, [new status, button]: beside Open posting on the tile. The side panel has
+// them only when that tile is not beside it (Pipeline, narrow window): `.moves` in style.css.
 const RESET = ["new", "Back to review"];
 const NEXT_STATUS = {
   new: [["interested", "Save"], ["applied", "Mark applied"], ["rejected", "Not a fit"]],
@@ -1228,7 +1337,7 @@ const statusName = j => j.status === "rejected" && j.applied_at == null ? "Not a
 // Chips are for exceptions only: what would stop you, and the status where a list mixes them
 function jobChips(j, all=false){
   const chips = [];
-  if(j.status !== "new" && (all || jobStatus === "all")) chips.push([statusName(j), STATUS_CHIP[j.status]]);
+  if(j.status !== "new" && (all || jobStatus === "all" || (jobStatus === "sent" && j.status !== "applied"))) chips.push([statusName(j), STATUS_CHIP[j.status]]);
   if(j.closed) chips.push(["Listing closed", "bad"]);
   if(j.ai_german === "required" || (!j.ai_german && j.english_ok === 0)) chips.push(["German required", "bad"]);
   else if(j.ai_german === "nice") chips.push(["German a plus", "warn"]);
@@ -1238,6 +1347,21 @@ function jobChips(j, all=false){
   if(j.ai_qa === "unclear") chips.push(["Maybe not QA", "warn"]);
   if(j.visa) chips.push(["Visa / relocation", "good"]);
   return chips.map(([text, cls]) => el("span", "chip " + (cls || ""), text));
+}
+// Where the job is listed: every portal it was found on, first the one Open posting opens. A job you added by link: that
+// website. A job known only from your mail: "" (nobody lists it).
+function listedOn(j){
+  let host = "";
+  try { host = new URL(j.link).hostname.replace(/^www\./, ""); } catch(e){}
+  const opens = s => host.includes(s === "bundesagentur" ? "arbeitsagentur" : s);
+  const all = (j.sources || "").split(",").map(s => s.trim()).filter(Boolean);
+  const portals = all.filter(s => s !== "manual" && s !== "email").sort((a, b) => opens(b) - opens(a));
+  return portals.length ? portals.map(sourceLabel).join(", ") : all.includes("manual") ? host : "";
+}
+function listedFact(j){
+  const where = listedOn(j);
+  return el("span", "listed", where ? "Listed on " + where
+    : (j.sources || "").includes("email") ? "Known from an Outlook reply" : "Portal unknown");
 }
 // company, place and the facts that matter, as separate words with space between them
 function jobFacts(j){
@@ -1289,25 +1413,29 @@ function jobTile(j){
     };
     t.appendChild(cb);
   }
-  t.appendChild(ageBlock(j));
+  t.appendChild(ageBlock(j, tileAge(j)));
 
   const mid = el("div", "tile-main");
   const title = el("button", "tile-title", jobTitle(j));
   title.onclick = () => openJob(j);
   mid.appendChild(title);
-  mid.appendChild(jobFacts(j));
+  const facts = jobFacts(j);
+  facts.appendChild(listedFact(j));
+  mid.appendChild(facts);
   const chips = jobChips(j);
   if(chips.length){
     const row = el("div", "chips-row");
     row.append(...chips);
     mid.appendChild(row);
   }
+  if(j.applied_before) mid.appendChild(el("p", "applied-before", beforeText(j.applied_before)));
   if(j.ai_reason) mid.appendChild(el("p", "reason", j.ai_reason));
   t.appendChild(mid);
   t.appendChild(fitNumber(j));
 
   const act = el("div", "tile-actions");
-  act.append(generateButton(j), openPostingLink(j), ...moveButtons(j, "btn"));
+  if(!hasApplied(j) || (appRuns.get(j.id) || {}).running) act.appendChild(generateButton(j));
+  act.append(openPostingLink(j), ...moveButtons(j, "btn"));
   t.appendChild(act);
   t.appendChild(progressSlot(j));
   return t;
@@ -1319,12 +1447,16 @@ function renderJobs(){
   bulkbar();
   if(!shown.length){
     const e = el("div", "empty-state");
+    const rest = jobStatus === "new" ? (jobCounts.review_all || 0) - (jobCounts.review || 0) : 0;
+    const done = rest > 0 && FIDS.filter(isSet).every(k => k in OPENED && String(fget(k)) === fdef(k)) && !F.skills.length;
     const filtered = !$("f-active").hidden;
-    e.appendChild(el("p", "", filtered ? "No jobs match these filters."
+    e.appendChild(el("p", "", done ? "Nothing left to review with a fit of 50 or more from the last 14 days. New jobs arrive every 2 hours."
+      : filtered ? "No jobs match these filters."
       : jobStatus === "new" ? "Nothing left to review. New jobs arrive every 2 hours."
-      : jobStatus === "interested" ? "No saved jobs. Save a job to come back to it later." : "No jobs here."));
+      : jobStatus === "interested" ? "No saved jobs. Save a job to come back to it later."
+      : jobStatus === "sent" ? "Nothing sent yet. A job comes here as soon as you have applied." : "No jobs here."));
     if(filtered){
-      const b = el("button", "btn", "Clear filters");
+      const b = el("button", "btn", done ? `Show the other ${rest}` : "Clear filters");
       b.onclick = resetFilters;
       e.appendChild(b);
     }
@@ -1333,7 +1465,7 @@ function renderJobs(){
   }
   let group = -1;
   shown.forEach(j => {
-    const g = F.sort === "newest" ? age(j).group : -1;
+    const g = F.sort === "newest" ? tileAge(j).group : -1;
     if(g > group){  // only onwards: a date without a time can sort next to the neighbouring day
       group = g;
       L.appendChild(el("h2", "day", AGE_GROUPS[g]));
@@ -1364,6 +1496,7 @@ function runText(run){
     failed: () => run.message || "It stopped before it was done",
     stopped: () => "Stopped",
     done: () => run.ready ? run.ready.message : "CV and cover letter ready",
+    twice: () => beforeText(run.before),
   }[run.state]();
   return run.running && run.window ? `Window ${run.window}: ${text}` : text;
 }
@@ -1419,14 +1552,16 @@ function unfollowRun(j){
 }
 
 // Generate application, or Resume: Claude fills what is missing on the page open in the HIRETRON window (no new CV)
-async function startApplication(j, resume=false){
+async function startApplication(j, resume=false, again=false){
   unfollowRun(j);
   setRun(j, {busy: "Starting…"});
   openJob(j);  // its progress and what is left for you show there
   try {
     const body = resume ? {resume: true}  // else the stored ad; HIRETRON reads the full one from the job page
       : {description: String((await api("/api/job?id=" + j.id)).description || "").trim()};
-    runStarted(j, await api("/api/job/generate", {id: j.id, ...body}), resume ? "Filling the open page" : "");
+    const answer = await api("/api/job/generate", {id: j.id, again, ...body});
+    if(answer.applied) return setRun(j, {state: "twice", before: answer.applied});  // not twice by accident: asks first
+    runStarted(j, answer, resume ? "Filling the open page" : "");
   } catch(e){
     const run = await api("/api/job/generate/status?id=" + j.id).catch(() => null);
     if(run && run.running){  // started in another tab
@@ -1501,7 +1636,7 @@ function runNote(j){
   const run = appRuns.get(j.id);
   if(!run) return [];
   const yours = !run.busy && YOURS.includes(run.state), works = run.busy || (run.running && !yours);
-  const box = el("div", "ai-app-progress " + (works ? "is-working" : yours ? "is-yours" : "is-" + run.state));
+  const box = el("div", "ai-app-progress " + (works ? "is-working" : yours || run.state === "twice" ? "is-yours" : "is-" + run.state));
   const head = el("div", "ai-app-progress-head"), meta = el("span", "ai-app-progress-meta");
   head.append(el("span", "", runText(run)), meta);
   box.appendChild(head);
@@ -1525,7 +1660,8 @@ function runNote(j){
     ["Yes, I sent it", () => sentIt(j), "primary"],
     run.running ? ["Not yet", () => setRun(j, {...run, later: true})] : ["No, resume it", () => startApplication(j, true)],
   ] : yours ? [["I sent it", () => sentIt(j)]]
-    : run.state === "failed" ? [["Try again", () => startApplication(j, !!run.resume)]] : [];
+    : run.state === "failed" ? [["Try again", () => startApplication(j, !!run.resume)]]
+    : run.state === "twice" ? [["Apply again", () => startApplication(j, false, true)]] : [];
   if(answers.length){
     const row = el("div", "ai-app-answers");
     answers.forEach(([label, act, cls]) => {
@@ -1553,11 +1689,12 @@ function markOpenTile(){
   if(panelJob) document.querySelectorAll(`.tile[data-job-card-id="${panelJob.id}"]`).forEach(t => t.classList.add("open"));
 }
 // The list has two columns without the panel and one beside it: this job's tile stays where it is on the screen
-function togglePanel(show, jobId){
+// (not when the page opens the first job by itself: the list starts at its top)
+function togglePanel(show, jobId, stay=true){
   const top = () => document.querySelector(`#jlist [data-job-card-id="${jobId}"]`)?.getBoundingClientRect().top;
   const before = top();
   $("panel").hidden = !show;
-  if(before !== undefined) $("main").scrollTop += top() - before;
+  if(stay && before !== undefined) $("main").scrollTop += top() - before;
 }
 function hidePanel(){
   togglePanel(false, panelJob && panelJob.id);
@@ -1587,7 +1724,7 @@ async function openJob(j, auto=false){
   if(!auto && panelClosed) store.set("panelClosed", panelClosed = false);
   const P = $("panel"), same = panelJob && panelJob.id === j.id;
   panelJob = j;
-  togglePanel(true, j.id);
+  togglePanel(true, j.id, !auto);
   P.dataset.jobCardId = j.id;
   markOpenTile();
   if(same && !auto && P.dataset.loaded === String(j.id)) return;
@@ -1618,6 +1755,7 @@ function renderPanel(r){
   head.append(names, close);
   P.appendChild(head);
 
+  if(r.applied_before) P.appendChild(el("p", "applied-before", beforeText(r.applied_before)));
   const main = el("div", "btn-row");
   main.append(generateButton(r), openPostingLink(r), resumeButton(r));
   if(r.has_application){
@@ -1627,7 +1765,7 @@ function renderPanel(r){
     main.appendChild(f);
   }
   P.appendChild(main);
-  const moves = el("div", "btn-row");
+  const moves = el("div", "btn-row moves");
   moves.append(...moveButtons(r, "btn sm"));
   P.appendChild(moves);
   P.appendChild(progressSlot(r));
@@ -1646,13 +1784,12 @@ function renderPanel(r){
   chips.append(...jobChips(r, true));
   facts.appendChild(chips);
   if(r.ai_reason) facts.appendChild(el("p", "", (r.ai_fit != null ? `Fit ${r.ai_fit}: ` : "") + r.ai_reason));
-  const src = (r.sources || "").split(",").map(s => s.trim()).filter(Boolean).map(sourceLabel);
   const lines = [
     [hasApplied(r) ? "Applied" : "", appliedDay(r)],
     ["Language", `Ad in ${labelOf("language", r.detected_language)}, German ` + (r.ai_german
       ? labelOf("ai_german", r.ai_german) + (r.german_reason ? `. Word check: ${r.german_reason}` : "")  // as the tag: the AI first
       : labelOf("german", r.german_required) + (r.german_reason ? ` (${r.german_reason})` : ""))],
-    [src.length ? "Found on" : "", src.join(", ")],
+    ["Listed on", listedOn(r)],
     [(r.skills || []).length ? "Skills" : "", (r.skills || []).join(", ")],
   ].filter(([k, v]) => k && v);
   const dl = el("dl", "lines");
@@ -1835,7 +1972,7 @@ function statusChanged(ids, s){
   if(currentView !== "jobs") return;
   shown.filter(j => ids.includes(j.id)).forEach(j => { j.status = s; if(["new", "interested"].includes(s)) j.applied_at = null; });
   ids.forEach(id => selected.delete(id));
-  const stays = j => !ids.includes(j.id) || jobStatus === "all" || LISTS[jobStatus].status === s;
+  const stays = j => !ids.includes(j.id) || jobStatus === "all" || (jobStatus === "sent" ? s !== "new" : LISTS[jobStatus].status === s);
   const at = panelJob ? shown.findIndex(j => j.id === panelJob.id) : -1;
   const next = panelJob && at >= 0 && !stays(shown[at]) ? shown.slice(at).find(stays) || shown.slice(0, at).reverse().find(stays) : null;
   const leaves = at >= 0 && !stays(shown[at]);
@@ -1844,7 +1981,9 @@ function statusChanged(ids, s){
   else if(leaves) hidePanel();
   else if(panelJob && ids.includes(panelJob.id)) openJob(panelJob, true);
   renderJobs();
+  const ticket = loadJobs.ticket;
   api("/api/jobs?" + params({limit: 1})).then(d => {
+    if(ticket !== loadJobs.ticket) return;  // Undo or another list came first: that answer is newer
     jobsTotal = d.total;
     renderTabs(d.counts);
     renderCount();
@@ -1958,6 +2097,7 @@ function poll(){
 let lastFinished = null, lastSyncMerged = null;
 const pageLoadedAt = Date.now();
 setInterval(async () => {
+  renderSince();
   if(polling) return;
   try {
     const s = await api("/api/run?after=" + seq);
@@ -1969,6 +2109,7 @@ setInterval(async () => {
     }
     lastSyncMerged = merged;
     renderCloudLate(s.sync);
+    renderPill(s);  // a merged cloud run is the newest search
     if(s.running){
       renderRun(s);
       poll();
@@ -1978,6 +2119,20 @@ setInterval(async () => {
     }
   } catch(e){}
 }, 20000);
+
+// Header line: the jobs that came in since the last launch. The server counts a page as looked at each time it asks,
+// so a tab in the background does not ask.
+async function renderSince(){
+  if(document.visibilityState !== "visible") return;
+  const v = await api("/api/visit", {}).catch(() => null);
+  if(!v) return;
+  const box = $("since");
+  box.hidden = !v.since;
+  box.innerHTML = "";
+  box.appendChild(el("b", "", v.new ? `${v.new} new job${v.new === 1 ? "" : "s"}` : "No new jobs"));
+  box.append(` since last launch (${fmtNear(v.since)})` + (v.new ? `, ${v.review} to review` : ""));
+}
+document.addEventListener("visibilitychange", renderSince);
 
 // The cloud saves new jobs every 2 hours. When its runs fail, the list only looks quiet: say so on the Jobs page.
 function renderCloudLate(sync){
@@ -1997,24 +2152,28 @@ function renderCloudLate(sync){
 // What a running run is doing right now, in words ("Fetching Adzuna")
 const runStep = current => current === "backfill" ? "Filling descriptions" : "Fetching " + sourceLabel(current);
 
-function renderRun(s){
+// Top right: a run on this PC while it works, else the newest search, in the cloud or here
+function renderPill(s){
   const pill = $("runpill");
   if(s.running){
     pill.className = "pill live";
     pill.innerHTML = '<span class="dot"></span>';
     pill.appendChild(document.createTextNode("Running" + (s.current ? " · " + runStep(s.current) : "")));
-  } else if(s.error){
+  } else if(s.error && (s.finished || "") > (s.last_search || "")){
     pill.className = "pill err";
     pill.innerHTML = '<span class="dot"></span>Failed';
-  } else if(s.finished){
+  } else if(s.last_search){
     pill.className = "pill ok";
     pill.innerHTML = '<span class="dot"></span>';
-    pill.appendChild(document.createTextNode("Finished " + fmtTime(s.finished)));
+    pill.appendChild(document.createTextNode("Last search " + fmtNear(s.last_search)));
   } else {
     pill.className = "pill";
     pill.innerHTML = '<span class="dot"></span>Idle';
   }
+}
 
+function renderRun(s){
+  renderPill(s);
   $("quickrun").disabled = $("run-start").disabled = $("run-clear-db").disabled = s.running;
   $("run-stop").disabled = !s.running;
   $("run-current").textContent = s.running ? (s.current ? runStep(s.current) : "Starting…") : "Idle";
@@ -2409,7 +2568,7 @@ document.addEventListener("keydown", e => {
 });
 
 window.addEventListener("beforeunload", e => {
-  if(unsaved() || applicationProfilesDirty()){
+  if(unsaved() || profileDirty()){
     e.preventDefault();
     e.returnValue = "";
   }
@@ -2423,6 +2582,7 @@ window.addEventListener("beforeunload", e => {
     topSkills = d.top_skills.map(x => x.k);
     renderSkillFilter();
   }).catch(() => {});
+  renderSince();
   const s = await api("/api/run").catch(() => null);
   if(s){
     seq = 0;
@@ -2465,9 +2625,10 @@ refreshRank();
 // A job link from anywhere: the server reads the page in the HIRETRON browser, adds the job (Saved) and starts
 // Generate application. It answers {need: [...]} when the page lacks the ad text or the title / company: only those
 // fields are shown, and the next click sends them along. Jobs added this way: More filters, Source, Manual.
-let maNeed = [];
+let maNeed = [], maTwice = false;  // maTwice: you applied to this job already, the next click applies again
 function maReset(){
   maNeed = [];
+  maTwice = false;
   $("ma-extra").hidden = true;
   ["title", "company", "description"].forEach(k => { $("ma-" + k).value = ""; });
   $("ma-go").textContent = "Generate application";
@@ -2475,7 +2636,7 @@ function maReset(){
 async function manualApply(){
   const url = $("ma-url").value.trim();
   if(!url) return toast("Paste the job's link first", true);
-  const body = {url};
+  const body = maTwice ? {url, again: true} : {url};
   ["title", "company", "description"].forEach(k => {  // empty unless the server asked (or suggested) them
     const v = $("ma-" + k).value.trim();
     if(v) body[k] = v;
@@ -2485,6 +2646,13 @@ async function manualApply(){
   btn.textContent = "Reading the page…";
   try {
     const r = await api("/api/job/manual", body);
+    if(r.applied){
+      maTwice = true;
+      $("ma-reason").textContent = beforeText(r.applied);
+      ["title", "company", "description"].forEach(k => { $("ma-" + k + "-row").hidden = true; });
+      $("ma-extra").hidden = false;
+      return;
+    }
     if(r.need){
       maNeed = r.need;
       $("ma-reason").textContent = r.reason;
@@ -2506,14 +2674,14 @@ async function manualApply(){
     toast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Generate application";
+    btn.textContent = maTwice ? "Apply again" : "Generate application";
   }
 }
 $("ma-open").onclick = () => { $("ma-dialog").showModal(); $("ma-url").focus(); };
 $("ma-close").onclick = () => $("ma-dialog").close();
 $("ma-go").onclick = manualApply;
 $("ma-url").addEventListener("keydown", e => { if(e.key === "Enter") manualApply(); });
-$("ma-url").addEventListener("input", () => { if(maNeed.length) maReset(); });  // another link starts over
+$("ma-url").addEventListener("input", () => { if(maNeed.length || maTwice) maReset(); });  // another link starts over
 
 /* ================================================================ PIPELINE (replies from Outlook) */
 // /api/pipeline: the applications per stage with their emails (jobhunter/mailwatch.py reads them, read only)
@@ -2714,10 +2882,9 @@ function pipelineTile(j){
   card.appendChild(title);
   const facts = el("div", "facts");
   facts.appendChild(el("b", "company", j.company || "Unknown company"));
-  const days = j.applied_at ? daysAgo(appliedOn(j.applied_at)) : null;
-  const when = el("span", "", "Applied" + (days === null ? ", date unknown" : days === 0 ? " today" : days === 1 ? " yesterday" : ` ${days} days ago`));
+  const when = el("span", "", "Applied" + (j.applied_at ? " " + agoText(j.applied_at) : ", date unknown"));
   if(j.applied_at) when.title = fmtApplied(j.applied_at);
-  facts.appendChild(when);
+  facts.append(when, listedFact(j));
   card.appendChild(facts);
 
   card.append(...openItems(j));

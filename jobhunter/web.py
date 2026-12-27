@@ -2,6 +2,7 @@
 The page lives in static/ (index.html, style.css, app.js); this file is its JSON API (/api/...):
 job list + filters, background runs with live log, settings / companies / .env editors, language lab, stats.
 Listens on 127.0.0.1 only. Write requests must be same-origin JSON, so other websites can't drive it."""
+import base64
 import copy
 import csv
 import io
@@ -9,7 +10,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -24,9 +24,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
-from . import mailwatch, ranking, scoring
-from .cv_import import merge_application_profiles
-from .core import Http, Job, applicant_level, content_key, norm_url, now_iso, redact, strip_tracking
+from . import cv_import, mailwatch, my_profile, ranking, scoring
+from .core import (Http, Job, applicant_level, content_key, norm_title, norm_url, now_iso, redact, same_employer,
+                   strip_tracking, text_overlap)
 from .db import CLOUD_SAVED, DB, MAIN_LIST, SENT
 from .pipeline import SIZES
 from .sources import SOURCES, ats
@@ -36,20 +36,21 @@ from .applier import forms as applier_forms
 from .applier import manual as applier_manual
 from .applier import run as applier
 from .applier.browser import BrowserError
+from .applier.claude import ClaudeError
 
 log = logging.getLogger("jobhunter")
 STATUSES = ["new", "interested", "applied", "interview", "rejected", "offer"]
 STATIC = Path(__file__).with_name("static")
 STATIC_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
+
+
+def page_version():
+    """Changes with every update of the page's files: a page opened before it offers to reload (app.js `api`)."""
+    return str(max(f.stat().st_mtime_ns for f in STATIC.iterdir()))
 EDITABLE = ["roles", "relevance", "skills", "filters", "scoring", "language", "geo",
             "sources", "dashboard", "dedupe_by_content"]
 ENV_KEYS = ["ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY"]
 GOOD_SCORE = 40  # Language lab: a job at or above this score counts as a good match
-PROFILE_FILES = {
-    "personal_information": "personal_information.json",
-    "profile_data": "profile_data.json",
-    "experience_data": "experience_data.json",
-}
 # AI rank: QA + English OK first, newest day first. A job the AI has not ranked yet sorts by its rules verdict
 # (English OK -> with the best), so fresh jobs never sink below old ones while they wait for the ranking.
 SORTS = {"ai": ("CASE WHEN ai_qa='yes' AND ai_german='none' THEN 0 WHEN ai_qa IS NULL AND english_ok=1 THEN 0 "
@@ -59,7 +60,8 @@ SORTS = {"ai": ("CASE WHEN ai_qa='yes' AND ai_german='none' THEN 0 WHEN ai_qa IS
          "newest": "COALESCE(NULLIF(posted,''), first_seen) DESC, COALESCE(ai_fit, -1) DESC, score DESC",
          "fit": "COALESCE(ai_fit, -1) DESC, score DESC, COALESCE(NULLIF(posted,''), first_seen) DESC",
          "posted": "COALESCE(NULLIF(posted,''), first_seen) DESC, score DESC",
-         "company": "company COLLATE NOCASE, score DESC"}
+         "company": "company COLLATE NOCASE, score DESC",
+         "applied": "COALESCE(applied_at,'') DESC, id DESC"}  # "newest" in the Applied list; unknown days last
 
 
 # --------------------------------------------------------------------------- config store
@@ -376,18 +378,24 @@ ENGLISH = "(CASE ai_german WHEN 'none' THEN 1 WHEN 'nice' THEN 1 WHEN 'required'
 # Dashboard lists that are more than one status: "To review" = new jobs worth a look (English OK, not ruled out by the
 # AI); "Not a fit" = jobs you passed on, without the ones an employer rejected (those are in the Pipeline)
 TO_REVIEW = f"status='new' AND {ENGLISH}=1 AND COALESCE(ai_qa,'')<>'no'"
+# ... and how the list starts: a fit of 50 or more (or not rated yet), at most 14 days old. The page's LISTS say the same.
+REVIEW_START = (f"{TO_REVIEW} AND (ai_fit IS NULL OR ai_fit>=50) AND "
+                "COALESCE(NULLIF(posted,''), substr(first_seen,1,10)) >= date('now', '-14 days')")
 PASSED = "status='rejected' AND applied_at IS NULL"
+# "Applied": every application, whatever became of it
+APPLIED = f"(status IN {SENT} OR (status='rejected' AND applied_at IS NOT NULL))"
 
 
 def query_jobs(db, p):
     # Working-student jobs live in their own view (students=1); every other list leaves them out
     view = "seniority='working_student'" if p.get("students") == "1" else MAIN_LIST
-    where, args = [view], []
-    if p.get("closed") != "1":
+    sent = p.get("status") == "sent"  # an application counts, also when its ad is closed or for working students
+    where, args = [APPLIED if sent else view], []
+    if p.get("closed") != "1" and not sent:
         where.append("closed=0")
     if p.get("status") == "passed":
         where.append(PASSED)
-    elif p.get("status") and p["status"] != "all":
+    elif p.get("status") and p["status"] not in ("all", "sent"):
         where.append("status=?")
         args.append(p["status"])
     r = p.get("remote", "any")
@@ -433,6 +441,13 @@ def query_jobs(db, p):
     except ValueError:
         pass
     try:
+        fit = float(p.get("fit") or 0)
+        if fit > 0:  # the AI's fit; a job it has not rated yet stays in sight
+            where.append("(ai_fit IS NULL OR ai_fit>=?)")
+            args.append(fit)
+    except ValueError:
+        pass
+    try:
         days = float(p.get("days") or 0)
         if days > 0:
             since_dt = datetime.now(timezone.utc) - timedelta(days=days)
@@ -462,7 +477,7 @@ def query_jobs(db, p):
             n = 5 if p.get("in_desc") == "1" else 4
             where.append(("NOT " if neg else "") + cond)
             args += [f"%{t}%"] * n
-    order = SORTS.get(p.get("sort"), SORTS["score"])
+    order = SORTS["applied" if sent and p.get("sort") == "newest" else p.get("sort") if p.get("sort") in SORTS else "score"]
     try:
         limit = max(1, min(int(p.get("limit", 100)), 1000))
         offset = max(0, int(p.get("offset", 0)))
@@ -476,9 +491,53 @@ def query_jobs(db, p):
     for row in db.con.execute(f"SELECT status, COUNT(*) c FROM jobs WHERE closed=0 AND {view} GROUP BY status"):
         counts[row["status"]] = row["c"]
     counts["all"] = sum(counts.values())
-    for name, cond in (("review", TO_REVIEW), ("passed", PASSED)):
+    for name, cond in (("review", REVIEW_START), ("review_all", TO_REVIEW), ("passed", PASSED)):
         counts[name] = db.con.execute(f"SELECT COUNT(*) c FROM jobs WHERE closed=0 AND {view} AND {cond}").fetchone()["c"]
+    counts["sent"] = db.con.execute(f"SELECT COUNT(*) c FROM jobs WHERE {APPLIED}").fetchone()["c"]
     return {"jobs": [_job_dict(x) for x in rows], "counts": counts, "total": total}
+
+
+# Two ads are one job when they share this much of the shorter text: under the same title, under a similar one
+SAME_AD, SIMILAR_AD = 0.7, 0.85
+
+
+def mark_applied_before(db, jobs):
+    """Give each job where you applied before `applied_before` = that application (the most similar title, then the
+    newest): one at the same employer (`same`: its title says it is this very job), or one for a `copy` of the job under
+    another employer name (portals leave the employer out, name a job board or a wrong company, and recruiters post the
+    job too: title and ad text tell)."""
+    sent = [(set(norm_title(r["title"]).split()), r) for r in db.con.execute(
+        f"SELECT id, company, title, status, applied_at, description FROM jobs WHERE {APPLIED}")]
+    for j in jobs:
+        if j["status"] in SENT or j["applied_at"] is not None:
+            continue
+        words, ad, here = set(norm_title(j["title"]).split()), j.get("description"), []
+        for theirs, s in sent:
+            same = bool(words and theirs) and (words <= theirs or theirs <= words)
+            other_name = not same_employer(j["company"] or "", s["company"] or "")
+            if other_name:
+                if not same:
+                    continue
+                if ad is None:
+                    ad = db.con.execute("SELECT description FROM jobs WHERE id=?", (j["id"],)).fetchone()[0] or ""
+                if text_overlap(ad, s["description"]) < (SAME_AD if words == theirs else SIMILAR_AD):
+                    continue
+            here.append((same, len(words & theirs), s["applied_at"] or "", s["id"], other_name, s))
+        if here:
+            same, *_, other_name, s = max(here, key=lambda h: h[:4])
+            j["applied_before"] = {**{k: s[k] for k in ("id", "company", "title", "status", "applied_at")},
+                                   "same": same, "copy": other_name}
+
+
+def sent_already(db, job):
+    """The application for this very job: the job itself, one with its title at this employer, or a copy of it under
+    another employer name. None = go ahead."""
+    if job["status"] in SENT or job["applied_at"] is not None:
+        return {k: job[k] for k in ("id", "company", "title", "status", "applied_at")}
+    job = {**{k: job[k] for k in ("company", "title", "status", "applied_at")}, "description": job["description"] or ""}
+    mark_applied_before(db, [job])
+    before = job.get("applied_before")
+    return before if before and before["same"] else None
 
 
 def job_detail(db, cfg, job_id):
@@ -486,8 +545,9 @@ def job_detail(db, cfg, job_id):
     if not r:
         return None
     j = scoring.enrich(Job.from_row(r), cfg, db.company_sizes())
-    emails = db.mail_events_by_job().get(job_id, [])
-    return {**_job_dict(r), "description": (r["description"] or "")[:12000], "notes": r["notes"] or "",
+    emails, job = db.mail_events_by_job().get(job_id, []), _job_dict(r)
+    mark_applied_before(db, [job])
+    return {**job, "description": (r["description"] or "")[:12000], "notes": r["notes"] or "",
             "breakdown": scoring.explain(j, cfg), "german_reason": j.german_reason, "detected_language": j.language,
             "rescored": j.score, "emails": emails, **_open_items(r, emails)}
 
@@ -627,6 +687,29 @@ def _hours_since(ts):
         return (datetime.now(timezone.utc) - datetime.fromisoformat(ts)).total_seconds() / 3600
     except (TypeError, ValueError):
         return None
+
+
+VISIT_GAP_HOURS = 0.5  # nobody looked at the dashboard for this long: the next look is a new launch
+
+
+def visit(db, now=None):
+    """Someone looks at the dashboard now. Returns what came in since the last launch, for the line in the header:
+    `since` = when HIRETRON was last looked at before this launch ("" = never), `new` = jobs the searches added since
+    then (as in All jobs), `review` = those in To review. A reload soon after is the same launch, so the line stays.
+    Kept in meta `visit`: since, base (newest job id then), seen, top (the last look and the newest job id then)."""
+    now = now or _now()
+    top = db.con.execute("SELECT COALESCE(MAX(id), 0) FROM jobs").fetchone()[0]
+    old = json.loads(db.meta_get("visit") or "{}")
+    v = {"since": "", "base": top, "seen": now, "top": top, **old}
+    away = (datetime.fromisoformat(now) - datetime.fromisoformat(v["seen"])).total_seconds()
+    if away >= VISIT_GAP_HOURS * 3600:
+        v.update(since=v["seen"], base=v["top"])
+    if not old or away >= 60 or top != v["top"]:  # the page asks every 20 seconds: not a write each time
+        db.meta_set("visit", json.dumps({**v, "seen": now, "top": top}))
+        db.commit()
+    came = f"SELECT COUNT(*) FROM jobs WHERE id>? AND closed=0 AND source NOT IN ('email', 'manual') AND {MAIN_LIST}"
+    new, review = (db.con.execute(came + more, (v["base"],)).fetchone()[0] for more in ("", f" AND {REVIEW_START}"))
+    return {"since": v["since"], "new": new, "review": review}
 
 
 class CloudSync(threading.Thread):
@@ -937,7 +1020,8 @@ class ApplicationWindows:
 
 
 def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=None, auto_run=False,
-                application_profile_dir=None, browser_actions=None, rank_claude_run=None, mail_claude_run=None):
+                application_profile_dir=None, browser_actions=None, rank_claude_run=None, mail_claude_run=None,
+                cv_claude_run=None):
     store = ConfigStore(cfg, cfg_path)
     runner = Runner(store, http_factory)
     sched = AutoRun(store, runner)
@@ -945,7 +1029,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
     profile_dir = Path(application_profile_dir) if application_profile_dir else (
         Path(__file__).resolve().parent.parent / "profile"
     )
-    profile_lock = threading.Lock()
+    my = my_profile.Store(profile_dir)  # Settings > My profile
+    cv_upload = {}  # the uploaded CV's changes until the user saves the ticked ones: version, changes
     ranker = ranking.Ranker(store.load, profile_dir, claude_run=rank_claude_run)
 
     def rank_after_run(result, opts):
@@ -960,14 +1045,6 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         if s["enabled"] and s["auto_after_run"] and not runner.state["running"] and ranker.pending():
             ranker.start()
     cloud = CloudSync(store, runner, http_factory, after_sync=rank_waiting)
-    defaults_dir = profile_dir / "defaults"
-    with profile_lock:
-        defaults_dir.mkdir(parents=True, exist_ok=True)
-        for filename in PROFILE_FILES.values():
-            source = profile_dir / filename
-            default = defaults_dir / filename
-            if not default.exists() and source.exists():
-                shutil.copyfile(source, default)
     project_root = Path(cfg_path).resolve().parent if cfg_path else Path(__file__).resolve().parents[1]
     windows = ApplicationWindows(lambda: applier.settings(store.load()).get("browser_windows"), project_root / "data")
     # the HIRETRON browser (Claude applier part 2): one action at a time; tests pass their own actions
@@ -991,7 +1068,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             self.wfile.write(data)
 
         def _json(self, obj, code=200):
-            return self._send(code, json.dumps(obj, default=str))
+            return self._send(code, json.dumps(obj, default=str), extra={"X-Page-Version": page_version()})
 
         def _host_ok(self):
             host = (self.headers.get("Host") or "").split(":")[0]
@@ -1008,9 +1085,15 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
 
         # ---------------------------------------------------------------- Claude applier
         def _start_application(self, c, job_id, description, body):
-            """Run `main.py apply` in the background; its output goes to data/ai_application_<id>.log."""
-            if not self._db(c).con.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
+            """Run `main.py apply` in the background; its output goes to data/ai_application_<id>.log. A job you applied
+            to already (sent_already) starts only with `again`: the answer {"applied": ...} makes the page ask first."""
+            db = self._db(c)
+            job = db.con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not job:
                 return self._json({"error": "job not found"}, 404)
+            before = None if body.get("again") is True or body.get("resume") is True else sent_already(db, job)
+            if before:
+                return self._json({"started": False, "job_id": job_id, "applied": before})
             data_dir = Path(c["db_path"]).resolve().parent
             desc_path = data_dir / "applier" / f"description_{job_id}.txt"
             if description:
@@ -1037,7 +1120,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
         def _manual_apply(self, c, body):
             """Manual apply: a pasted job link -> the job (source "manual", Shortlisted) -> Generate application.
             The page is read in the HIRETRON browser; what it does not give comes back as {"need": [...]} for the
-            user to fill in, and nothing is saved until then. A link already in the list reuses that job."""
+            user to fill in, and nothing is saved until then. A link already in the list reuses that job. A job you
+            applied to already comes back as {"applied": ...}: `again` = apply anyway."""
             url = strip_tracking(str(body.get("url") or "").strip())
             if not url.lower().startswith(("http://", "https://")):
                 return self._json({"error": "Paste the job's web link (starting with https://)"}, 400)
@@ -1047,6 +1131,11 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             db, key = self._db(c), norm_url(url)
             known = db.con.execute("SELECT id FROM jobs WHERE url_key=? UNION ALL "
                                    "SELECT job_id FROM aliases WHERE url_key=?", (key, key)).fetchone()
+            again = body.get("again") is True
+            before = known and not again and sent_already(
+                db, db.con.execute("SELECT * FROM jobs WHERE id=?", (known[0],)).fetchone())
+            if before:
+                return self._json({"applied": before})
             if known:
                 db.con.execute("UPDATE jobs SET closed=0, status=CASE status WHEN 'new' THEN 'interested' ELSE status "
                                "END, sources=CASE WHEN (',' || COALESCE(sources,'') || ',') LIKE '%,manual,%' "
@@ -1069,6 +1158,10 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             info = applier_manual.job_from_page(page, given)
             if info["need"]:
                 return self._json({k: info[k] for k in ("need", "reason", "title", "company")})
+            before = None if again else sent_already(db, {"status": "new", "applied_at": None, **{
+                k: info[k] for k in ("company", "title", "description")}})
+            if before:
+                return self._json({"applied": before})
             job = Job(source="manual", title=info["title"], company=info["company"], location=info["location"],
                       url=url, description=info["description"], posted=info["posted"])
             scoring.enrich(job, c, db.company_sizes())
@@ -1127,6 +1220,7 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                 if u.path == "/api/jobs":
                     d = query_jobs(self._db(c), qs)
                     self._mark_applications(c, d["jobs"])
+                    mark_applied_before(self._db(c), d["jobs"])
                     return self._json(d)
                 if u.path == "/api/filter-rejected":
                     db = self._db(c)
@@ -1186,18 +1280,11 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     return self._json({"config": {k: c.get(k) for k in EDITABLE}, "env": keys,
                                        "sources": source_names, "persist": bool(cfg_path),
                                        "warnings": validate_cfg(c), "next_auto_run": sched.next_at})
-                if u.path == "/api/application-profiles":
-                    with profile_lock:
-                        profiles = {}
-                        for name, filename in PROFILE_FILES.items():
-                            with (profile_dir / filename).open(encoding="utf-8") as f:
-                                profile = json.load(f)
-                            if not isinstance(profile, dict):
-                                raise ValueError(f"{filename} must contain a JSON object")
-                            profiles[name] = profile
-                    return self._json({"profiles": profiles})
+                if u.path == "/api/profile":
+                    return self._json(my.state())
                 if u.path == "/api/run":
-                    return self._json({**runner.status(qs.get("after", 0)), "sync": cloud.status()})
+                    return self._json({**runner.status(qs.get("after", 0)), "sync": cloud.status(),
+                                       "last_search": self._db(c).last_search()})
                 if u.path == "/api/rank":
                     return self._json({**ranker.status(), "enabled": bool(ranking.settings(c)["enabled"])})
                 if u.path == "/api/pipeline":
@@ -1221,6 +1308,39 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
             except Exception as e:
                 log.exception("GET %s failed", u.path)
                 return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+        def _profile(self, c, path, body):
+            """Settings > My profile: save the form, read an uploaded CV, save its ticked changes, go back."""
+            my.bank_path = applier.bank_path(self._application_data_dir(c))
+            try:
+                if path == "/api/profile":
+                    return self._json(my.save(body.get("profiles"), body.get("version")))
+                if path == "/api/profile/back":
+                    return self._json(my.go_back(body.get("id")))
+                if path == "/api/profile/cv":
+                    state = my.state()
+                    read = cv_import.read_cv(str(body.get("name") or ""), base64.b64decode(body.get("data") or "", validate=True),
+                                             profiles=state["profiles"], claude_run=cv_claude_run,
+                                             model=applier.settings(c)["model"])
+                    changes = my_profile.compare(read["cv"], state["profiles"], source=read["text"])
+                    cv_upload.update(version=state["version"], changes=changes)
+                    return self._json({"changes": [{k: v for k, v in x.items() if k != "ops"} for x in changes]})
+                if path == "/api/profile/cv/use":
+                    if not cv_upload:
+                        raise ValueError("Read the CV file again first")
+                    ids = set(body.get("ids") or [])
+                    ticked = [x for x in cv_upload["changes"] if x["id"] in ids]
+                    state = my.state()
+                    if state["version"] != cv_upload["version"]:
+                        raise my_profile.Changed("The profile was changed since this CV was compared. Read the CV file again.")
+                    state = my.save(my_profile.apply(state["profiles"], ticked), state["version"])
+                    cv_upload.clear()
+                    return self._json(state)
+            except my_profile.Changed as e:
+                return self._json({"error": str(e)}, 409)
+            except (ValueError, TypeError, AttributeError, ClaudeError) as e:
+                return self._json({"error": str(e)}, 400)
+            return self._send(404, "{}")
 
         def do_POST(self):
             if not self._host_ok() or not self._same_origin():
@@ -1419,6 +1539,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                     ok = runner.start(body)
                     return self._json({"started": ok, "reason": "" if ok else "a run is already in progress"},
                                       200 if ok else 409)
+                if path == "/api/visit":
+                    return self._json(visit(self._db(c)))
                 if path == "/api/run/stop":
                     return self._json({"stopping": runner.stop()})
                 if path == "/api/rank":
@@ -1475,69 +1597,8 @@ def make_server(cfg, port=8000, cfg_path=None, env_path=".env", http_factory=Non
                         return self._send(400, '{"error":"bad value"}')
                     write_env(env_path, upd)
                     return self._json({"saved": list(upd)})
-                if path == "/api/application-profiles":
-                    name = body.get("name")
-                    text = body.get("text")
-                    if name not in PROFILE_FILES or not isinstance(text, str):
-                        return self._json({"error": "choose a known profile and provide JSON text"}, 400)
-                    try:
-                        profile = json.loads(text)
-                    except json.JSONDecodeError as e:
-                        return self._json({"error": f"invalid JSON at line {e.lineno}, column {e.colno}"}, 400)
-                    if not isinstance(profile, dict):
-                        return self._json({"error": "profile JSON must be an object"}, 400)
-                    saved_text = json.dumps(profile, indent=2, ensure_ascii=False) + "\n"
-                    with profile_lock:
-                        profile_dir.mkdir(parents=True, exist_ok=True)
-                        target = profile_dir / PROFILE_FILES[name]
-                        temporary = target.with_name(target.name + ".tmp")
-                        temporary.write_text(saved_text, encoding="utf-8")
-                        os.replace(temporary, target)
-                    return self._json({"saved": name, "text": saved_text})
-                if path == "/api/application-profiles/import":
-                    tex_text = body.get("tex")
-                    if tex_text is None:
-                        tex_text = body.get("text")
-                    if not isinstance(tex_text, str) or not tex_text.strip():
-                        return self._json({"error": "provide LaTeX CV text"}, 400)
-                    if len(tex_text) > 2_000_000:
-                        return self._json({"error": "LaTeX CV is too large"}, 400)
-
-                    existing = {}
-                    with profile_lock:
-                        profile_dir.mkdir(parents=True, exist_ok=True)
-                        for name, filename in PROFILE_FILES.items():
-                            target = profile_dir / filename
-                            if target.exists():
-                                loaded = json.loads(target.read_text(encoding="utf-8"))
-                                if not isinstance(loaded, dict):
-                                    return self._json({"error": f"{filename} must contain a JSON object"}, 400)
-                                existing[name] = loaded
-                            else:
-                                existing[name] = {}
-
-                    try:
-                        merged = merge_application_profiles(tex_text, existing)
-                    except (TypeError, ValueError) as e:
-                        return self._json({"error": f"could not parse LaTeX CV: {e}"}, 400)
-
-                    return self._json({"saved": False, "before": existing, "profiles": merged})
-                if path == "/api/application-profiles/restore":
-                    restored = []
-                    with profile_lock:
-                        defaults_dir.mkdir(parents=True, exist_ok=True)
-                        for name, filename in PROFILE_FILES.items():
-                            default = defaults_dir / filename
-                            target = profile_dir / filename
-                            if not default.exists():
-                                if not target.exists():
-                                    continue
-                                shutil.copyfile(target, default)
-                            temporary = target.with_name(target.name + ".tmp")
-                            shutil.copyfile(default, temporary)
-                            os.replace(temporary, target)
-                            restored.append(name)
-                    return self._json({"restored": restored})
+                if path.startswith("/api/profile"):
+                    return self._profile(c, path, body)
                 return self._send(404, "{}")
             except yaml.YAMLError as e:
                 return self._json({"error": f"YAML error: {e}"}, 400)

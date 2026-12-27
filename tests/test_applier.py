@@ -29,6 +29,8 @@ PERSONAL = {
     "disability_status": "DIS-NEVER", "expected_salary": "SALARY-NEVER", "username": "USER-NEVER",
     "immediate_start": True, "availability": "Available immediately.", "availability_de": "Ab sofort verfügbar.",
     "work_permit": "", "work_permit_de": "",
+    "residence_permit": "Residence permit with work allowed", "relocation": "Would move anywhere in Germany",
+    "citizenship": "CITIZEN-NEVER", "citizenship_de": "CITIZEN-NEVER", "citizenship_country": "COUNTRY-NEVER",
 }
 PROFILE_DATA = {
     "name": "Alex Muster", "email": "alex@example.com", "address": "Berlin, DE", "phone": "+49 100 0000",
@@ -574,7 +576,8 @@ class Claude(unittest.TestCase):
     def test_sensitive_fields_not_in_request(self):
         text = claude.request_text(sample_facts(), {"title": "QA", "company": "Zeta", "location": "Berlin",
                                                     "description": "x" * 20000}, "en", [])
-        for value in ("NEVER", "alex@example.com", "+49 100 0000", "linkedin.com"):
+        for value in ("NEVER", "alex@example.com", "+49 100 0000", "linkedin.com",
+                      "Residence permit", "move anywhere"):  # the last two answer forms, they are not for the CV
             self.assertNotIn(value, text)
         request = json.loads(text)
         self.assertEqual(len(request["job"]["description"]), 12000)
@@ -636,6 +639,10 @@ class Claude(unittest.TestCase):
                                                     [{"id": "0:4", "label": "Why us?"}]))
         self.assertEqual(request["questions"], [{"id": "0:4", "label": "Why us?", "kind": "text", "options": []}])
         self.assertNotIn("alex@example.com", json.dumps(request))
+        self.assertNotIn("NEVER", json.dumps(request))
+        self.assertEqual((request["facts"]["residence_permit"], request["facts"]["relocation"]),
+                         ("Residence permit with work allowed", "Would move anywhere in Germany"))
+        self.assertIn("`relocation`", rules)  # what the facts say about moving is an answer
 
     def test_agent_command_gets_the_browser_tool(self):
         d = Path(tempfile.mkdtemp())

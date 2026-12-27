@@ -31,8 +31,10 @@
     <button data-view="activity">Activity</button>
     <button data-view="settings">Settings</button>
   </nav>
+  <div class="since" id="since" title="Since you last looked at HIRETRON. A break of 30 minutes or more counts as a new launch." hidden></div>
   <div class="topbar-right">
-    <button class="pill" id="runpill" title="Open Activity"><span class="dot"></span>Idle</button>
+    <button class="btn primary" id="page-update" title="HIRETRON was updated after this page was opened" hidden>New version: reload</button>
+    <button class="pill" id="runpill" title="The newest search, in the cloud or on this PC. Click: Activity"><span class="dot"></span>Idle</button>
     <button class="btn" id="quickrun" title="Fetch new jobs now">Run now</button>
     <button class="btn icon" id="theme-btn" title="Change theme" aria-label="Change theme"><span id="theme-icon"></span></button>
   </div>
@@ -63,6 +65,13 @@
       <option value="14">Last 14 days</option>
       <option value="30">Last 30 days</option>
     </select>
+    <select id="f-fit" aria-label="Fit" title="How well the job fits you, rated by the AI. Jobs it has not rated yet stay in the list.">
+      <option value="0">Any fit</option>
+      <option value="50">Fit 50+</option>
+      <option value="60">Fit 60+</option>
+      <option value="70">Fit 70+</option>
+      <option value="80">Fit 80+</option>
+    </select>
     <select id="f-english" aria-label="Language">
       <option value="any">Any language</option>
       <option value="ok">English OK</option>
@@ -74,8 +83,6 @@
       <div class="pop-body filters-more">
         <div class="field"><label class="lbl" for="f-source">Source</label>
           <select id="f-source"><option value="any">All sources</option></select></div>
-        <div class="field"><label class="lbl" for="f-min_score">Minimum score <b id="f-min-v">0</b></label>
-          <input type="range" id="f-min_score" min="0" max="100" step="5" value="0"></div>
         <div class="field"><div class="lbl">Skills</div><div id="f-skills" class="chips-row"></div></div>
         <div class="switch-list">
           <label class="sw-line">Working student jobs<span class="switch"><input type="checkbox" id="f-students"><span class="track"></span></span></label>
@@ -379,27 +386,28 @@
   <!-- the facts the applier writes from -->
   <div class="sub" id="st-application-profile">
     <div class="card">
-      <div class="card-header"><h2>Application profile</h2><span class="chip" id="application-profile-state">Not loaded</span></div>
-      <p class="card-desc">HIRETRON writes your CV, cover letter and form answers from these facts. They stay on this computer.</p>
-      <h3><label for="application-profile-latex">Import from LaTeX CV</label></h3>
-      <input id="application-profile-latex" type="file" accept=".tex,text/x-tex,text/plain">
+      <div class="card-header"><h2>My details</h2></div>
+      <p class="card-desc">HIRETRON fills forms and writes your CV and cover letter from these facts. It fills in salary, street, citizenship and the personal answers without Claude.</p>
+      <div id="profile-details"></div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h2>My CV</h2></div>
+      <h3><label for="profile-file">Update from a CV file</label></h3>
+      <p class="card-desc">You see every change before it is saved. A LaTeX file is read on this computer; the text of a PDF goes to Claude, which sorts it into the fields.</p>
       <div class="btn-row">
-        <button class="btn" id="application-profile-extract" disabled>Extract and compare</button>
-        <button class="btn" id="application-profile-restore">Restore defaults</button>
+        <input id="profile-file" type="file" accept=".pdf,.tex">
+        <button class="btn" id="profile-read" disabled>Read CV</button>
       </div>
-      <p class="card-desc">Edit extracted values in the green column; red shows the saved value. Nothing is saved until you click a file's save button.</p>
-      <div id="application-profile-diff" class="profile-diff" aria-live="polite"></div>
-      <details class="more">
-        <summary>Edit JSON directly</summary>
-        <div class="field"><label class="lbl" for="application-profile-file">Profile file</label>
-          <select id="application-profile-file">
-            <option value="personal_information">personal_information.json</option>
-            <option value="profile_data">profile_data.json</option>
-            <option value="experience_data">experience_data.json</option>
-          </select></div>
-        <textarea id="application-profile-json" class="mono profile-json" rows="24" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Application profile JSON"></textarea>
-        <div class="btn-row"><button class="btn primary" id="application-profile-save" disabled>Save file</button></div>
-      </details>
+      <div id="profile-changes" aria-live="polite"></div>
+      <div id="profile-cv"></div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h2>Earlier versions</h2></div>
+      <p class="card-desc" id="profile-earlier-note"></p>
+      <div class="btn-row" id="profile-earlier-row">
+        <select id="profile-earlier" aria-label="Earlier version"></select>
+        <button class="btn" id="profile-back">Go back to this version</button>
+      </div>
     </div>
   </div>
 </section>
@@ -433,7 +441,7 @@
 <!-- Unsaved settings -->
 <div class="savebar" id="savebar">
   <b>Unsaved changes</b>
-  <label class="sw-line">Rescore jobs on save<span class="switch"><input type="checkbox" id="sb-rescore" checked><span class="track"></span></span></label>
+  <label class="sw-line" id="sb-rescore-line">Rescore jobs on save<span class="switch"><input type="checkbox" id="sb-rescore" checked><span class="track"></span></span></label>
   <button class="btn" id="sb-discard">Discard</button>
   <button class="btn primary" id="sb-save">Save changes</button>
 </div>

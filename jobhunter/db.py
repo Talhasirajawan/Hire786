@@ -375,6 +375,10 @@ class DB:
                          "VALUES(?,?,?,?,?,?,?,?)", (started, finished, sources, int(dry_run), fetched, new,
                                                      redact(errors), size))
 
+    def last_search(self):
+        """When the newest search finished, in the cloud or on this PC (None = never; a dry run saves nothing)."""
+        return self.con.execute("SELECT MAX(COALESCE(finished, started)) FROM runs WHERE COALESCE(dry_run, 0)=0").fetchone()[0]
+
     def runs(self, n=20):
         return self.con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (n,)).fetchall()
 

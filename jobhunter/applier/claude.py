@@ -20,6 +20,7 @@ SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_API_KEY", "AN
 MAX_OUTPUT_TOKENS = "64000"
 # Claude does not need these to write; the program prints them from the profile.
 NOT_SENT = ("email", "phone", "linkedin", "github", "portfolio")
+FORMS_ONLY = ("residence_permit", "residence_permit_de", "relocation")  # not for the CV and the letter
 
 _BULLETS = {
     "type": "array",
@@ -84,7 +85,10 @@ with the job ad (`job`), the applicant's facts (`facts`) and the questions (`que
 - Give the answer that follows clearly from the facts: availability (for example "immediately, full-time" or "for
   the rest of my studies until 03.2027" from the education dates), years of experience from the work dates, the
   position type that matches this job. Return "" only when the facts give no basis (notice period, salary,
-  relocation, personal plans); the applicant answers those.
+  personal plans); the applicant answers those.
+- Moving, commuting or working on site in another city: answer from `relocation` and `city`; "" when `relocation` is
+  empty.
+- Work permit: only what `residence_permit` says. Never add an expiry date or a kind of permit it does not name.
 - A checkbox labelled "Question: option": answer "yes" when that option is true for the applicant and fits this
   job, otherwise "".
 - No greeting, no sign-off, no clichés, no flattery.
@@ -118,7 +122,10 @@ cover letter PDFs, and the fields a script could not fill (`fields_left`).
   free text. Free-text answers: in the label's language, first person, at most 120 words, no clichés.
 - Never change a field that already has a value.
 - Never invent experience, numbers, employers, dates, salaries or personal details. Leave personal questions
-  (salary, visa / work permit, gender, ethnicity, disability, date of birth) empty unless they are already filled.
+  (salary, citizenship, gender, ethnicity, disability, date of birth) empty unless they are already filled.
+- Work permit for Germany: answer only what `residence_permit` clearly says. Leave the question empty when that fact
+  is missing, and always when it is about visa sponsorship, another country, an expiry date or a permanent permit.
+- Moving or commuting to the job: answer from `relocation` and `city`; leave it empty when `relocation` is missing.
 - Upload the CV and cover letter PDFs to empty upload fields meant for them.
 - Never tick privacy, consent, terms or newsletter boxes.
 - Fill only the page that is open. NEVER click Next, Continue, Weiter, Review, Überprüfen, Submit, Send, Absenden,
@@ -170,7 +177,7 @@ def request_text(facts, job, lang, bank_lines, new_lines=False):
                 "description": (job.get("description") or "")[:MAX_DESCRIPTION]},
         "language": "de" if lang == "de" else "en",
         "new_lines": bool(new_lines),
-        "facts": {k: v for k, v in facts.items() if k not in NOT_SENT},
+        "facts": {k: v for k, v in facts.items() if k not in NOT_SENT + FORMS_ONLY},
         "approved_lines": [{k: line.get(k) for k in ("entry_id", "base", "lang", "text")} for line in bank_lines],
     }, ensure_ascii=False, indent=1)
 

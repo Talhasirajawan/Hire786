@@ -680,7 +680,8 @@ def agent_finish(report, *, job, facts, files, cfg, port, claude_run=None):
     from . import run
     claude = claude_module()
     contact = {k: facts.get(k) for k in ("name", "email", "phone", "city", "location", "linkedin", "github",
-                                          "portfolio", "availability", "work_permit") if facts.get(k)}
+                                          "portfolio", "availability", "residence_permit", "relocation")
+               if facts.get(k)}
     request = json.dumps({
         "job": {"title": job.get("title") or "", "company": job.get("company") or ""},
         "applicant": {**contact, **{k: facts.get(k) for k in ("headline", "summary", "work", "education", "skills",

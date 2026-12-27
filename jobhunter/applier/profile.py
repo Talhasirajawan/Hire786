@@ -1,4 +1,4 @@
-"""The applicant's facts, read from the three profile JSONs the dashboard edits (profile/*.json).
+"""The applicant's facts, read from the three profile JSONs (profile/*.json; Settings › My profile, my_profile.py).
 `facts()` is an allow-list: only fields a CV or cover letter needs. Sensitive fields never leave this module."""
 import json
 import re
@@ -10,6 +10,7 @@ FILES = {"personal": "personal_information.json", "profile": "profile_data.json"
 SENSITIVE = frozenset({
     "portal_login_password", "date_of_birth", "age", "gender", "race", "Veteran_status", "disability_status",
     "street", "house_number", "postal_code", "expected_salary", "username",
+    "citizenship", "citizenship_de", "citizenship_country",
 })
 
 
@@ -54,6 +55,10 @@ def facts(p):
         "availability_de": personal.get("availability_de") or "",
         "work_permit": personal.get("work_permit") or "",
         "work_permit_de": personal.get("work_permit_de") or "",
+        # answers for application forms (claude.FORMS_ONLY: the CV writer does not get them)
+        "residence_permit": personal.get("residence_permit") or "",
+        "residence_permit_de": personal.get("residence_permit_de") or "",
+        "relocation": personal.get("relocation") or "",
         "immediate_start": bool(personal.get("immediate_start")),
         "work": [{
             "id": f"w{i}",

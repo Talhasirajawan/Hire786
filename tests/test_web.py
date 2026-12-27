@@ -1,5 +1,6 @@
 """Dashboard server: page + static files, job filters, status/notes, config editing, language lab,
 run button (with fake sources), .env editing, CSRF guard, companies validation."""
+import base64
 import copy
 import datetime as dt
 import json
@@ -88,7 +89,7 @@ class DashboardTest(unittest.TestCase):
         for name, profile in {
             "personal_information": {"first_name": "Test"},
             "profile_data": {"name": "Test"},
-            "experience_data": {"skills": ["Python"]},
+            "experience_data": {"skills": []},
         }.items():
             with open(os.path.join(self.application_profile_dir, name + ".json"), "w", encoding="utf-8") as f:
                 json.dump(profile, f)
@@ -201,6 +202,19 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("Werkstudent QA Automation (m/w/d)", titles("/api/jobs?min_score=0"))
         self.assertEqual(titles("/api/jobs?min_score=0&students=1"), ["Werkstudent QA Automation (m/w/d)"])
 
+    def test_every_answer_names_the_version_of_the_page(self):
+        """An open page compares it with the version it was loaded with and offers to reload."""
+        version = lambda: self.raw("/api/rank").headers["X-Page-Version"]  # noqa: E731
+        with tempfile.TemporaryDirectory() as d, mock.patch("jobhunter.web.STATIC", Path(d)):
+            for name in ("app.js", "style.css"):
+                Path(d, name).write_text("x")
+                os.utime(Path(d, name), (1000, 1000))
+            before = version()
+            self.assertTrue(before)
+            self.assertEqual(version(), before)
+            os.utime(Path(d, "style.css"), (2000, 2000))
+            self.assertNotEqual(version(), before)
+
     def test_page_and_static_files(self):
         page = self.raw("/").read()
         self.assertIn(b"HIRETRON", page)
@@ -227,11 +241,10 @@ class DashboardTest(unittest.TestCase):
         for sid in ["search", "sources", "ranking", "application-profile"]:
             self.assertIn(f'id="st-{sid}"', page)
             self.assertIn(f'data-tab="{sid}"', page)
-        self.assertIn('id="application-profile-json"', page)
-        self.assertIn('id="application-profile-latex"', page)
-        self.assertIn('id="application-profile-extract"', page)
-        self.assertIn('id="application-profile-restore"', page)
-        self.assertIn('id="application-profile-diff"', page)
+        for part in ("profile-details", "profile-file", "profile-changes", "profile-cv", "profile-earlier"):
+            self.assertIn(f'id="{part}"', page)
+        self.assertNotIn("JSON", page[page.index('id="st-application-profile"'):page.index("</section>", page.index(
+            'id="st-application-profile"'))])
 
     def add_jobs(self, rows):
         """rows: (title, fields to set). Returns {title: id}."""
@@ -244,6 +257,99 @@ class DashboardTest(unittest.TestCase):
             db.con.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in fields)} WHERE id=?", (*fields.values(), jid))
         db.commit()
         return ids
+
+    def test_the_applied_list_has_every_application(self):
+        day = lambda n: f"2026-12-{n:02d}T09:00:00+00:00"  # noqa: E731
+        self.add_jobs([
+            ("Sent", {"status": "applied", "applied_at": day(10)}),
+            ("Day unknown", {"status": "applied", "applied_at": ""}),
+            ("Interview", {"status": "interview", "applied_at": day(12)}),
+            ("Turned down", {"status": "rejected", "applied_at": day(11), "closed": 1}),  # the ad is gone, it still counts
+            ("Student", {"status": "applied", "applied_at": day(9), "seniority": "working_student"}),
+            ("Not a fit", {"status": "rejected"}), ("Open", {"ai_fit": 50})])
+        d = self.get("/api/jobs?status=sent&sort=newest")
+        self.assertEqual([j["title"] for j in d["jobs"]], ["Interview", "Turned down", "Sent", "Student", "Day unknown"])
+        self.assertEqual((d["total"], d["counts"]["sent"]), (5, 5))
+        self.assertEqual([j["title"] for j in self.get("/api/jobs?status=sent&q=turned")["jobs"]], ["Turned down"])
+
+    ACME = [("Test Engineer (m/w/d)", {"company": "Acme GmbH", "status": "rejected", "applied_at": "2026-12-02T09:00:00+00:00"}),
+            ("Data Engineer", {"company": "ACME", "status": "applied", "applied_at": "2026-12-20T09:00:00+00:00"}),
+            ("Test Engineer - Quality Assurance", {"company": "Acme SE & Co. KG"}),
+            ("Tester", {"company": "Acme Software"}), ("Test Engineer", {"company": "Beta AG"}),
+            ("Passed on", {"company": "Gamma", "status": "rejected"}), ("Other", {"company": "Gamma"})]
+
+    def test_a_job_where_you_applied_before_says_so(self):
+        """Portals bring a job back again and again, under other employer spellings."""
+        ids = self.add_jobs(self.ACME)
+        jobs = {j["title"]: j.get("applied_before") for j in self.get("/api/jobs?status=all&limit=100")["jobs"]}
+        copy = jobs["Test Engineer - Quality Assurance"]
+        self.assertEqual((copy["id"], copy["title"], copy["status"], copy["applied_at"][:10], copy["same"]),
+                         (ids["Test Engineer (m/w/d)"], "Test Engineer (m/w/d)", "rejected", "2026-12-02", True))
+        self.assertEqual((jobs["Tester"]["title"], jobs["Tester"]["same"]), ("Data Engineer", False))  # else the newest
+        self.assertFalse(copy["copy"])  # the employer's own name on both: the page shows the title applied for
+        for title in ("Test Engineer", "Other", "Passed on", "Test Engineer (m/w/d)", "Data Engineer"):
+            self.assertIsNone(jobs[title], title)
+        self.assertEqual(self.get(f"/api/job?id={ids['Tester']}")["applied_before"]["title"], "Data Engineer")
+
+    def test_a_copy_under_another_employer_name_is_the_same_job(self):
+        """Portals leave the employer out, name a job board or a wrong company, and recruiters post the job too:
+        title and ad text tell. A title that is only similar needs more of the text."""
+        ad = ("concert tickets browser playwright review stories report defects coach developers nightly pipeline release "
+              "plan checkout payment refund mobile seating gallery").split()
+        text = lambda n: " ".join(ad[:n] + [f"other{'abcdefghijklmnopqrst'[i]}" for i in range(20 - n)])  # noqa: E731
+        ids = self.add_jobs([
+            ("QA Lead (m/f/d)", {"company": "Acme GmbH", "status": "rejected", "applied_at": "2026-12-20T09:00:00+00:00",
+                                 "description": text(20) + " We offer thirty vacation days."}),
+            ("QA Lead", {"company": "", "description": text(20)}),
+            ("QA Lead (f/m/x)", {"company": "Beta Karriere", "description": text(16)}),
+            ("QA Lead Ticket Shop", {"company": "Gamma Recruiting", "description": text(18)}),
+            ("QA Lead (w/m/d)", {"company": "Delta", "description": text(12)}),
+            ("QA Lead Mobile", {"company": "Epsilon", "description": text(16)}),
+            ("QA Lead (x/f/m)", {"company": "Eta", "description": None}),
+            ("Office Manager", {"company": "Theta", "description": text(20)})])
+        jobs = {j["title"]: j for j in self.get("/api/jobs?status=all&limit=100")["jobs"]}
+        for title in ("QA Lead", "QA Lead (f/m/x)", "QA Lead Ticket Shop"):
+            before = jobs[title].get("applied_before") or {}
+            self.assertEqual([before.get(k) for k in ("id", "company", "status", "same", "copy")],
+                             [ids["QA Lead (m/f/d)"], "Acme GmbH", "rejected", True, True], title)
+        for title in ("QA Lead (w/m/d)", "QA Lead Mobile", "QA Lead (x/f/m)", "Office Manager"):
+            self.assertIsNone(jobs[title].get("applied_before"), title)
+        self.assertNotIn("description", {k for j in jobs.values() for k in (*j, *(j.get("applied_before") or {}))})
+        self.assertTrue(self.get(f"/api/job?id={ids['QA Lead']}")["applied_before"]["copy"])
+        self.use_claude("print('application: done')\n")
+        self.assertEqual(self.post("/api/job/generate", {"id": ids["QA Lead"]})["applied"]["id"], ids["QA Lead (m/f/d)"])
+        self.actions.text = "Menu"
+        self.actions.ld = [json.dumps({"@type": "JobPosting", "title": "QA Lead", "description": f"{text(20)}. " * 3,
+                                       "hiringOrganization": {"name": "Iota Jobs"}})]
+        manual = self.post("/api/job/manual", {"url": "https://jobs.example/iota/1"})
+        self.assertEqual(manual.get("applied", {}).get("id"), ids["QA Lead (m/f/d)"], manual)
+
+    def test_generate_application_asks_before_a_second_one(self):
+        self.use_claude("print('application: done')\n")
+        ids = self.add_jobs(self.ACME)
+        copy, sent = ids["Test Engineer - Quality Assurance"], ids["Test Engineer (m/w/d)"]
+        for job in (copy, sent):
+            self.assertEqual(self.post("/api/job/generate", {"id": job})["applied"]["id"], sent)
+            self.assertFalse(self.get(f"/api/job/generate/status?id={job}")["found"])  # nothing started
+        for body in ({"id": copy, "again": True}, {"id": sent, "resume": True}, {"id": ids["Tester"]}):
+            self.assertTrue(self.post("/api/job/generate", body)["started"], body)
+            self.wait_generate(body["id"])
+
+    def test_add_job_link_asks_before_a_second_application(self):
+        self.use_claude("print('application: done')\n")
+        ids = self.add_jobs(self.ACME)
+        self.actions.text = "Menu"
+        self.actions.ld = [json.dumps({"@type": "JobPosting", "title": "Test Engineer (f/m/d)",
+                                       "hiringOrganization": {"name": "Acme"},
+                                       "description": "We test with Playwright. " * 20})]
+        url = "https://jobs.example/acme/9"
+        self.assertEqual(self.post("/api/job/manual", {"url": url})["applied"]["id"], ids["Test Engineer (m/w/d)"])
+        self.assertEqual(self.manual_jobs(), [])  # nothing saved
+        self.assertEqual(self.post("/api/job/manual", {"url": "https://y/1"})["applied"]["id"], ids["Data Engineer"])
+        self.assertEqual(self.get(f"/api/job?id={ids['Data Engineer']}")["sources"], "arbeitnow")
+        started = self.post("/api/job/manual", {"url": url, "again": True})
+        self.assertTrue(started["started"])
+        self.wait_generate(started["job_id"])
 
     def test_undo_restores_the_status_and_the_applied_date(self):
         day = "2026-12-01T09:00:00+00:00"
@@ -268,15 +374,21 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(titles("fit")[:2], ["Old great", "Day only, strong"])
 
     def test_counts_of_the_job_lists(self):
-        """To review = new, English OK, not ruled out by the AI; Not a fit leaves out jobs the employer rejected."""
+        """To review = new, English OK, not ruled out by the AI, fit 50+ or not rated yet, at most 14 days old (as the list
+        starts); review_all = without fit and age. Not a fit leaves out jobs the employer rejected."""
         before = self.get("/api/jobs?min_score=0")["counts"]
-        self.add_jobs([("Good", {"english_ok": 1, "ai_qa": "yes"}), ("Not ranked yet", {"english_ok": 1}),
+        day = lambda n: {"posted": (dt.date.today() - dt.timedelta(days=n)).isoformat()}  # noqa: E731
+        self.add_jobs([("Good", {"english_ok": 1, "ai_qa": "yes", "ai_fit": 50, **day(13)}),
+                       ("Not ranked yet", {"english_ok": 1, **day(1)}),
+                       ("Weak", {"english_ok": 1, "ai_qa": "yes", "ai_fit": 49, **day(1)}),
+                       ("Old", {"english_ok": 1, "ai_qa": "yes", "ai_fit": 90, **day(16)}),
                        ("German", {"english_ok": 0, "ai_qa": "yes"}), ("Bakery", {"english_ok": 1, "ai_qa": "no"}),
                        ("Closed", {"english_ok": 1, "ai_qa": "yes", "closed": 1}),
                        ("Passed", {"status": "rejected"}),
                        ("Turned down", {"status": "rejected", "applied_at": "2026-12-05T00:00:00+00:00"})])
         d = self.get("/api/jobs?min_score=0&status=passed")
         self.assertEqual(d["counts"]["review"] - before["review"], 2)
+        self.assertEqual(d["counts"]["review_all"] - before["review_all"], 4)
         self.assertEqual(d["counts"]["passed"], 1)
         self.assertEqual([j["title"] for j in d["jobs"]], ["Passed"])
 
@@ -295,9 +407,16 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(found("german"), {"AI required", "Rules German"})
         self.assertEqual(found("unknown"), {"Nobody knows"})
         self.assertEqual(found("ok_or_unknown"), english | {"Nobody knows"})
-        self.assertEqual(self.get("/api/jobs?min_score=0")["counts"]["review"] - before["review"], 3)
+        self.assertEqual(self.get("/api/jobs?min_score=0")["counts"]["review_all"] - before["review_all"], 3)
         self.assertEqual({k: n - stats.get(k, 0) for k, n in language().items()},
                          {"English OK": 3, "German required": 2, "Language unclear": 1})
+
+    def test_fit_filter_keeps_jobs_the_ai_has_not_rated(self):
+        ids = self.add_jobs([("Strong", {"ai_fit": 50}), ("Weak", {"ai_fit": 49}), ("Unrated", {"ai_fit": None})])
+        found = lambda q: {j["title"] for j in self.get("/api/jobs?status=all" + q)["jobs"]} & set(ids)  # noqa: E731
+        self.assertEqual(found("&fit=50"), {"Strong", "Unrated"})
+        self.assertEqual(found("&fit=0"), set(ids))
+        self.assertEqual(found("&fit=x"), set(ids))
 
     def test_one_job_has_everything_the_side_panel_shows(self):
         jid = self.add_jobs([("Tester", {"status": "applied", "applied_at": "2026-12-05T00:00:00+00:00"})])["Tester"]
@@ -935,6 +1054,60 @@ class DashboardTest(unittest.TestCase):
         self.srv.cloud.check()
         self.assertFalse(self.get("/api/run")["sync"]["late"])
 
+    def test_newest_search_counts_the_cloud_and_this_pc(self):
+        """Dec 2026: the header said "Finished Dec 25" (this PC's last run) while the cloud had searched all night."""
+        self.assertIsNone(self.get("/api/run")["last_search"])
+        db = DB(os.path.join(self.dir, "t.db"))
+        db.add_run("2026-12-27T01:17:00+00:00", "2026-12-27T01:26:00+00:00", "all", False, 5, 0, "")  # the cloud
+        db.add_run("2026-12-25T14:45:00+00:00", "2026-12-25T14:48:00+00:00", "all", False, 5, 0, "")  # here, merged later
+        db.add_run("2026-12-27T02:00:00+00:00", "2026-12-27T02:01:00+00:00", "all", True, 5, 0, "")   # a dry run
+        db.commit()
+        self.assertEqual(self.get("/api/run")["last_search"], "2026-12-27T01:26:00+00:00")
+
+    def test_new_jobs_since_the_last_launch(self):
+        from jobhunter.web import visit
+        db = DB(os.path.join(self.dir, "t.db"))
+        at = lambda hour, minute=0: f"2026-12-26T{hour:02d}:{minute:02d}:00+00:00"  # noqa: E731
+        ok = {"ai_german": "none", "ai_qa": "yes", "ai_fit": 70, "posted": dt.date.today().isoformat()}
+        number = iter(range(100))
+
+        def arrive(**fields):
+            n = next(number)
+            db.upsert(Job(source=fields.pop("source", "arbeitnow"), title=f"Job {n}", company=f"New {n}", url=f"https://n/{n}"),
+                      f"https://n/{n}", f"n{n}", at(0))
+            db.con.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in fields)} WHERE url=?",
+                           (*fields.values(), f"https://n/{n}"))
+            db.commit()
+        self.assertEqual(visit(db, at(8)), {"since": "", "new": 0, "review": 0})   # the first launch ever
+        arrive(**ok)                                                             # seen: the page was open
+        visit(db, at(8, 20))
+        arrive(**ok)                                                             # these came after the last look
+        arrive(ai_german="required", ai_qa="yes")
+        arrive(ai_german="none", ai_qa="no")
+        now = {"since": at(8, 20), "new": 3, "review": 1}
+        self.assertEqual(visit(db, at(12)), now)
+        self.assertEqual(visit(db, at(12, 5)), now)                              # a reload is not a launch
+        arrive(**ok)                                                             # comes in while the page is open
+        self.assertEqual(visit(db, at(12, 25)), {"since": at(8, 20), "new": 4, "review": 2})
+        self.assertEqual(visit(db, at(12, 50)), {"since": at(8, 20), "new": 4, "review": 2})
+        self.assertEqual(visit(db, at(13, 20)), {"since": at(12, 50), "new": 0, "review": 0})
+        arrive(source="email", status="applied", applied_at=at(13))              # not found by a search
+        arrive(source="manual", status="interested")
+        arrive(**ok, seniority="working_student")                                # not in the job lists either
+        arrive(**ok, closed=1)
+        self.assertEqual(visit(db, at(20)), {"since": at(13, 20), "new": 0, "review": 0})
+        db.clear()
+        db.commit()
+        self.assertEqual(visit(db, at(23)), {"since": "", "new": 0, "review": 0})
+
+    def test_looking_at_the_page_counts_as_a_visit(self):
+        self.assertEqual(self.post("/api/visit", {}), {"since": "", "new": 0, "review": 0})
+        db = DB(os.path.join(self.dir, "t.db"))
+        seen = json.loads(db.meta_get("visit"))
+        db.meta_set("visit", json.dumps({**seen, "seen": "2026-12-20T10:00:00+00:00", "top": 0}))
+        db.commit()
+        self.assertEqual(self.post("/api/visit", {}), {"since": "2026-12-20T10:00:00+00:00", "new": 2, "review": 0})  # both are old
+
     def test_link_to_the_cloud_runs_on_github(self):
         from jobhunter.web import cloud_page
         self.assertEqual(cloud_page("https://raw.githubusercontent.com/some-one/my.repo/data/jobs.db.gz"),
@@ -1091,58 +1264,72 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("slug: g", open(os.path.join(folder, "greenhouse.yaml"), encoding="utf-8").read())
         self.assertEqual(open(os.path.join(folder, "lever.yaml"), encoding="utf-8").read(), "companies: []\n")
 
-    def test_application_profile_json_load_save_and_validation(self):
-        names = {"personal_information", "profile_data", "experience_data"}
-        self.assertEqual(set(self.get("/api/application-profiles")["profiles"]), names)
-
-        updated = {"first_name": "Updated", "custom": ["item"]}
-        out = self.post("/api/application-profiles", {
-            "name": "personal_information",
-            "text": json.dumps(updated),
-        })
-        self.assertEqual(out["saved"], "personal_information")
-        self.assertEqual(self.get("/api/application-profiles")["profiles"]["personal_information"], updated)
+    def test_profile_is_saved_as_one_and_can_go_back(self):
+        state = self.get("/api/profile")
+        self.assertEqual((state["profiles"]["personal_information"], state["earlier"]), ({"first_name": "Test"}, []))
+        mine = {**state["profiles"], "personal_information": {"first_name": "Updated", "custom": ["item"]}}
+        saved = self.post("/api/profile", {"profiles": mine, "version": state["version"]})
+        self.assertEqual(saved["profiles"]["personal_information"], {"first_name": "Updated", "custom": ["item"]})
         with open(os.path.join(self.application_profile_dir, "personal_information.json"), encoding="utf-8") as f:
-            self.assertEqual(json.load(f), updated)
-
-        for payload in [
-            {"name": "personal_information", "text": "{ invalid"},
-            {"name": "personal_information", "text": "[]"},
-            {"name": "../config", "text": "{}"},
-        ]:
+            self.assertEqual(json.load(f), {"first_name": "Updated", "custom": ["item"]})
+        with self.assertRaises(urllib.error.HTTPError) as e:  # a page opened before that save
+            self.post("/api/profile", {"profiles": state["profiles"], "version": state["version"]})
+        self.assertEqual((e.exception.code, "Reload" in json.load(e.exception)["error"]), (409, True))
+        for bad in ({}, {**mine, "personal_information": []}, {**mine, "extra": {}}):
             with self.assertRaises(urllib.error.HTTPError) as e:
-                self.post("/api/application-profiles", payload)
+                self.post("/api/profile", {"profiles": bad, "version": saved["version"]})
             self.assertEqual(e.exception.code, 400)
-        self.assertEqual(self.get("/api/application-profiles")["profiles"]["personal_information"], updated)
+        back = self.post("/api/profile/back", {"id": saved["earlier"][0]["id"]})
+        self.assertEqual(back["profiles"]["personal_information"], {"first_name": "Test"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.post("/api/profile/back", {"id": "../.."})
+        self.assertEqual(e.exception.code, 400)
 
-    def test_application_profile_latex_import_preview(self):
-        tex = r"""
+    def upload(self, name, data):
+        return self.post("/api/profile/cv", {"name": name, "data": base64.b64encode(data).decode()})
+
+    CV_TEX = rb"""
 \section{Profile}
-QA Automation Engineer available immediately.
+QA Automation Engineer.
 \section{Skills}
 Test Automation & \begin{cvbullets}\item Playwright | Python\end{cvbullets}
 Spoken Languages & \begin{cvbullets}\item English (C2) | German (B1)\end{cvbullets}
 """
-        out = self.post("/api/application-profiles/import", {"tex": tex})
-        self.assertFalse(out["saved"])
-        self.assertEqual(out["before"]["personal_information"], {"first_name": "Test"})
-        self.assertIn("personal_information", out["profiles"])
-        self.assertTrue(out["profiles"]["personal_information"]["immediate_start"])
-        self.assertEqual(out["profiles"]["experience_data"]["summary"], "QA Automation Engineer available immediately.")
-        self.assertEqual(out["profiles"]["profile_data"]["languages"][0]["language"], "English")
-        self.assertEqual(self.get("/api/application-profiles")["profiles"]["personal_information"], {"first_name": "Test"})
 
-    def test_application_profile_restore_defaults(self):
-        self.post("/api/application-profiles", {
-            "name": "personal_information",
-            "text": json.dumps({"first_name": "Changed"}),
-        })
-        out = self.post("/api/application-profiles/restore", {})
-        self.assertEqual(set(out["restored"]), {
-            "personal_information", "profile_data", "experience_data",
-        })
-        profiles = self.get("/api/application-profiles")["profiles"]
-        self.assertEqual(profiles["personal_information"], {"first_name": "Test"})
+    def test_a_cv_file_shows_its_changes_and_saves_the_ticked_ones(self):
+        found = self.upload("cv.tex", self.CV_TEX)["changes"]
+        self.assertEqual([(c["what"], c["after"], c["ticked"]) for c in found],
+                         [("Profile text", "QA Automation Engineer.", True),
+                          ("Skill group", "Test Automation: Playwright, Python", True),
+                          ("Language", "English, C2", True), ("Language", "German, B1", True)])
+        self.assertNotIn("ops", found[0])
+        self.assertNotIn("summary", self.get("/api/profile")["profiles"]["experience_data"])  # nothing saved yet
+        state = self.post("/api/profile/cv/use", {"ids": [0, 2]})
+        self.assertEqual(state["profiles"]["experience_data"], {"summary": "QA Automation Engineer.", "skills": []})
+        self.assertEqual(state["profiles"]["profile_data"]["languages"], [{"language": "English", "proficiency": "C2"}])
+        with self.assertRaises(urllib.error.HTTPError) as e:  # used up: the places in the profile are others now
+            self.post("/api/profile/cv/use", {"ids": [1]})
+        self.assertEqual(e.exception.code, 400)
+
+    def test_a_cv_compared_with_an_older_profile_is_not_used(self):
+        self.upload("cv.tex", self.CV_TEX)
+        state = self.get("/api/profile")
+        state["profiles"]["personal_information"]["city"] = "Berlin"
+        self.post("/api/profile", state)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.post("/api/profile/cv/use", {"ids": [0]})
+        self.assertEqual(e.exception.code, 409)
+
+    def test_a_cv_that_cannot_be_read_says_why(self):
+        for name, data, words in (("cv.docx", b"PK", "PDF or LaTeX"), ("cv.tex", b"hello", "as a PDF"),
+                                  ("cv.pdf", b"broken", "cannot read")):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.upload(name, data)
+            self.assertEqual(e.exception.code, 400)
+            self.assertIn(words, json.load(e.exception)["error"])
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.post("/api/profile/cv", {"name": "cv.tex", "data": "***"})
+        self.assertEqual(e.exception.code, 400)
 
     def test_clear_database_endpoint(self):
         cfg = yaml.safe_load(open(self.cfg_path, encoding="utf-8"))

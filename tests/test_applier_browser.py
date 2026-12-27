@@ -15,7 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
-from jobhunter.applier import answers, browser, flow, forms, manual
+from jobhunter.applier import answers, browser, flow, forms, manual, profile
 from jobhunter.applier import run as applier_run
 from tests.test_applier import FakeCompile, claude_content, profile_dir
 
@@ -426,6 +426,103 @@ class FormLogic(unittest.TestCase):
         self.assertEqual((forms.classify(german), forms.sensitive_value(german, personal)), ("sensitive", "Ja"))
         self.assertEqual(forms.classify(field("Do you like to work with us?", **yes_no)), "question")
 
+    PERMIT = {"sponsorship_needed": False, "residence_permit": "Residence permit with work allowed",
+              "residence_permit_de": "Aufenthaltserlaubnis mit Arbeitserlaubnis"}
+
+    def test_a_permit_label_without_a_question_asks_whether_you_have_one(self):
+        """Regression (2026-12-27): "Work permit: Yes / No" was answered No, like "Do you need a visa?"."""
+        yes_no, ja_nein = dict(kind="radio", options=["Yes", "No"]), dict(kind="radio", options=["Ja", "Nein"])
+        cases = [(field("Work permit", **yes_no), "Yes"),
+                 (field("Valid work permit?", **yes_no), "Yes"),
+                 (field("Arbeitserlaubnis vorhanden?", **ja_nein), "Ja"),
+                 (field("Gültige Arbeitserlaubnis für Deutschland", **ja_nein), "Ja"),
+                 (field("Visa sponsorship", **yes_no), "No"),
+                 (field("Benötigen Sie eine Arbeitserlaubnis?", **ja_nein), "Nein"),
+                 (field("Are you able to work in Germany without needing a visa?", **yes_no), "Yes"),
+                 (field("Visa", **yes_no), None)]  # have one or need one?
+        for f, want in cases:
+            self.assertEqual(forms.sensitive_value(f, {"sponsorship_needed": False}), want, f["label"])
+        self.assertEqual(forms.sensitive_value(field("Work permit", **yes_no), {"sponsorship_needed": True}), "No")
+
+    def test_open_work_permit_questions_get_the_permit(self):
+        en, de = self.PERMIT["residence_permit"], self.PERMIT["residence_permit_de"]
+        status = ["EU citizen", "EU Blue Card", "Permanent residence permit", "Residence permit", "None"]
+        cases = [(field("Which work permit do you have?"), en),
+                 (field("What is your current visa status?"), en),
+                 (field("Work permit"), en),
+                 (field("Aufenthaltstitel"), de),
+                 (field("Welche Arbeitserlaubnis haben Sie?", kind="textarea"), de),
+                 (field("Do you need a visa?"), "No"),
+                 (field("Work permit status", kind="select", options=status), "Residence permit"),
+                 (field("Work permit status", kind="select", options=status[:3]), None),
+                 (field("What is your right to work in Germany or Hungary?"), None)]
+        for f, want in cases:
+            self.assertEqual(forms.sensitive_value(f, self.PERMIT), want, f["label"])
+        self.assertIsNone(forms.sensitive_value(field("Work permit"), {"sponsorship_needed": False}))
+
+    def test_how_long_the_permit_lasts_is_the_users_to_answer(self):
+        yes_no = dict(kind="radio", options=["Yes", "No"])
+        for f in (field("Work permit valid until"), field("Arbeitserlaubnis gültig bis"),
+                  field("Until when is your residence permit valid?"), field("Residence permit", kind="date"),
+                  field("Residence permit number"), field("Is your work permit valid for at least 12 months?", **yes_no),
+                  field("Do you have a permanent work permit?", **yes_no),
+                  field("Besitzen Sie eine unbefristete Arbeitserlaubnis?", kind="radio", options=["Ja", "Nein"])):
+            self.assertEqual(forms.classify(f), "sensitive", f["label"])
+            self.assertIsNone(forms.sensitive_value(f, self.PERMIT), f["label"])
+
+    CITIZEN = {"citizenship": "Canadian", "citizenship_de": "kanadisch", "citizenship_country": "Canada"}
+
+    def test_citizenship_comes_from_the_profile(self):
+        cases = [(field("Nationality"), "Canadian"),
+                 (field("Staatsangehörigkeit"), "kanadisch"),
+                 (field("Which citizenship do you have?"), "Canadian"),
+                 (field("Your Citizenship(s)*", kind="combo"), "Canada"),  # its list fills while typing
+                 (field("Citizenship", kind="select", options=["Dutch", "Canadian"]), "Canadian"),
+                 (field("Staatsangehörigkeit", kind="select", options=["deutsch", "kanadisch"]), "kanadisch"),
+                 (field("Nationality", kind="select", options=["Germany", "Canada"]), "Canada"),
+                 (field("Nationality", kind="select", options=["EU", "Other"]), None)]
+        for f, want in cases:
+            self.assertEqual(forms.classify(f), "sensitive", f["label"])
+            self.assertEqual(forms.sensitive_value(f, self.CITIZEN), want, f["label"])
+        self.assertIsNone(forms.sensitive_value(field("Nationality"), {"citizenship": ""}))
+        f = field("Your Citizenship(s) (select all that apply)*", kind="combo", options=["Netherlands", "Canada"])
+        p = forms.plan([f], {}, [], personal=self.CITIZEN)
+        self.assertEqual([(a["value"], a["source"]) for a in p["actions"]], [("Canada", "profile")])
+
+    def test_are_you_a_citizen_of(self):
+        """Yes only for the country in the profile, No when others are named, and nothing in between is guessed."""
+        yes_no = dict(kind="radio", options=["Yes", "No"])
+        cases = [("Are you a citizen or dual citizen of Cuba, Iran, North Korea, Syria or North Sudan?", "No"),
+                 ("Are you a citizen of Canada or Iceland?", "Yes"),
+                 ("Are you a citizen of any of the following countries: Cuba, Iran?", "No"),
+                 ("Are you an EU citizen?", "No"),
+                 ("Are you a German citizen?", "No"),
+                 ("Are you an EU citizen or do you have a valid work permit?", "Yes"),
+                 ("Are you a citizen of a non-EU country?", None),
+                 ("Are you a citizen or resident of the EU?", None),
+                 ("Are you a citizen of a Commonwealth country?", None),
+                 ("Do you hold any other citizenship?", None),
+                 ("Have you ever been a citizen of Iran?", None),
+                 ("Are you a US citizen or authorized to work in the United States?", None)]
+        for label, want in cases:
+            f = field(label, **yes_no)
+            self.assertEqual(forms.classify(f), "sensitive", label)
+            self.assertEqual(forms.sensitive_value(f, {**self.CITIZEN, **self.PERMIT}), want, label)
+            self.assertIsNone(forms.sensitive_value(f, {}), label)
+        german = field("Besitzen Sie die deutsche Staatsangehörigkeit?", kind="radio", options=["Ja", "Nein"])
+        self.assertEqual(forms.sensitive_value(german, self.CITIZEN), "Nein")
+        eu = field("Are you an EU citizen?", **yes_no)
+        for own, eu_answer, german_answer in (("deutsch", "Yes", "Ja"), ("norwegisch", None, "Nein")):
+            p = {"citizenship_de": own, "citizenship_country": {"deutsch": "Germany"}.get(own, "Norway")}
+            self.assertEqual((forms.sensitive_value(eu, p), forms.sensitive_value(german, p)),
+                             (eu_answer, german_answer), own)
+
+    def test_moving_is_a_question_for_claude_not_the_city(self):
+        for label in ("Are you willing to relocate to our location?", "Would you relocate to another country?",
+                      "Umzugsbereitschaft an den Standort Köln", "Sind Sie bereit, an unseren Standort umzuziehen?"):
+            self.assertEqual(forms.classify(field(label)), "question", label)
+        self.assertEqual(forms.classify(field("Location")), "city")
+
     def test_profile_values(self):
         d = Path(tempfile.mkdtemp())
         (d / "cv.pdf").write_bytes(b"%PDF")
@@ -665,6 +762,24 @@ class FlowLogic(unittest.TestCase):
         self.assertEqual(merged["left"], [{"label": "Expected salary", "reason": "personal question"}])
         self.assertEqual(Path(kw["cwd"]), Path("C:/a"))
         self.assertIn('"found_via"', stdin)
+
+    def test_the_agent_gets_the_permit_and_moving_but_not_the_citizenship(self):
+        seen = []
+
+        def fake_run(stdin, **kw):
+            seen.append((json.loads(stdin)["applicant"], kw["system"]))
+            return {"content": {"status": "ready", "filled": [], "left": [], "note": ""}, "usage": {}, "cost_usd": 0}
+
+        facts = profile.facts({"personal": {"residence_permit": "Residence permit with work allowed",
+                                            "relocation": "Would move anywhere in Germany", "citizenship": "Canadian",
+                                            "citizenship_country": "Canada"}})
+        flow.agent_finish({"filled": [], "left": []}, job={"title": "QA"}, facts=facts, files={}, cfg={}, port=9333,
+                          claude_run=fake_run)
+        applicant, rules = seen[0]
+        self.assertEqual((applicant["residence_permit"], applicant["relocation"]),
+                         ("Residence permit with work allowed", "Would move anywhere in Germany"))
+        self.assertNotIn("Canad", json.dumps(applicant))
+        self.assertIn("residence_permit", rules)
 
     def test_agent_report_drops_what_the_script_did(self):
         def fake_run(stdin, **kw):

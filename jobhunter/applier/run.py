@@ -35,7 +35,7 @@ def _apps(data_dir):
     return Path(data_dir) / "applications"
 
 
-def _bank_path(data_dir):
+def bank_path(data_dir):
     return Path(data_dir) / "applier" / "approved_lines.json"
 
 
@@ -197,7 +197,7 @@ def generate(job, *, cfg, profile_dir, data_dir, model=None, lang=None, claude_r
     if not (job.get("description") or "").strip():
         raise ValueError("The job has no description: paste it first")
     build.latex_cmd({"applier": s})  # fail before using any of the Claude limit
-    entries = bank.load(_bank_path(data_dir))
+    entries = bank.load(bank_path(data_dir))
     root = output_root(cfg, data_dir)
     root.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".building_", dir=root))
@@ -312,7 +312,7 @@ def decide(job_id, key, action, text=None, *, data_dir):
             bullet["text"], bullet["flags"] = text, []
         bullet["decision"] = action
         if action in ("approve", "edit"):
-            path_bank = _bank_path(data_dir)
+            path_bank = bank_path(data_dir)
             ad = next((path / n for n in ("job_ad.txt", "job_description.txt") if (path / n).is_file()), None)
             description = ad.read_text(encoding="utf-8") if ad else ""
             bank.save(path_bank, bank.add(bank.load(path_bank), entry_id=entry["id"], base=bullet.get("base"),

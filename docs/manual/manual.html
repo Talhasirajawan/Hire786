@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HIRETRON manual</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap">
+<style>
+@page { size: A4; margin: 17mm 18mm 18mm; }
+* { box-sizing: border-box; }
+body { font: 10.5pt/1.5 Roboto, "Segoe UI", sans-serif; color: #14181d; margin: 0 auto; max-width: 174mm; }
+h1 { font-size: 30pt; line-height: 1.1; margin: 0 0 4mm; font-weight: 700; }
+h1 small { display: block; font-size: 13pt; font-weight: 400; line-height: 1.45; color: #59636e; margin-top: 4mm; }
+.part { break-before: page; font-size: 22pt; margin: 0 0 2mm; line-height: 1.2; }
+.part + p { font-size: 12pt; color: #59636e; margin: 0 0 7mm; padding-bottom: 4mm; border-bottom: 2.5pt solid #f59e0b; }
+h2 { font-size: 15.5pt; margin: 9mm 0 2.5mm; line-height: 1.25; break-after: avoid; }
+h3 { font-size: 11.5pt; margin: 5mm 0 1.5mm; break-after: avoid; }
+p, ul, ol { margin: 0 0 2.6mm; }
+ul, ol { padding-left: 6mm; }
+li { margin-bottom: 1mm; }
+a { color: #1d4fb8; text-decoration: none; }
+code { font: 9.5pt Consolas, monospace; background: #f1f3f6; padding: .3mm 1.2mm; border-radius: 1mm; }
+pre { font: 9.5pt/1.5 Consolas, monospace; background: #f1f3f6; padding: 3mm 4mm; border-radius: 2mm; margin: 0 0 3mm; white-space: pre-wrap; break-inside: avoid; }
+figure { margin: 3mm 0 3.5mm; break-inside: avoid; }
+figure img { width: 100%; display: block; border: .6pt solid #dfe3e8; border-radius: 2mm; }
+table { width: 100%; border-collapse: collapse; margin: 2mm 0 4mm; font-size: 10pt; line-height: 1.42; }
+th { text-align: left; font-weight: 700; border-bottom: 1pt solid #14181d; padding: 1.4mm 3mm 1.4mm 0; }
+td { vertical-align: top; border-bottom: .5pt solid #dfe3e8; padding: 1.5mm 3mm 1.5mm 0; }
+tr { break-inside: avoid; }
+table { break-inside: avoid; }
+table.long { break-inside: auto; }
+thead { display: table-header-group; }
+td:first-child { width: 30%; font-weight: 500; }
+.legend { list-style: none; padding: 0; columns: 2; column-gap: 8mm; }
+.legend li { break-inside: avoid; padding-left: 8mm; position: relative; margin-bottom: 1.8mm; min-height: 6mm; }
+.legend b.n { position: absolute; left: 0; top: .2mm; width: 5.4mm; height: 5.4mm; border-radius: 50%; background: #1d4fb8; color: #fff; font-size: 8.5pt; line-height: 5.4mm; text-align: center; }
+.note { background: #fdf0d8; border-radius: 2mm; padding: 3mm 4mm; margin: 3mm 0 4mm; break-inside: avoid; }
+.note p:last-child { margin: 0; }
+.side { display: grid; grid-template-columns: 1fr 72mm; gap: 7mm; align-items: start; break-inside: avoid; }
+.side figure { margin: 1mm 0; }
+.toc { list-style: none; padding: 0; margin: 0 0 4mm; }
+.toc li { display: flex; border-bottom: .5pt solid #dfe3e8; padding: 1.15mm 0; margin: 0; }
+.toc a { color: inherit; flex: 1; }
+.toc .head { font-weight: 700; border-bottom: 1pt solid #14181d; margin-top: 4mm; }
+.check { list-style: none; padding: 0; }
+.check li { padding-left: 7mm; position: relative; margin-bottom: 1.6mm; }
+.check li::before { content: ""; position: absolute; left: 0; top: .9mm; width: 3.6mm; height: 3.6mm; border: .8pt solid #59636e; border-radius: .6mm; }
+.sw { display: inline-block; width: 9mm; height: 4mm; border-radius: 1mm; vertical-align: -0.6mm; margin-right: 2mm; border: .6pt solid transparent; }
+</style>
+</head>
+<body>
+
+<h1>HIRETRON manual
+<small>How to use HIRETRON every day, and how to keep it working. December 2026.</small></h1>
+
+<p>HIRETRON collects software QA jobs in Germany from many job portals, rates how well each job fits you, writes your CV and cover letter for a job, fills the application form, and shows where every application stands.</p>
+
+<div class="note">
+<p><b>You always send the application yourself.</b> HIRETRON never clicks Submit, never ticks a consent box and never answers an email. It fills, you check, you send.</p>
+</div>
+
+<ul class="toc">
+<li class="head"><a href="#p1">Part 1: User manual</a><span data-p="p1">2</span></li>
+<li><a href="#s1">1. How HIRETRON helps you, in five steps</a><span data-p="s1">2</span></li>
+<li><a href="#s2">2. Start and stop</a><span data-p="s2">2</span></li>
+<li><a href="#s3">3. The Jobs page</a><span data-p="s3">3</span></li>
+<li><a href="#s4">4. How to read a job card</a><span data-p="s4">4</span></li>
+<li><a href="#s5">5. Find the right jobs</a><span data-p="s5">4</span></li>
+<li><a href="#s6">6. Apply to a job</a><span data-p="s6">5</span></li>
+<li><a href="#s7">7. Apply to a job you found somewhere else</a><span data-p="s7">7</span></li>
+<li><a href="#s8">8. Follow your applications: the Pipeline</a><span data-p="s8">7</span></li>
+<li><a href="#s9">9. Activity and Settings</a><span data-p="s9">8</span></li>
+<li class="head"><a href="#p2">Part 2: Working manual</a><span data-p="p2">9</span></li>
+<li><a href="#s10">10. Your routine: every day, week and month</a><span data-p="s10">9</span></li>
+<li><a href="#s11">11. What runs by itself, and when</a><span data-p="s11">10</span></li>
+<li><a href="#s12">12. Where your files are, and how to back them up</a><span data-p="s12">10</span></li>
+<li><a href="#s13">13. Problems and what to do</a><span data-p="s13">11</span></li>
+<li><a href="#s14">14. Commands</a><span data-p="s14">12</span></li>
+<li><a href="#s15">15. Set up HIRETRON on a new computer</a><span data-p="s15">12</span></li>
+<li><a href="#s16">16. Safety and privacy</a><span data-p="s16">13</span></li>
+</ul>
+<p style="color:#59636e">The companies and people in the pictures are invented.</p>
+
+<!-- ===================================================================== PART 1 -->
+<h1 class="part" id="p1">Part 1: User manual</h1>
+<p>What you see on the page and what each button does.</p>
+
+<h2 id="s1" style="margin-top:0">1. How HIRETRON helps you, in five steps</h2>
+<ol>
+<li><b>It finds jobs.</b> Every 2 hours it looks at the job portals and at company career pages. This happens in the cloud, also while your computer is off.</li>
+<li><b>It rates them.</b> An AI (Claude) reads each new job and says: is it software QA, does it need German, and how well does it fit you, from 0 to 100.</li>
+<li><b>You choose.</b> You look at the newest jobs and decide: apply, save, or not a fit.</li>
+<li><b>It prepares the application.</b> One click writes the CV and cover letter for this job and fills the form. You check it and send it.</li>
+<li><b>It follows the answers.</b> It reads the replies in your Outlook mailbox and moves each application to Interview, Offer or Rejected.</li>
+</ol>
+
+<h2 id="s2">2. Start and stop</h2>
+<h3>Start</h3>
+<ol>
+<li>Open the HIRETRON folder and double-click <b>Play.bat</b>. A black window opens. It first gets the newest jobs from the cloud.</li>
+<li>Your browser opens the page <b>http://127.0.0.1:8001</b>. If it does not, type this address yourself.</li>
+</ol>
+<p>Start it only once. If HIRETRON is already running, just open the address again.</p>
+<h3>Stop</h3>
+<p>Close the black window. It is best to let running applications finish first; the ones waiting in line must be started again. Closing only the browser tab does not stop HIRETRON.</p>
+<h3>After an update</h3>
+<p>When an orange button <b>New version: reload</b> shows at the top, click it. Your page is older than the program.</p>
+
+<h2 id="s3" style="break-before:page;margin-top:0">3. The Jobs page</h2>
+<figure><img src="img/jobs.png" alt="The Jobs page with numbers on its parts"></figure>
+<ul class="legend">
+<li><b class="n">1</b><b>Pages.</b> Jobs, Pipeline, Activity and Settings.</li>
+<li><b class="n">2</b><b>Run now</b> looks for new jobs on this computer. You rarely need it: the cloud does it every 2 hours. The text beside it says when the newest search was. The line before that counts the new jobs since you last used HIRETRON (a break of 30 minutes or more).</li>
+<li><b class="n">3</b><b>Lists.</b> See the table below.</li>
+<li><b class="n">4</b><b>Add job link.</b> For a job you found somewhere else (chapter 7).</li>
+<li><b class="n">5</b><b>Search and filters</b> (chapter 5).</li>
+<li><b class="n">6</b><b>Order.</b> Newest first, best fit first, or company A to Z. The ⋯ button beside it changes many jobs at once or saves the list as a file.</li>
+<li><b class="n">7</b><b>Job card</b> (chapter 4). The orange frame marks the open job.</li>
+<li><b class="n">8</b><b>Side panel.</b> The full ad, your notes, emails and why the job got its score. ✕ closes it; then the list has two columns.</li>
+</ul>
+<table>
+<thead><tr><th>List</th><th>What is in it</th></tr></thead>
+<tr><td>To review</td><td>New jobs you have not decided on. English is enough, and the AI did not rule them out. This is your work list. It starts with the good and recent ones (chapter 5).</td></tr>
+<tr><td>Saved</td><td>Jobs you want to come back to.</td></tr>
+<tr><td>Applied</td><td>Every application you have sent, newest first, with the days since then. Also the ones with an interview or a rejection.</td></tr>
+<tr><td>Not a fit</td><td>Jobs you said no to.</td></tr>
+<tr><td>All jobs</td><td>Everything, also jobs that need German.</td></tr>
+</table>
+<p>When you click Save, Mark applied or Not a fit, the job leaves the list at once. A message offers <b>Undo</b> for a short time. You can always go to the other list and move the job back.</p>
+
+<h2 id="s4">4. How to read a job card</h2>
+<figure><img src="img/card.png" alt="One job card with numbers on its parts"></figure>
+<ul class="legend">
+<li><b class="n">1</b><b>Age of the ad.</b> The most important sign: apply to new jobs first.</li>
+<li><b class="n">2</b><b>Title.</b> Click it to see the details in HIRETRON. It does not open a website.</li>
+<li><b class="n">3</b><b>Company.</b> ★ means a big company. Then place, work mode, level and, for LinkedIn jobs, how many people applied.</li>
+<li><b class="n">4</b><b>Listed on.</b> All portals that have this job. The first is normally the one Open posting opens.</li>
+<li><b class="n">5</b><b>Why.</b> What the AI says about the job, in one line.</li>
+<li><b class="n">6</b><b>Fit.</b> 0 to 100, given by the AI. "Score" instead of "fit" means the AI has not read the job yet.</li>
+<li><b class="n">7</b><b>Generate application</b> writes the CV and letter and fills the form (chapter 6).</li>
+<li><b class="n">8</b><b>Open posting</b> opens the real ad on the portal or company website, in a new tab.</li>
+<li><b class="n">9</b><b>Save, Mark applied, Not a fit.</b> Your decision. Use Mark applied when you applied without HIRETRON.</li>
+</ul>
+<table>
+<thead><tr><th>Color of the age</th><th>Meaning</th></tr></thead>
+<tr><td><span class="sw" style="background:#047857"></span>Strong green</td><td>Posted in the last 24 hours. Look at these first.</td></tr>
+<tr><td><span class="sw" style="background:#e3f6ee"></span>Light green</td><td>Up to 3 days old.</td></tr>
+<tr><td><span class="sw" style="background:#e9edf2"></span>Grey</td><td>Up to 7 days old.</td></tr>
+<tr><td><span class="sw" style="border-color:#b9c1ca"></span>Only a frame</td><td>Older than 7 days. "Found" in place of a date means the ad does not say when it was posted.</td></tr>
+</table>
+<p>A colored tag shows only when something is special:</p>
+<table>
+<thead><tr><th>Tag</th><th>Meaning</th></tr></thead>
+<tr><td>German required</td><td>You need good German for this job.</td></tr>
+<tr><td>German a plus</td><td>German helps, but English is enough.</td></tr>
+<tr><td>Language unclear</td><td>The ad does not say it. Read the ad.</td></tr>
+<tr><td>Maybe not QA</td><td>The AI is not sure that this is a software QA job.</td></tr>
+<tr><td>Listing closed</td><td>The ad is offline.</td></tr>
+</table>
+
+<h2 id="s5">5. Find the right jobs</h2>
+<ul>
+<li><b>Search box:</b> type words from the title, company or skills. A minus leaves a word out: <code>playwright berlin -senior</code>. The key <code>/</code> puts the cursor in the box.</li>
+<li><b>Work mode, level, date, fit, language:</b> choose from the lists next to the search box.</li>
+<li><b>More filters:</b> job portal, skills, working student jobs, top companies, new in last run, visa or relocation, jobs with notes, and closed ads.</li>
+</ul>
+<p><b>To review</b> starts with two filters: <b>Fit 50+</b> and <b>Last 14 days</b>. "9 of 194 jobs" above the list means that 9 jobs pass and 194 are waiting in total. Jobs the AI has not rated yet always stay in the list.</p>
+<p>Every active filter shows as a small label above the list. Click the label to remove the filter. If a list looks too short, check these labels first.</p>
+<p>Working student jobs are hidden in the normal lists. Switch on <b>Working student jobs</b> to see only them.</p>
+
+<h2 id="s6">6. Apply to a job</h2>
+<ol>
+<li>Click <b>Generate application</b> on the card. HIRETRON opens the job in its own Edge window, the <b>HIRETRON window</b>.</li>
+<li>Wait. It reads the ad, writes your CV and cover letter as PDF files, opens the form and fills it, page by page. The card shows each step.</li>
+</ol>
+<figure><img src="img/run_working.png" alt="A card while HIRETRON writes the CV"></figure>
+<div class="side">
+<div>
+<ol start="3">
+<li>The card says <b>Application filled</b>. Open the side panel. It lists what was filled and what is <b>left for you</b>. In the form, these fields have a red frame.</li>
+<li>Go to the HIRETRON window and check everything:
+<ul>
+<li>Is it the right job and company?</li>
+<li>Read the answers marked <b>Claude: check it</b>.</li>
+<li>Fill the open fields. Tick the consent boxes yourself if you agree.</li>
+<li>Click <b>Open folder</b> and read the CV and the letter.</li>
+</ul></li>
+<li>If the form has another page, click Next yourself when HIRETRON asks for it. It then fills the new page.</li>
+<li>Click <b>Submit</b> on the website yourself.</li>
+<li>When the website says thank you, HIRETRON marks the job as applied and it moves to the Applied list. If nothing happens, click <b>I sent it</b>.</li>
+</ol>
+</div>
+<figure><img src="img/run_panel.png" alt="Side panel after the form was filled"></figure>
+</div>
+<div class="note"><p><b>Read new_lines.txt before an interview.</b> Claude may add lines to your CV that fit the ad but are not in your profile. This file in the job's folder lists them. Remove a line that is not true, and be ready to talk about the others.</p></div>
+
+<h3>What the card can say</h3>
+<table>
+<thead><tr><th>Message</th><th>What you do</th></tr></thead>
+<tr><td>Your turn: the application form is not open yet</td><td>HIRETRON did not find the form. Open it yourself in the HIRETRON window, then click <b>Resume</b> in the side panel.</td></tr>
+<tr><td>Did you send this application?</td><td>HIRETRON saw the form close but no thank-you page. Click <b>Yes, I sent it</b> or <b>No, resume it</b>. The question stays until you answer.</td></tr>
+<tr><td>Waiting for a free HIRETRON window</td><td>Three applications can run at the same time. This one starts when a window is free.</td></tr>
+<tr><td>A message with Try again</td><td>The run stopped. The message says why. Click <b>Try again</b>.</td></tr>
+</table>
+
+<h3>Log in to job portals</h3>
+<p>HIRETRON has its own browser, so your normal logins are not there. Log in once in <b>window 1</b>. The other windows normally take over this login. If a login page or a "not a robot" test stops HIRETRON, do it by hand in the HIRETRON window and click <b>Resume</b>.</p>
+
+<h3>Resume</h3>
+<p><b>Resume</b> in the side panel continues on the page that is open in the HIRETRON window. It fills only what is missing. It keeps the CV and letter you already have.</p>
+
+<h3>Never apply twice by accident</h3>
+<figure><img src="img/run_before.png" alt="A card that says you applied to this job before"></figure>
+<p>A yellow-brown line tells you when you already applied at this company, or to the same job under another company name. For the same job, HIRETRON asks first and shows the button <b>Apply again</b>. It compares the title and the ad text, so it can miss a copy with a very different title or without a text.</p>
+
+<h2 id="s7">7. Apply to a job you found somewhere else</h2>
+<div class="side">
+<div>
+<ol>
+<li>Copy the link of the job page.</li>
+<li>On the Jobs page, click <b>Add job link</b> and paste it.</li>
+<li>Click <b>Generate application</b>.</li>
+</ol>
+<p>If HIRETRON cannot read the page, it asks for the title, the company or the ad text. Copy them from the page. The job is stored in <b>Saved</b>, and everything goes on as in chapter 6.</p>
+</div>
+<figure><img src="img/addlink.png" alt="The window Add job link"></figure>
+</div>
+
+<h2 id="s8">8. Follow your applications: the Pipeline</h2>
+<figure><img src="img/pipeline.png" alt="The Pipeline page with four columns"></figure>
+<p>Each application is a card in one of four columns: Applied, Interview, Offer, Rejected. HIRETRON reads the replies in your Outlook mailbox every 2 hours and moves the cards. <b>Check mail now</b> does it at once. An application you made without HIRETRON gets a card too when the company answers.</p>
+<div class="side" style="grid-template-columns:1fr 61mm">
+<div>
+<p>The card shows what is next:</p>
+<ul>
+<li><b>Interview or test:</b> day, time, person, and a button to join the call.</li>
+<li><b>Things to do:</b> what the company asks for and until when. Click <b>Done</b> when you have done it.</li>
+</ul>
+<p>Click the card to open the side panel. There you can:</p>
+<ul>
+<li>read a summary of every email and open it in Outlook,</li>
+<li>move the card yourself, for example with <b>Offer received</b> or <b>Rejected</b>,</li>
+<li>change or remove the interview date, or add one you agreed on the phone,</li>
+<li>correct the day you applied (<b>Change</b>),</li>
+<li>write notes.</li>
+</ul>
+<p>Always compare the time of an interview with the real email. An AI read it, and it can make mistakes.</p>
+</div>
+<figure><img src="img/pipeline_panel.png" alt="Side panel of an application with an interview"></figure>
+</div>
+
+<h2 id="s9">9. Activity and Settings</h2>
+<table>
+<thead><tr><th>Page and tab</th><th>What it is for</th></tr></thead>
+<tr><td>Activity › Runs</td><td>Start a search for new jobs, see the last searches and their problems.</td></tr>
+<tr><td>Activity › Filter Review</td><td>Jobs that a filter left out in the last 7 days, with the reason. Look here when you miss a job.</td></tr>
+<tr><td>Activity › Statistics</td><td>Numbers: new jobs per day, portals, languages, skills.</td></tr>
+<tr><td>Settings › Search</td><td>Search words, your skills, and what to leave out: companies, title words, staffing agencies.</td></tr>
+<tr><td>Settings › Sources</td><td>Switch job portals on or off and enter their API keys. Add a company career page.</td></tr>
+<tr><td>Settings › Scoring</td><td>How many points each thing gives. Paste an ad into the scoring lab to test it.</td></tr>
+<tr><td>Settings › My profile</td><td>The facts for your CV and forms: contact data, permit, salary, jobs, skills. <b>Read CV</b> takes a new CV as PDF or LaTeX and shows every change before it is saved. <b>Earlier versions</b> brings an old state back. Keep this correct: HIRETRON writes from it.</td></tr>
+</table>
+<p>After a change in Settings, click <b>Save changes</b> at the bottom of the page.</p>
+<figure><img src="img/review.png" alt="Filter Review with the reason for each job"></figure>
+
+<!-- ===================================================================== PART 2 -->
+<h1 class="part" id="p2">Part 2: Working manual</h1>
+<p>What to do when, what runs by itself, and what to do when something fails.</p>
+
+<h2 id="s10" style="margin-top:0">10. Your routine: every day, week and month</h2>
+<h3>Every day</h3>
+<ul class="check">
+<li>Start HIRETRON with <b>Play.bat</b>.</li>
+<li>Open <b>Pipeline</b>. Look for an interview today or tomorrow and for things to do. Do these first.</li>
+<li>Open <b>Jobs › To review</b>, order <b>Newest first</b>. Go through the strong green cards, then the light green ones.</li>
+<li>Decide on every card: Generate application, Save, or Not a fit. An empty list is the goal.</li>
+<li>Check and send each filled application. Do not leave a filled form open: HIRETRON looks for the thank-you page for 30 minutes, then it asks you.</li>
+<li>Answer every open question "Did you send this application?".</li>
+<li>Mark jobs you applied to without HIRETRON: <b>Mark applied</b>.</li>
+</ul>
+<h3>Every week</h3>
+<ul class="check">
+<li>Look through <b>Saved</b>: apply or remove.</li>
+<li>Look at <b>Activity › Filter Review</b> for 5 minutes. If good jobs are left out, change Settings › Search.</li>
+<li>Look at <b>Activity › Runs</b>. If the same portal has a problem every time, see chapter 13.</li>
+<li>In <b>Applied</b>, look at applications without an answer after about 14 days. Decide if you want to write to the company. HIRETRON does not write emails.</li>
+<li>Make a backup (chapter 12).</li>
+</ul>
+<h3>Every month</h3>
+<ul class="check">
+<li>Check <b>Settings › My profile</b>: salary, start date, new skills, address.</li>
+<li>Check that the GitHub token used by cron-job.org has not run out (chapter 11).</li>
+</ul>
+<h3>Before an interview</h3>
+<ul class="check">
+<li>Open the card in the Pipeline and click <b>Open folder</b> (shown when HIRETRON made the application).</li>
+<li>Read <code>job_ad.txt</code>, your CV, your letter and <code>form_answers.txt</code>. The company has exactly these.</li>
+<li>Read <code>new_lines.txt</code> if it is there.</li>
+<li>Test the link of the call. Write your questions into the notes.</li>
+</ul>
+
+<h2 id="s11">11. What runs by itself, and when</h2>
+<table>
+<thead><tr><th>What</th><th>When and where</th></tr></thead>
+<tr><td>Search for new jobs</td><td>Every 2 hours in the cloud (GitHub Actions). The free service cron-job.org starts it on time. Your computer can be off. Some portals rest longer between two searches so that they do not block us.</td></tr>
+<tr><td>New jobs come to your computer</td><td>When HIRETRON starts, then every 15 minutes while it is open. After sleep mode it can take up to 15 minutes; a restart gets them at once.</td></tr>
+<tr><td>AI rates new jobs</td><td>On your computer, right after new jobs arrive. It uses your Claude plan.</td></tr>
+<tr><td>Read the Outlook replies</td><td>Every 2 hours while HIRETRON is open.</td></tr>
+<tr><td>When HIRETRON is closed</td><td>The Windows task <b>HIRETRON refresh</b> does these three things every 2 hours, while you are logged in to Windows.</td></tr>
+<tr><td>Clean-up</td><td>Jobs left out by a filter are deleted after 7 days. Your jobs and applications stay.</td></tr>
+</table>
+<p>Your decisions, notes and emails stay on your computer. The cloud only searches for jobs.</p>
+<p>cron-job.org uses a GitHub token to start the search. When the token runs out, the searches start late or not at all. Make a new token and enter it only in cron-job.org. The README explains it under "Reliable cloud runs".</p>
+
+<h2 id="s12">12. Where your files are, and how to back them up</h2>
+<table>
+<thead><tr><th>In the HIRETRON folder</th><th>What it is</th></tr></thead>
+<tr><td><code>Applications</code></td><td>One folder per company, and in it one per job: CV, cover letter, ad, form answers, new lines.</td></tr>
+<tr><td><code>data\jobs.db</code></td><td>The database: all jobs, your decisions, notes and emails.</td></tr>
+<tr><td><code>data\applier</code></td><td>Saved form answers, your signature, and the logins of the HIRETRON windows.</td></tr>
+<tr><td><code>profile</code></td><td>Your facts for CVs and forms.</td></tr>
+<tr><td><code>config.yaml</code></td><td>All settings.</td></tr>
+<tr><td><code>companies</code></td><td>Company career pages to search, and the list of top companies.</td></tr>
+<tr><td><code>.env</code></td><td>The API keys of the job portals. Secret: never send this file to anyone.</td></tr>
+</table>
+<h3>Backup</h3>
+<ol>
+<li>Close HIRETRON and all HIRETRON windows.</li>
+<li>Copy these to another drive: <code>data</code>, <code>profile</code>, <code>Applications</code>, <code>companies</code>, <code>config.yaml</code> and <code>.env</code>.</li>
+<li>Start HIRETRON again.</li>
+</ol>
+<p>The backup holds personal data, logins and keys. Keep it in a safe place, not in a shared folder.</p>
+<h3>Restore</h3>
+<p>Close HIRETRON, copy the files back to the same places, and start it again.</p>
+
+<h2 id="s13">13. Problems and what to do</h2>
+<table class="long">
+<thead><tr><th>Problem</th><th>What to do</th></tr></thead>
+<tr><td>The page does not open</td><td>HIRETRON is not running. Double-click Play.bat and wait until the black window says "Dashboard running".</td></tr>
+<tr><td>Play.bat says it cannot find Python</td><td>Python was moved or removed. Install Python again, then do steps 2 and 3 of chapter 15 with <code>python -m venv --clear .venv</code>.</td></tr>
+<tr><td>The page looks old or a button is missing</td><td>Click <b>New version: reload</b> or press F5.</td></tr>
+<tr><td>No new jobs</td><td>Remove your filters. Wait 15 minutes after sleep mode, or restart HIRETRON. Then click <b>Run now</b>.</td></tr>
+<tr><td>"The cloud has saved no new jobs since ..."</td><td>Click <b>Run now</b> to search on this computer. Then click <b>Open GitHub</b> and look for a red cross at the last run. If there are no new runs at all, check cron-job.org and its token.</td></tr>
+<tr><td>Keys "hit their usage limit"</td><td>The free limit of Adzuna or Jooble is used up. Wait for the reset, or add another key (README, "Cloud fetch").</td></tr>
+<tr><td>LinkedIn, StepStone or XING fails sometimes</td><td>Normal: they slow down programs. The next search tries again. If one fails for days, switch it off in Settings › Sources.</td></tr>
+<tr><td>Open posting shows "not found" or an expired page</td><td>The ad is gone. Search the title on the company's own website. If you find it, use <b>Add job link</b>; if not, click <b>Not a fit</b>.</td></tr>
+<tr><td>I miss a job I saw on a portal</td><td>Search for it in <b>All jobs</b>. If it is not there, look in Filter Review for the reason. You can always use Add job link.</td></tr>
+<tr><td>The form is empty or a page was missed</td><td>Open that page in the HIRETRON window and click <b>Resume</b>.</td></tr>
+<tr><td>Login page or "not a robot" test</td><td>Do it by hand in the HIRETRON window, then click <b>Resume</b>.</td></tr>
+<tr><td>Claude says a usage limit is reached</td><td>Your plan has a 5-hour and a weekly limit. Wait for the reset, then click <b>Try again</b>. Job ratings continue by themselves later.</td></tr>
+<tr><td>The CV cannot be built</td><td>The program Tectonic is missing or cannot load its packages. Check chapter 15, step 5, and your internet connection.</td></tr>
+<tr><td>A job is in Applied by mistake</td><td>Open the Applied list and click <b>Not applied</b>.</td></tr>
+<tr><td>A card does not move after an email</td><td>Click <b>Check mail now</b> and read the message beside it. If Outlook is not connected, connect it again at claude.ai/customize/connectors. You can also move the card yourself.</td></tr>
+<tr><td>Everything is slow</td><td>Several applications at once need a lot of power and of your Claude limit. Let one or two run at a time.</td></tr>
+</table>
+<p>If this does not help: the file <code>data\jobhunter.log</code> holds the messages of the program, and <code>data\refresh.log</code> those of the Windows task. Open Claude Code in the HIRETRON folder and describe what you see.</p>
+
+<h2 id="s14">14. Commands</h2>
+<p>You do not need commands for daily work. Open the HIRETRON folder, right-click an empty place, choose <b>Open in Terminal</b>, and type for example:</p>
+<pre>.venv\Scripts\python main.py sync</pre>
+<table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tr><td><code>serve</code></td><td>Opens the page, without getting new jobs first.</td></tr>
+<tr><td><code>sync</code></td><td>Gets the newest jobs from the cloud.</td></tr>
+<tr><td><code>run</code></td><td>Searches the portals now, on this computer.</td></tr>
+<tr><td><code>run --dry-run</code></td><td>Tries a search and saves nothing.</td></tr>
+<tr><td><code>rank</code></td><td>Lets the AI rate the new jobs.</td></tr>
+<tr><td><code>mail</code></td><td>Reads the replies in Outlook.</td></tr>
+<tr><td><code>rescore</code></td><td>Counts all scores again after a change in config.yaml.</td></tr>
+<tr><td><code>export jobs.csv</code></td><td>Saves the jobs as a table for Excel.</td></tr>
+<tr><td><code>check-slugs</code></td><td>Tests all company career pages in the list.</td></tr>
+</table>
+<div class="note"><p><b>Careful:</b> the command <code>clear</code> and the button <b>Clear database</b> (Activity › Runs › Sources and options) delete all jobs, notes and application records for good. Make a backup before you use them.</p></div>
+
+<h2 id="s15">15. Set up HIRETRON on a new computer</h2>
+<p>You need Windows, Python, Microsoft Edge, and a Claude Pro or Max plan. Every person needs their own Claude account.</p>
+<ol>
+<li>Copy the project from GitHub into a folder and open a terminal there.</li>
+<li>Run <code>python -m venv .venv</code>.</li>
+<li>Run <code>.venv\Scripts\python -m pip install -r requirements.txt</code>.</li>
+<li>Install Claude Code, type <code>claude</code> in a terminal and log in once.</li>
+<li>Install Tectonic (it builds the PDF files): unzip the Windows version from its GitHub releases page into <code>%LOCALAPPDATA%\Programs\tectonic</code>.</li>
+<li>If you have a backup, copy it back now (chapter 12) and continue with step 8.</li>
+<li>Start Play.bat. Enter your Adzuna and Jooble keys in <b>Settings › Sources</b>. Read your CV in <b>Settings › My profile</b> and fill in your details.</li>
+<li>Connect Outlook: open claude.ai/customize/connectors, choose Microsoft 365, then <b>Personal account</b>, and log in. Restart Claude Code.</li>
+<li>Create the Windows task "HIRETRON refresh". The README has the text to copy ("AI ranking").</li>
+<li>Test it: click <b>Run now</b>, then make one application and check it without sending it.</li>
+</ol>
+<p>The cloud search needs its own setup on GitHub. The README explains it under "Cloud fetch every 2 hours".</p>
+
+<h2 id="s16">16. Safety and privacy</h2>
+<ul>
+<li><b>You send, not HIRETRON.</b> Read every application before you click Submit. Your name is on it.</li>
+<li><b>LinkedIn, XING and StepStone forbid automatic tools.</b> When HIRETRON fills their forms, they could block your account. To switch this off, set <code>fill_job_boards: false</code> in <code>config.yaml</code>. Forms on company websites still work.</li>
+<li><b>Mail is only read.</b> HIRETRON cannot send, move or delete emails, and it does not touch your calendar.</li>
+<li><b>What Claude sees:</b> job ads, your work experience and skills, the replies to your applications, and the form pages it helps to finish, with what is already filled in there.</li>
+<li><b>Keep it on your computer.</b> The page has no password. Never make it reachable from the internet.</li>
+<li><b>Never share</b> <code>.env</code>, <code>profile</code>, <code>data</code> or <code>Applications</code>. Git leaves them out, so they do not go to GitHub.</li>
+<li><b>Close the HIRETRON windows</b> when you are done. While they are open, other programs on your computer could control them.</li>
+</ul>
+
+</body>
+</html>

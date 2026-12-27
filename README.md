@@ -36,24 +36,36 @@ was created using a Python installation that has since moved or been removed. Re
 
 - **Jobs**: newest first under day headings (Today, Yesterday, Last 7 days ...), two tiles side by side. Click a job
   and it opens on the right with the list in one column beside it; ✕ closes it and brings the two columns back.
-  - *Lists*: **To review** (new, English OK, not ruled out by the AI), **Saved**, **Not a fit**, **All jobs**. Jobs
-    you applied to are on the Pipeline page.
+  - *Lists*: **To review** (new, English OK, not ruled out by the AI), **Saved**, **Applied**, **Not a fit**, **All
+    jobs**. A job goes to *Applied* the moment it is sent or you click Mark applied; the list shows every application,
+    also the ones turned down, newest first with the days since you applied. The Pipeline page shows them by stage.
+  - *You applied here 4 days ago: ...* (amber, on the tile and in the side panel): you already applied at this
+    employer. *You applied to this job at Acme 4 days ago*: the same ad under another employer name (portals leave the
+    employer out, name a job board or a wrong company, and recruiters post the job too). When it is the same job,
+    Generate application and Add job link ask before they start.
   - *Tile*: the posting age on the left is the strongest color: solid green under 24 hours, soft green up to 3 days,
     grey up to 7, only an outline when older ("found" = the ad names no date). Then title, company (★ = top company),
-    place, work mode, level, how many applied (LinkedIn jobs only: green *Few applicants*, amber from 100 on), the
-    AI's reason, and one number: the AI's fit, or the rules' score until the AI has read the job. Tags appear for
+    place, work mode, level, how many applied (LinkedIn jobs only: green *Few applicants*, amber from 100 on), *Listed
+    on* (every portal that has the job, first the one Open posting opens; also on the Pipeline cards), the AI's reason,
+    and one number: the AI's fit, or the rules' score until the AI has read the job. Tags appear for
     exceptions only (German required, language unclear, closed, maybe not QA).
   - *Buttons*: **Generate application** (orange; outlined once you have applied), **Open posting**, and beside it Save,
     Mark applied and Not a fit. The job leaves the list, the next one opens, and the message offers **Undo**.
+    The side panel has these three only where no tile is beside it (Pipeline, narrow window).
   - *Side panel*: click a job for the full ad, notes, emails, language reason, score breakdown, the day you applied
     (Change), Resume.
   - *Language*: the filter, the tags, To review and the statistics use the AI's answer, and the rules only until the
     AI has read the job. **English OK** includes jobs where German is only a plus (tag *German a plus*).
-  - *Filters*: search (`playwright berlin -senior`), work mode, level, date, language; **More filters** has source,
-    minimum score, skills, working student jobs, top companies, new in last run, found on 2+ sources, visa, notes,
-    not QA, closed. Active filters show as chips: click one to remove it.
+  - *Filters*: search (`playwright berlin -senior`), work mode, level, date, fit (the AI's; jobs it has not rated yet
+    stay in the list), language; **More filters** has source, skills, working student jobs, top companies, new in last
+    run, found on 2+ sources, visa, notes, not QA, closed. Active filters show as chips: click one to remove it.
+    **To review starts with Fit 50+ and Last 14 days**: "9 of 194 jobs" says how many there are without these two.
   - *⋯ menu*: select several jobs and change them together, export the list as CSV, rank with AI.
   - **Add job link**: apply to a job you found somewhere else; see the applier section below.
+- **Header**: how many new jobs came in since the last launch and how many of them are in To review, and when the newest
+  search was, in the cloud or on this PC. A break of 30 minutes or more counts as a new launch; reloading does not.
+- **New version: reload** (orange, top right): HIRETRON was updated after you opened the page. Click it to get the new
+  version.
 - **Pipeline**: your applications by stage (Applied, Interview, Offer, Rejected), moved by the replies in your
   Outlook mailbox; see "Pipeline" below.
 - **Activity**:
@@ -74,11 +86,13 @@ was created using a Python installation that has since moved or been removed. Re
   - *Scoring*: every score weight, German-requirement rules (ratio, minimum words, your own regex patterns for
     English OK / German required / German likely), a scoring lab for a pasted posting with the unsaved settings,
     "Preview impact" on stored jobs before you save, and "Rescore all jobs now".
-  - *My profile*: edit `personal_information.json`, `profile_data.json` and `experience_data.json` for
-    the applier; import a LaTeX CV to review before/after changes per file and save each file separately;
-    **Restore defaults** brings back the original profiles. An education entry may have `"details": [...]` (for
-    example a thesis title and topics); the CV prints them under the university. Mark a training that was not
-    certified as "(trained)": the applier never calls it certified.
+  - *My profile*: the facts the applier writes and fills from. **My details** = contact, permit, citizenship, moving,
+    start, salary; **My CV** = profile text, jobs, education, projects, skills, languages, certificates. **Read CV**
+    takes a CV as PDF or LaTeX (HIRETRON's own layout) and shows every change with a tick box; what is only in your
+    profile stays unless you tick it. LaTeX is read on this computer, the text of a PDF goes to Claude on your plan.
+    Use the CV in the language your profile is in. Every save keeps the version before it (the last 10):
+    **Earlier versions** goes back. The CV prints "More about it" of an education entry under the university. Mark a
+    training that was not certified as "(trained)": the applier never calls it certified.
 
 **Top companies**: jobs at big employers get a ★, a filter and `scoring.top_company` points
 (10). A company counts when it is on `companies/top.yaml` (`top:`; edit freely, then `main.py rescore`) or the
@@ -272,9 +286,13 @@ Max: no API key, nothing billed per call; it uses the plan's 5-hour and weekly l
    the application. Buttons naming the final step (Submit, Send, Apply, Bewerben, Absenden, Finish, Confirm) are
    never clicked. When you click on yourself, HIRETRON fills the next page by itself (while it waits for your
    Submit) and the card says so.
-   Personal questions (salary, visa, gender, ...) come from your own `personal_information.json` and are never sent
-   to Claude. Salary: the range the ad gives, else your `expected_salary` range ("55000 to 65000"); a field that
-   takes one number gets the middle (60000); a monthly field gets it divided by 12. Hourly or daily rates come only
+   Personal questions (salary, visa, citizenship, gender, ...) come from your own `personal_information.json` and
+   are filled in without Claude. "Do you have / need a work permit?" follows `sponsorship_needed`, "Which one?"
+   `residence_permit` / `residence_permit_de`, "Are you a citizen of ...?" `citizenship`, `citizenship_de` and
+   `citizenship_country`; until when a permit is valid, other countries and freelance work are left for you.
+   Questions about moving are answered by Claude from `relocation`. Claude gets `residence_permit` and `relocation`
+   for form questions only (not for the CV and the letter), and never the other personal answers. Salary: the range the ad gives, else your `expected_salary` range ("40000 to 50000"); a field that
+   takes one number gets the middle (45000); a monthly field gets it divided by 12. Hourly or daily rates come only
    from `expected_hourly_rate` (else left for you). Street, postal code and city fill separate fields. Dropdowns are
    chosen like a person does, also the searchable ones Greenhouse and many other sites build from a text box: open
    the list, click the option (several for "select all that apply"), type to search when the list fills only while
@@ -344,9 +362,10 @@ Setup:
 2. Install Tectonic (one program, no admin rights): unzip the Windows release from
    https://github.com/tectonic-typesetting/tectonic/releases into `%LOCALAPPDATA%\Programs\tectonic\`, or set
    `applier.latex_cmd` in `config.yaml` to where it is. The first build downloads LaTeX packages once.
-3. Settings › My profile: import your LaTeX CV (or fill the three profile files). Optional fields in
-   `personal_information.json`: `availability` / `availability_de` (printed in bold after the profile text),
-   `work_permit` / `work_permit_de` (printed in the header and the letter when set).
+3. Settings › My profile: read your CV (PDF or LaTeX), then fill in **My details**. The two "line on your CV" fields
+   are printed when set: availability in bold after the profile text, the permit in the header and the letter.
+   Residence permit, moving and citizenship are for application forms only. The page saves to three files in
+   `profile/`: `personal_information.json`, `profile_data.json`, `experience_data.json`.
 4. Optional: your signature as `data/applier/signature.png`.
 
 Without the dashboard: `python main.py apply <job id> --auto [--window n]` runs the same flow; without `--auto` it only makes

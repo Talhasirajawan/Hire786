@@ -1,10 +1,10 @@
 import unittest
 
-from jobhunter.cv_import import merge_application_profiles, parse_latex_cv
+from jobhunter.cv_import import parse_latex_cv
 
 
 class LatexCvImportTest(unittest.TestCase):
-    def test_parse_and_preserve_existing_profile_keys(self):
+    def test_parse_a_cv(self):
         tex = r"""
 \section{Profile}
 QA engineer. Available immediately.
@@ -26,21 +26,10 @@ Spoken Languages & \begin{cvbullets}\item English (C2) | German (B1)\end{cvbulle
         parsed = parse_latex_cv(tex)
         self.assertEqual(parsed["summary"], "QA engineer. Available immediately.")
         self.assertEqual(parsed["work_history"][0]["company_name"], "FlashX Cybersecurity GmbH")
+        self.assertEqual((parsed["work_history"][0]["start_date"], parsed["work_history"][0]["end_date"]), ("05.2024", "01.2026"))
         self.assertEqual(parsed["education"][0]["degree"], "Artificial Intelligence")
         self.assertEqual(parsed["skills"][0]["domain"], "Test Automation")
         self.assertEqual(parsed["languages"][0]["language"], "English")
-
-        existing = {
-            "personal_information": {"portal_login_password": "keep-me", "custom": True},
-            "profile_data": {"github": "keep-existing"},
-            "experience_data": {"custom_experience": "keep"},
-        }
-        merged = merge_application_profiles(tex, existing)
-        self.assertTrue(merged["personal_information"]["immediate_start"])
-        self.assertTrue(merged["personal_information"]["custom"])
-        self.assertEqual(merged["personal_information"]["portal_login_password"], "keep-me")
-        self.assertEqual(merged["profile_data"]["github"], "keep-existing")
-        self.assertEqual(merged["experience_data"]["custom_experience"], "keep")
 
     def test_import_project_dates_and_achievements(self):
         tex = r"""
@@ -62,9 +51,6 @@ Spoken Languages & \begin{cvbullets}\item English (C2) | German (B1)\end{cvbulle
         self.assertEqual([c["certificate"] for c in parsed["certifications"]],
                          ["Google Project Management Professional Certificate"])
         self.assertEqual(parsed["achievements"], [{"date": "10.2024", "text": "Speaker at TestCon Europe 2024"}])
-        merged = merge_application_profiles(tex, {})
-        self.assertEqual(merged["profile_data"]["achievements"][0]["date"], "10.2024")
-        self.assertEqual(merged["experience_data"]["projects"][0]["location"], "New York, US")
 
     def test_import_availability_split_from_summary(self):
         tex = r"""
@@ -77,10 +63,6 @@ QA engineer with 4 years of tests. \textbf{Available immediately for full-time w
         parsed = parse_latex_cv(tex)
         self.assertEqual(parsed["summary"], "QA engineer with 4 years of tests.")
         self.assertEqual(parsed["availability"], "Available immediately for full-time work (40h/week).")
-        merged = merge_application_profiles(tex, {})
-        self.assertEqual(merged["personal_information"]["availability"],
-                         "Available immediately for full-time work (40h/week).")
-        self.assertTrue(merged["personal_information"]["immediate_start"])
 
 
     def test_escaped_ampersand_in_skill_group_name(self):
